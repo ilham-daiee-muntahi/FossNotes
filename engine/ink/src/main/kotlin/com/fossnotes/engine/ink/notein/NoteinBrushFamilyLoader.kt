@@ -39,14 +39,12 @@ class NoteinBrushFamilyLoader(
             val decoded = context.assets.open(assetPathFor(brushFamilyId)).use { asset ->
                 AndroidBrushFamilySerialization.decode(
                     NoteinBrushAssetCodec.xorDecodingStream(asset),
-                    object : BrushFamilyDecodeCallback {
-                        override fun onDecodeTexture(clientTextureId: String?, bitmap: Bitmap?): String {
-                            val key = "$brushFamilyId:${clientTextureId.orEmpty()}"
-                            if (bitmap != null) {
-                                textureBitmaps[key] = bitmap
-                            }
-                            return key
+                    BrushFamilyDecodeCallback { clientTextureId, bitmap ->
+                        val key = "$brushFamilyId:$clientTextureId"
+                        if (bitmap != null) {
+                            textureBitmaps[key] = bitmap
                         }
+                        key
                     },
                 )
             }
