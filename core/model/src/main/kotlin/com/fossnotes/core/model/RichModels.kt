@@ -25,6 +25,7 @@ enum class ToolbarItemId(val displayName: String) {
     INSERT_IMAGE("Insert Image"),
     INSERT_STICKER("Insert Sticker"),
     INSERT_AUDIO("Insert Audio"),
+    AUDIO_PLAYBACK("Audio Player"),
     TABLE("Table"),
     SNIP_BIDI_LINK("Snip & Bidi-Link"),
     SCREENSHOT("Screenshot"),
@@ -42,22 +43,16 @@ enum class ToolbarItemId(val displayName: String) {
     companion object {
         val DEFAULT_ORDER: List<ToolbarItemId> = listOf(
             PEN_BOX,
-            ERASER,
-            LASSO,
             TEXT_BOX,
-            SHAPE,
-            STUDY_TAPE,
             INSERT_IMAGE,
             INSERT_STICKER,
-            INSERT_AUDIO,
             TABLE,
-            RULER,
-            SNIP_BIDI_LINK,
-            SCREENSHOT,
             RECOGNIZE_PAGE,
-            ANNOTATION,
+            SNIP_BIDI_LINK,
+            RULER,
+            INSERT_AUDIO,
+            AUDIO_PLAYBACK,
             CIRCLE_TO_ASK,
-            HAND,
         )
     }
 }

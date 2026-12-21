@@ -5,6 +5,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,11 +20,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -32,42 +37,38 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -76,19 +77,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -96,19 +95,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.fossnotes.core.designsystem.NoteinIcons
+import com.fossnotes.core.designsystem.NoteinTheme
 import com.fossnotes.core.model.Folder
 import com.fossnotes.core.model.Label
 import com.fossnotes.core.model.LibraryItemTypeFilter
@@ -133,16 +142,22 @@ fun BookshelfScreen(
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val colors = NoteinTheme.colors
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
+    var drawerTab by remember { mutableIntStateOf(0) } // 0 = Browse, 1 = Folders, 2 = Labels
     var showCreateMenuSheet by remember { mutableStateOf(false) }
     var showStandardNoteDialog by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showNewLabelDialog by remember { mutableStateOf(false) }
     var showSearchField by remember { mutableStateOf(false) }
+    var showTopMoreMenu by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedNoteIds by remember { mutableStateOf(setOf<String>()) }
+    var showBatchMoveDialog by remember { mutableStateOf(false) }
     var renameTargetNote by remember { mutableStateOf<NoteMeta?>(null) }
     var renameTargetFolder by remember { mutableStateOf<Folder?>(null) }
     var moveTargetNote by remember { mutableStateOf<NoteMeta?>(null) }
@@ -154,6 +169,11 @@ fun BookshelfScreen(
         val msg = state.statusMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
         viewModel.clearStatusMessage()
+    }
+
+    LaunchedEffect(state.section) {
+        selectedNoteIds = emptySet()
+        selectionMode = false
     }
 
     val importDocumentLauncher = rememberLauncherForActivityResult(
@@ -210,203 +230,598 @@ fun BookshelfScreen(
         prompt.authenticate(info)
     }
 
+    fun toggleSelection(noteId: String) {
+        selectedNoteIds = if (noteId in selectedNoteIds) selectedNoteIds - noteId else selectedNoteIds + noteId
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
+        scrimColor = Color.Black.copy(alpha = 0.58f),
         drawerContent = {
-            ModalDrawerSheet {
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+            ModalDrawerSheet(
+                drawerContainerColor = colors.surfaceBar,
+                drawerContentColor = colors.textPrimary,
+                drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+                modifier = Modifier.width(292.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding(),
                 ) {
-                    Text(
-                        text = "FossNotes",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    IconButton(onClick = {
-                        scope.launch { drawerState.close() }
-                        onOpenDashboard()
-                    }) {
-                        Icon(Icons.Default.AccountCircle, contentDescription = "Dashboard")
+                    Spacer(Modifier.height(14.dp))
+
+                    // Top Segmented Switcher: Browse | Folders | Labels
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .height(36.dp)
+                            .clip(CircleShape)
+                            .background(colors.drawerSegmentTrack)
+                            .padding(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val tabs = listOf("Browse", "Folders", "Labels")
+                        tabs.forEachIndexed { idx, label ->
+                            val selected = drawerTab == idx
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(if (selected) colors.drawerSegmentSelected else Color.Transparent)
+                                    .clickable { drawerTab = idx },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                    color = if (selected) colors.textPrimary else colors.textPrimary.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     }
-                }
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-                // Core sidebar items: All, Recent, Favorites, Trash
-                listOf(
-                    LibrarySection.ALL to Icons.Default.Description,
-                    LibrarySection.RECENT to Icons.Default.History,
-                    LibrarySection.FAVORITES to Icons.Default.Star,
-                    LibrarySection.TRASH to Icons.Default.Delete,
-                ).forEach { (sec, icon) ->
-                    NavigationDrawerItem(
-                        icon = { Icon(icon, contentDescription = null) },
-                        label = { Text(sec.label) },
-                        selected = state.section == sec,
-                        onClick = {
-                            viewModel.selectSection(sec)
-                            scope.launch { drawerState.close() }
-                        },
-                        modifier = Modifier.padding(horizontal = 12.dp),
+                    Spacer(Modifier.height(16.dp))
+
+                    when (drawerTab) {
+                        0 -> {
+                            val items = listOf(
+                                Triple(LibrarySection.ALL, "All", NoteinIcons.ArchiveBox),
+                                Triple(LibrarySection.RECENT, "Recent", NoteinIcons.HistoryClock),
+                                Triple(LibrarySection.FAVORITES, "Favorites", NoteinIcons.HeartOutline),
+                                Triple(LibrarySection.TRASH, "Trash", NoteinIcons.Trash),
+                            )
+                            items.forEach { (sec, label, icon) ->
+                                val selected = state.section == sec && state.folderStack.isEmpty()
+                                DrawerPillRow(
+                                    icon = icon,
+                                    label = label,
+                                    selected = selected,
+                                    onClick = {
+                                        viewModel.popToFolder(-1)
+                                        viewModel.selectSection(sec)
+                                        scope.launch { drawerState.close() }
+                                    },
+                                )
+                            }
+                        }
+
+                        1 -> {
+                            DrawerPillRow(
+                                icon = NoteinIcons.Plus,
+                                label = "New Folder",
+                                selected = false,
+                                onClick = {
+                                    scope.launch { drawerState.close() }
+                                    showNewFolderDialog = true
+                                },
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+                                items(state.allFolders, key = { it.id }) { folder ->
+                                    val selected = state.currentFolderId == folder.id
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 2.dp)
+                                            .height(44.dp)
+                                            .clip(CircleShape)
+                                            .background(if (selected) colors.drawerSelectedItemBg else Color.Transparent)
+                                            .clickable {
+                                                viewModel.selectSection(LibrarySection.FOLDERS)
+                                                viewModel.popToFolder(-1)
+                                                viewModel.openFolder(folder)
+                                                scope.launch { drawerState.close() }
+                                            }
+                                            .padding(horizontal = 18.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Folder,
+                                            contentDescription = null,
+                                            tint = Color(folder.coverColorArgb),
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Spacer(Modifier.width(14.dp))
+                                        Text(
+                                            text = folder.title,
+                                            fontSize = 15.sp,
+                                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        else -> {
+                            DrawerPillRow(
+                                icon = NoteinIcons.Plus,
+                                label = "New Label",
+                                selected = false,
+                                onClick = {
+                                    scope.launch { drawerState.close() }
+                                    showNewLabelDialog = true
+                                },
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 2.dp)
+                                    .height(44.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (state.section == LibrarySection.LABELS && state.selectedLabelId == null) {
+                                            colors.drawerSelectedItemBg
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                    )
+                                    .clickable {
+                                        viewModel.selectSection(LibrarySection.LABELS)
+                                        viewModel.selectLabel(null)
+                                        scope.launch { drawerState.close() }
+                                    }
+                                    .padding(horizontal = 18.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Default.Label,
+                                    contentDescription = null,
+                                    tint = colors.iconPrimary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(14.dp))
+                                Text("All Labeled", fontSize = 15.sp, color = colors.textPrimary)
+                            }
+                            LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+                                items(state.labels, key = { it.id }) { label ->
+                                    val selected = state.section == LibrarySection.LABELS && state.selectedLabelId == label.id
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 2.dp)
+                                            .height(44.dp)
+                                            .clip(CircleShape)
+                                            .background(if (selected) colors.drawerSelectedItemBg else Color.Transparent)
+                                            .clickable {
+                                                viewModel.selectSection(LibrarySection.LABELS)
+                                                viewModel.selectLabel(label.id)
+                                                scope.launch { drawerState.close() }
+                                            }
+                                            .padding(horizontal = 18.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(label.colorArgb)),
+                                        )
+                                        Spacer(Modifier.width(18.dp))
+                                        Text(
+                                            text = label.name,
+                                            fontSize = 15.sp,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    // Double hairline divider matching screenshot 1 footer
+                    HorizontalDivider(
+                        color = colors.popoverDivider,
+                        thickness = 1.dp,
+                        modifier = Modifier.padding(horizontal = 18.dp),
                     )
-                }
+                    Spacer(Modifier.height(22.dp))
+                    HorizontalDivider(
+                        color = colors.popoverDivider,
+                        thickness = 1.dp,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                Text(
-                    "ORGANIZE",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
-                )
-
-                // Dedicated Folders & Labels tabs
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Default.Folder, contentDescription = null) },
-                    label = { Text("Folders (${state.allFolders.size})") },
-                    selected = state.section == LibrarySection.FOLDERS,
-                    onClick = {
-                        viewModel.selectSection(LibrarySection.FOLDERS)
-                        scope.launch { drawerState.close() }
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Default.Label, contentDescription = null) },
-                    label = { Text("Labels (${state.labels.size})") },
-                    selected = state.section == LibrarySection.LABELS,
-                    onClick = {
-                        viewModel.selectSection(LibrarySection.LABELS)
-                        scope.launch { drawerState.close() }
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
-
-                // Quick folder shortcuts
-                if (state.allFolders.isNotEmpty()) {
-                    state.allFolders.take(6).forEach { folder ->
-                        NavigationDrawerItem(
-                            icon = { Icon(Icons.Default.Folder, contentDescription = null, tint = Color(folder.coverColorArgb)) },
-                            label = { Text(folder.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            selected = state.currentFolderId == folder.id,
-                            onClick = {
-                                viewModel.popToFolder(-1)
-                                viewModel.openFolder(folder)
+                    // Bottom profile / dashboard row
+                    val accountLabel = state.settings.cloudDriveAccount.ifBlank { "FossNotes" }
+                    val avatarInitial = accountLabel.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "F"
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
                                 scope.launch { drawerState.close() }
-                            },
-                            modifier = Modifier.padding(start = 24.dp, end = 12.dp),
+                                onOpenDashboard()
+                            }
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(colors.drawerSelectedItemBg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = avatarInitial,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary,
+                            )
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Text(
+                            text = accountLabel,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            imageVector = NoteinIcons.DiamondBadge,
+                            contentDescription = "Open Source Pro",
+                            tint = colors.diamondGold,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
+                    Spacer(Modifier.height(6.dp))
                 }
-
-                Spacer(Modifier.weight(1f))
-                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Default.AccountCircle, contentDescription = null) },
-                    label = { Text("Dashboard & Stats") },
-                    selected = false,
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        onOpenDashboard()
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    label = { Text("Settings") },
-                    selected = false,
-                    onClick = {
-                        scope.launch { drawerState.close() }
-                        onOpenSettings()
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
-                Spacer(Modifier.height(12.dp))
             }
         },
     ) {
-        Scaffold(
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            topBar = {
-                TopAppBar(
-                    navigationIcon = {
-                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                            Icon(Icons.Default.Menu, contentDescription = "Menu")
-                        }
-                    },
-                    title = {
-                        if (showSearchField) {
-                            OutlinedTextField(
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.canvasBg),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Top Bar (matches Screenshot 2: #1C1C1E bg, hamburger left, 5 icons right, hairline bottom)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.canvasBg)
+                        .statusBarsPadding()
+                        .height(52.dp)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = { scope.launch { drawerState.open() } },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = NoteinIcons.MenuLines,
+                            contentDescription = "Menu",
+                            tint = colors.iconPrimary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+
+                    if (showSearchField) {
+                        Spacer(Modifier.width(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .clip(CircleShape)
+                                .background(colors.segmentTrack)
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            BasicTextField(
                                 value = state.searchQuery,
                                 onValueChange = viewModel::updateSearchQuery,
-                                placeholder = { Text("Search notes & PDFs…") },
                                 singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
+                                textStyle = TextStyle(color = colors.textPrimary, fontSize = 14.sp),
+                                cursorBrush = SolidColor(colors.accentBlue),
+                                modifier = Modifier.weight(1f),
+                                decorationBox = { inner ->
+                                    if (state.searchQuery.isEmpty()) {
+                                        Text(
+                                            "Search notes & PDFs…",
+                                            color = colors.textSecondary,
+                                            fontSize = 14.sp,
+                                        )
+                                    }
+                                    inner()
+                                },
                             )
-                        } else {
-                            Text(
-                                text = state.folderStack.lastOrNull()?.title ?: state.section.label,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    },
-                    actions = {
-                        if (state.section == LibrarySection.TRASH && (state.folders.isNotEmpty() || state.notes.isNotEmpty())) {
-                            TextButton(onClick = { showEmptyTrashDialog = true }) {
-                                Text("Empty Trash", color = MaterialTheme.colorScheme.error)
+                            if (state.searchQuery.isNotEmpty()) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Clear",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable { viewModel.updateSearchQuery("") },
+                                )
                             }
                         }
-                        IconButton(onClick = {
-                            showSearchField = !showSearchField
-                            if (!showSearchField) viewModel.updateSearchQuery("")
-                        }) {
-                            Icon(Icons.Default.Search, contentDescription = "Search")
-                        }
-                        IconButton(onClick = viewModel::toggleGridMode) {
+                        Spacer(Modifier.width(6.dp))
+                    } else if (state.folderStack.isNotEmpty()) {
+                        IconButton(
+                            onClick = { viewModel.popToFolder(state.folderStack.lastIndex - 1) },
+                            modifier = Modifier.size(34.dp),
+                        ) {
                             Icon(
-                                if (state.isGridMode) Icons.Default.ViewList else Icons.Default.GridView,
-                                contentDescription = "Toggle layout",
+                                imageVector = Icons.Default.ChevronLeft,
+                                contentDescription = "Up",
+                                tint = colors.iconPrimary,
+                                modifier = Modifier.size(22.dp),
                             )
                         }
-                        IconButton(onClick = onOpenDashboard) {
-                            Icon(Icons.Default.AccountCircle, contentDescription = "Dashboard")
-                        }
-                    },
-                )
-            },
-            floatingActionButton = {
-                if (state.section != LibrarySection.TRASH) {
-                    FloatingActionButton(onClick = { showCreateMenuSheet = true }) {
-                        Icon(Icons.Default.Add, contentDescription = "Create or Import")
-                    }
-                }
-            },
-        ) { padding ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-            ) {
-                // File Type Filter Chips: All, PDF, Note, Folder
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(LibraryItemTypeFilter.entries) { filter ->
-                        FilterChip(
-                            selected = state.typeFilter == filter,
-                            onClick = { viewModel.selectTypeFilter(filter) },
-                            label = { Text(filter.displayName) },
+                        Text(
+                            text = state.folderStack.last().title,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+
+                    // Right action icons: Cloud, Search, Settings, CheckCircle, MoreCircle
+                    IconButton(
+                        onClick = viewModel::triggerCloudSync,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = NoteinIcons.CloudCheck,
+                            contentDescription = "Cloud Sync",
+                            tint = colors.iconPrimary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            showSearchField = !showSearchField
+                            if (!showSearchField) viewModel.updateSearchQuery("")
+                        },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = NoteinIcons.Search,
+                            contentDescription = "Search",
+                            tint = if (showSearchField) colors.accentBlue else colors.iconPrimary,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = NoteinIcons.SettingsGear,
+                            contentDescription = "Settings",
+                            tint = colors.iconPrimary,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            selectionMode = !selectionMode
+                            if (!selectionMode) selectedNoteIds = emptySet()
+                        },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = NoteinIcons.CheckCircle,
+                            contentDescription = "Select",
+                            tint = if (selectionMode) colors.accentBlue else colors.iconPrimary,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { showTopMoreMenu = true },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                imageVector = NoteinIcons.MoreCircle,
+                                contentDescription = "More",
+                                tint = colors.iconPrimary,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showTopMoreMenu,
+                            onDismissRequest = { showTopMoreMenu = false },
+                            containerColor = colors.surfacePopover,
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(
+                                        if (state.isGridMode) Icons.Default.ViewList else Icons.Default.GridView,
+                                        contentDescription = null,
+                                        tint = colors.iconPrimary,
+                                    )
+                                },
+                                text = { Text(if (state.isGridMode) "List View" else "Grid View", color = colors.textPrimary) },
+                                onClick = { showTopMoreMenu = false; viewModel.toggleGridMode() },
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Default.CreateNewFolder, null, tint = colors.iconPrimary) },
+                                text = { Text("New Folder", color = colors.textPrimary) },
+                                onClick = { showTopMoreMenu = false; showNewFolderDialog = true },
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Default.Label, null, tint = colors.iconPrimary) },
+                                text = { Text("New Label", color = colors.textPrimary) },
+                                onClick = { showTopMoreMenu = false; showNewLabelDialog = true },
+                            )
+                            if (state.section == LibrarySection.TRASH && (state.folders.isNotEmpty() || state.notes.isNotEmpty())) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color(0xFFFF6B6B)) },
+                                    text = { Text("Empty Trash", color = Color(0xFFFF6B6B)) },
+                                    onClick = { showTopMoreMenu = false; showEmptyTrashDialog = true },
+                                )
+                            }
+                            HorizontalDivider(color = colors.popoverDivider)
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Default.AccountCircle, null, tint = colors.iconPrimary) },
+                                text = { Text("Dashboard & Stats", color = colors.textPrimary) },
+                                onClick = { showTopMoreMenu = false; onOpenDashboard() },
+                            )
+                        }
                     }
                 }
 
-                // Labels tab bar when in LABELS section
+                // Hairline separator below top bar
+                HorizontalDivider(color = colors.divider, thickness = 1.dp)
+
+                // Multi-Select Action Strip
+                if (selectionMode) {
+                    val visibleNotes = state.filteredNotes
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surfaceBar)
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "${selectedNoteIds.size} selected",
+                            color = colors.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        TextButton(onClick = {
+                            selectedNoteIds = if (selectedNoteIds.size == visibleNotes.size) {
+                                emptySet()
+                            } else {
+                                visibleNotes.map { it.id }.toSet()
+                            }
+                        }) {
+                            Text(
+                                if (selectedNoteIds.size == visibleNotes.size && visibleNotes.isNotEmpty()) "None" else "All",
+                                color = colors.accentBlue,
+                                fontSize = 13.sp,
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (selectedNoteIds.isNotEmpty()) {
+                            if (state.section == LibrarySection.TRASH) {
+                                IconButton(onClick = {
+                                    viewModel.batchRestoreNotes(selectedNoteIds)
+                                    selectedNoteIds = emptySet()
+                                    selectionMode = false
+                                }) {
+                                    Icon(Icons.Default.RestoreFromTrash, "Restore", tint = colors.iconPrimary)
+                                }
+                                IconButton(onClick = {
+                                    viewModel.batchDeleteNotesForever(selectedNoteIds)
+                                    selectedNoteIds = emptySet()
+                                    selectionMode = false
+                                }) {
+                                    Icon(Icons.Default.Delete, "Delete Forever", tint = Color(0xFFFF6B6B))
+                                }
+                            } else {
+                                IconButton(onClick = {
+                                    viewModel.batchToggleFavorite(selectedNoteIds, makeFavorite = true)
+                                    selectedNoteIds = emptySet()
+                                    selectionMode = false
+                                }) {
+                                    Icon(NoteinIcons.HeartOutline, "Favorite", tint = colors.iconPrimary, modifier = Modifier.size(20.dp))
+                                }
+                                IconButton(onClick = { showBatchMoveDialog = true }) {
+                                    Icon(Icons.Default.Folder, "Move", tint = colors.iconPrimary, modifier = Modifier.size(20.dp))
+                                }
+                                IconButton(onClick = {
+                                    viewModel.batchMoveNotesToTrash(selectedNoteIds)
+                                    selectedNoteIds = emptySet()
+                                    selectionMode = false
+                                }) {
+                                    Icon(NoteinIcons.Trash, "Trash", tint = Color(0xFFFF6B6B), modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        }
+                        TextButton(onClick = {
+                            selectionMode = false
+                            selectedNoteIds = emptySet()
+                        }) {
+                            Text("Done", color = colors.accentBlue, fontSize = 13.sp)
+                        }
+                    }
+                }
+
+                // Full-width Segmented Type Filter Bar: All | PDF | Note | Folder
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 10.dp)
+                        .height(38.dp)
+                        .clip(CircleShape)
+                        .background(colors.segmentTrack)
+                        .padding(2.5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LibraryItemTypeFilter.entries.forEach { filter ->
+                        val selected = state.typeFilter == filter
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(if (selected) colors.segmentSelected else Color.Transparent)
+                                .clickable { viewModel.selectTypeFilter(filter) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = filter.displayName,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (selected) colors.textPrimary else colors.textPrimary.copy(alpha = 0.88f),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                // Labels chip strip when viewing Labels section
                 if (state.section == LibrarySection.LABELS) {
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -424,7 +839,9 @@ fun BookshelfScreen(
                                 label = { Text(label.name) },
                                 leadingIcon = {
                                     Box(
-                                        modifier = Modifier.size(10.dp).clip(CircleShape)
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
                                             .background(Color(label.colorArgb)),
                                     )
                                 },
@@ -432,22 +849,38 @@ fun BookshelfScreen(
                         }
                         item {
                             TextButton(onClick = { showNewLabelDialog = true }) {
-                                Text("+ Label")
+                                Text("+ Label", color = colors.accentBlue)
                             }
                         }
                     }
                 }
 
-                // Folder Breadcrumbs
+                // Breadcrumb row when nested inside folders
                 if (state.folderStack.isNotEmpty()) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TextButton(onClick = { viewModel.popToFolder(-1) }) { Text("Home") }
+                        Text(
+                            text = "Home",
+                            fontSize = 13.sp,
+                            color = colors.accentBlue,
+                            modifier = Modifier
+                                .clickable { viewModel.popToFolder(-1) }
+                                .padding(vertical = 4.dp),
+                        )
                         state.folderStack.forEachIndexed { idx, folder ->
-                            Text(" / ", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            TextButton(onClick = { viewModel.popToFolder(idx) }) { Text(folder.title) }
+                            Text(" / ", fontSize = 13.sp, color = colors.textMuted)
+                            Text(
+                                text = folder.title,
+                                fontSize = 13.sp,
+                                color = if (idx == state.folderStack.lastIndex) colors.textPrimary else colors.accentBlue,
+                                modifier = Modifier
+                                    .clickable { viewModel.popToFolder(idx) }
+                                    .padding(vertical = 4.dp),
+                            )
                         }
                     }
                 }
@@ -456,7 +889,12 @@ fun BookshelfScreen(
                 val notes = state.filteredNotes
 
                 if (folders.isEmpty() && notes.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
                                 text = when (state.section) {
@@ -466,16 +904,17 @@ fun BookshelfScreen(
                                     else -> "Tap + to create a note or import a PDF"
                                 },
                                 style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = colors.textSecondary,
                             )
                         }
                     }
                 } else if (state.isGridMode) {
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 164.dp),
-                        contentPadding = PaddingValues(16.dp),
+                        columns = GridCells.Adaptive(minSize = 136.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
                         items(folders, key = { "f_${it.id}" }) { folder ->
                             FolderCard(
@@ -491,9 +930,13 @@ fun BookshelfScreen(
                         items(notes, key = { "n_${it.id}" }) { note ->
                             NoteCard(
                                 note = note,
-                                labels = state.labels.filter { it.id in note.labelIds },
                                 inTrash = state.section == LibrarySection.TRASH,
-                                onClick = { if (state.section != LibrarySection.TRASH) openNoteWithLockCheck(note) },
+                                selectionMode = selectionMode,
+                                isSelected = note.id in selectedNoteIds,
+                                onClick = {
+                                    if (selectionMode) toggleSelection(note.id)
+                                    else if (state.section != LibrarySection.TRASH) openNoteWithLockCheck(note)
+                                },
                                 onToggleFavorite = { viewModel.toggleNoteFavorite(note) },
                                 onRename = { renameTargetNote = note },
                                 onMove = { moveTargetNote = note },
@@ -507,8 +950,9 @@ fun BookshelfScreen(
                     }
                 } else {
                     LazyColumn(
-                        contentPadding = PaddingValues(16.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
                         items(folders, key = { "lf_${it.id}" }) { folder ->
                             FolderListRow(
@@ -525,7 +969,12 @@ fun BookshelfScreen(
                             NoteListRow(
                                 note = note,
                                 inTrash = state.section == LibrarySection.TRASH,
-                                onClick = { if (state.section != LibrarySection.TRASH) openNoteWithLockCheck(note) },
+                                selectionMode = selectionMode,
+                                isSelected = note.id in selectedNoteIds,
+                                onClick = {
+                                    if (selectionMode) toggleSelection(note.id)
+                                    else if (state.section != LibrarySection.TRASH) openNoteWithLockCheck(note)
+                                },
                                 onToggleFavorite = { viewModel.toggleNoteFavorite(note) },
                                 onRename = { renameTargetNote = note },
                                 onMove = { moveTargetNote = note },
@@ -539,17 +988,74 @@ fun BookshelfScreen(
                     }
                 }
             }
+
+            // Stacked Dual Circular FABs (matches Screenshot 2 bottom-right)
+            if (state.section != LibrarySection.TRASH) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 18.dp, bottom = 18.dp)
+                        .navigationBarsPadding(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Surface(
+                        onClick = { viewModel.createQuickNote(onFossNotes) },
+                        shape = CircleShape,
+                        color = colors.fabSecondary,
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.size(42.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = NoteinIcons.EditPencil,
+                                contentDescription = "Quick Note",
+                                tint = Color(0xFFEAEAEF),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Surface(
+                        onClick = { showCreateMenuSheet = true },
+                        shape = CircleShape,
+                        color = colors.fabPrimary,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.size(58.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = NoteinIcons.Plus,
+                                contentDescription = "Create or Import",
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
+            )
         }
     }
 
     // Creation & Import Menu (+) Sheet
     if (showCreateMenuSheet) {
-        ModalBottomSheet(onDismissRequest = { showCreateMenuSheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showCreateMenuSheet = false },
+            containerColor = colors.surfacePopover,
+        ) {
             Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
                 Text(
                     "Create & Import",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                 )
                 CreateMenuRow(Icons.Default.Bolt, "Quick Note", "Instant A4 ruled notebook") {
@@ -568,7 +1074,7 @@ fun BookshelfScreen(
                     showCreateMenuSheet = false
                     showNewFolderDialog = true
                 }
-                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                HorizontalDivider(color = colors.popoverDivider, modifier = Modifier.padding(vertical = 6.dp))
                 CreateMenuRow(Icons.Default.UploadFile, "Import Document", "PDF or Native .fossnote archive") {
                     showCreateMenuSheet = false
                     importDocumentLauncher.launch(arrayOf("application/pdf", "application/octet-stream", "application/zip", "*/*"))
@@ -640,6 +1146,32 @@ fun BookshelfScreen(
         )
     }
 
+    if (showBatchMoveDialog) {
+        AlertDialog(
+            onDismissRequest = { showBatchMoveDialog = false },
+            title = { Text("Move ${selectedNoteIds.size} item(s)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        viewModel.batchMoveNotesToFolder(selectedNoteIds, null)
+                        showBatchMoveDialog = false
+                        selectedNoteIds = emptySet()
+                        selectionMode = false
+                    }) { Text("Home (Root)") }
+                    state.allFolders.forEach { folder ->
+                        TextButton(onClick = {
+                            viewModel.batchMoveNotesToFolder(selectedNoteIds, folder.id)
+                            showBatchMoveDialog = false
+                            selectedNoteIds = emptySet()
+                            selectionMode = false
+                        }) { Text(folder.title) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showBatchMoveDialog = false }) { Text("Cancel") } },
+        )
+    }
+
     renameTargetNote?.let { target ->
         SingleInputDialog(
             title = "Rename Note",
@@ -701,12 +1233,14 @@ fun BookshelfScreen(
                         val attached = label.id in target.labelIds
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                viewModel.toggleNoteLabel(target.id, label.id, !attached)
-                                labelTargetNote = target.copy(
-                                    labelIds = if (attached) target.labelIds - label.id else target.labelIds + label.id,
-                                )
-                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    viewModel.toggleNoteLabel(target.id, label.id, !attached)
+                                    labelTargetNote = target.copy(
+                                        labelIds = if (attached) target.labelIds - label.id else target.labelIds + label.id,
+                                    )
+                                },
                         ) {
                             Checkbox(
                                 checked = attached,
@@ -731,16 +1265,54 @@ fun BookshelfScreen(
 }
 
 @Composable
+private fun DrawerPillRow(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = NoteinTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 2.dp)
+            .height(48.dp)
+            .clip(CircleShape)
+            .background(if (selected) colors.drawerSelectedItemBg else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) colors.textPrimary else colors.iconPrimary,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(16.dp))
+        Text(
+            text = label,
+            fontSize = 15.sp,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 private fun CreateMenuRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
     onClick: () -> Unit,
 ) {
+    val colors = NoteinTheme.colors
     ListItem(
-        leadingContent = { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        headlineContent = { Text(title, fontWeight = FontWeight.Medium) },
-        supportingContent = { Text(subtitle) },
+        leadingContent = { Icon(icon, contentDescription = null, tint = colors.accentBlue) },
+        headlineContent = { Text(title, fontWeight = FontWeight.Medium, color = colors.textPrimary) },
+        supportingContent = { Text(subtitle, color = colors.textSecondary) },
         modifier = Modifier.clickable(onClick = onClick),
     )
 }
@@ -755,43 +1327,117 @@ private fun FolderCard(
     onRestore: () -> Unit,
     onDeleteForever: () -> Unit,
 ) {
+    val colors = NoteinTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
-    Card(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+    val dateLabel = remember(folder.modifiedAt) {
+        SimpleDateFormat("yy/MM/dd", Locale.getDefault()).format(Date(folder.modifiedAt.takeIf { it > 0L } ?: System.currentTimeMillis()))
+    }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surfaceCard,
     ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.Default.Folder,
-                contentDescription = null,
-                tint = Color(folder.coverColorArgb),
-                modifier = Modifier.size(36.dp),
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = folder.title,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Box {
-                IconButton(onClick = { menuExpanded = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "Options")
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 8.dp, end = 8.dp, top = 8.dp)
+                    .aspectRatio(0.74f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (colors.isDark) Color(0xFF1F1F22) else Color(0xFFF2F3F7)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+                    val folderColor = Color(folder.coverColorArgb)
+                    val w = size.width
+                    val h = size.height
+                    val tabH = h * 0.14f
+                    val bodyTop = h * 0.22f
+                    val bodyBottom = h * 0.84f
+                    val path = Path().apply {
+                        moveTo(0f, bodyTop + 6f)
+                        lineTo(0f, bodyTop - tabH + 8f)
+                        quadraticTo(0f, bodyTop - tabH, 10f, bodyTop - tabH)
+                        lineTo(w * 0.36f, bodyTop - tabH)
+                        lineTo(w * 0.46f, bodyTop)
+                        lineTo(w - 10f, bodyTop)
+                        quadraticTo(w, bodyTop, w, bodyTop + 10f)
+                        lineTo(w, bodyBottom - 10f)
+                        quadraticTo(w, bodyBottom, w - 10f, bodyBottom)
+                        lineTo(10f, bodyBottom)
+                        quadraticTo(0f, bodyBottom, 0f, bodyBottom - 10f)
+                        close()
+                    }
+                    drawPath(path, color = folderColor.copy(alpha = 0.82f))
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.14f),
+                        topLeft = Offset(0f, bodyTop + h * 0.06f),
+                        size = Size(w, bodyBottom - bodyTop - h * 0.06f),
+                        cornerRadius = CornerRadius(10f, 10f),
+                    )
                 }
-                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    if (!inTrash) {
-                        DropdownMenuItem(text = { Text("Rename") }, onClick = { menuExpanded = false; onRename() })
-                        DropdownMenuItem(text = { Text("Move to Trash") }, onClick = { menuExpanded = false; onTrash() })
-                    } else {
-                        DropdownMenuItem(text = { Text("Restore") }, onClick = { menuExpanded = false; onRestore() })
-                        DropdownMenuItem(text = { Text("Delete Forever") }, onClick = { menuExpanded = false; onDeleteForever() })
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(2.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable { menuExpanded = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "Options",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = colors.surfacePopover,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        if (!inTrash) {
+                            DropdownMenuItem(text = { Text("Rename", color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
+                            DropdownMenuItem(text = { Text("Move to Trash", color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
+                        } else {
+                            DropdownMenuItem(text = { Text("Restore", color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
+                            DropdownMenuItem(text = { Text("Delete Forever", color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
+                        }
                     }
                 }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = folder.title,
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 2,
+                    minLines = 2,
+                    textAlign = TextAlign.Center,
+                    overflow = TextOverflow.Ellipsis,
+                    color = colors.textPrimary,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "$dateLabel · Folder",
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                    color = colors.textSecondary,
+                )
             }
         }
     }
@@ -800,8 +1446,9 @@ private fun FolderCard(
 @Composable
 private fun NoteCard(
     note: NoteMeta,
-    labels: List<Label>,
     inTrash: Boolean,
+    selectionMode: Boolean,
+    isSelected: Boolean,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onRename: () -> Unit,
@@ -812,6 +1459,7 @@ private fun NoteCard(
     onRestore: () -> Unit,
     onDeleteForever: () -> Unit,
 ) {
+    val colors = NoteinTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
     val thumbBitmap = remember(note.thumbnailPath) {
         if (note.thumbnailPath.isNotEmpty() && File(note.thumbnailPath).exists()) {
@@ -821,120 +1469,224 @@ private fun NoteCard(
         }
     }
     val dateLabel = remember(note.modifiedAt) {
-        SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(note.modifiedAt))
+        SimpleDateFormat("yy/MM/dd", Locale.getDefault()).format(Date(note.modifiedAt.takeIf { it > 0L } ?: System.currentTimeMillis()))
     }
+    val pageLabel = if (note.unboundedNote) "∞" else "${note.totalPagesCount}P"
+    val showLightBacking = note.isPdfDocument && !note.isLocked && thumbBitmap == null
 
-    Card(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surfaceCard,
+        border = if (selectionMode && isSelected) BorderStroke(1.5.dp, colors.accentBlue) else null,
     ) {
         Column {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(0.85f)
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                    .padding(start = 8.dp, end = 8.dp, top = 8.dp)
+                    .aspectRatio(0.74f)
+                    .clip(RoundedCornerShape(6.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (thumbBitmap != null && !note.isLocked) {
-                    Image(
-                        bitmap = thumbBitmap,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Icon(
-                        imageVector = when {
-                            note.isLocked -> Icons.Default.Lock
-                            note.isPdfDocument -> Icons.Default.PictureAsPdf
-                            else -> Icons.Default.Description
-                        },
-                        contentDescription = null,
-                        tint = if (note.isPdfDocument) Color(0xFFC62828) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                        modifier = Modifier.size(44.dp),
-                    )
-                }
-
-                // Type badge (PDF / ∞)
-                if (note.isPdfDocument || note.unboundedNote) {
-                    Surface(
-                        color = if (note.isPdfDocument) Color(0xFFC62828) else MaterialTheme.colorScheme.primary,
-                        shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
-                    ) {
-                        Text(
-                            text = if (note.isPdfDocument) "PDF" else "∞",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                when {
+                    thumbBitmap != null && !note.isLocked -> {
+                        Image(
+                            bitmap = thumbBitmap,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
-                }
-
-                if (!inTrash) {
-                    IconButton(
-                        onClick = onToggleFavorite,
-                        modifier = Modifier.align(Alignment.TopEnd),
-                    ) {
-                        Icon(
-                            imageVector = if (note.isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
-                            contentDescription = "Favorite",
-                            tint = if (note.isFavorite) Color(0xFFFFB300) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (note.isLocked) {
-                            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(14.dp))
+                    note.isLocked -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0xFF161618)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = NoteinIcons.LockOutline,
+                                contentDescription = "Locked",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(34.dp),
+                            )
                         }
-                        Text(
-                            text = note.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
-                    Text(
-                        text = if (note.unboundedNote) "Infinite · $dateLabel" else "${note.totalPagesCount}p · $dateLabel",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (labels.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 3.dp)) {
-                            labels.take(3).forEach { lbl ->
-                                Box(Modifier.size(8.dp).clip(CircleShape).background(Color(lbl.colorArgb)))
+                    note.isPdfDocument -> {
+                        // Crisp miniature white PDF sheet preview when thumbnail hasn't rendered yet
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.White),
+                        ) {
+                            drawRect(Color(0xFF155E6F), Offset.Zero, Size(size.width, size.height * 0.16f))
+                            var y = size.height * 0.25f
+                            val step = size.height * 0.065f
+                            while (y < size.height * 0.90f) {
+                                val lineW = if (y < size.height * 0.30f) size.width * 0.56f else size.width * 0.78f
+                                drawRect(
+                                    Color(0xFFDDE2E8),
+                                    Offset(size.width * 0.10f, y),
+                                    Size(lineW, 3f),
+                                )
+                                y += step
+                            }
+                        }
+                    }
+                    else -> {
+                        // Dark ruled/dotted scratch-paper miniature matching Screenshot 2
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(if (colors.isDark) Color(0xFF131315) else Color(0xFFFCFCFD)),
+                        ) {
+                            val lineColor = if (colors.isDark) Color(0xFF28282C) else Color(0xFFE3E6EC)
+                            if (note.unboundedNote) {
+                                val step = size.width / 7f
+                                var y = step
+                                while (y < size.height) {
+                                    var x = step
+                                    while (x < size.width) {
+                                        drawCircle(lineColor, radius = 1.6f, center = Offset(x, y))
+                                        x += step
+                                    }
+                                    y += step
+                                }
+                            } else {
+                                val step = size.height / 16f
+                                var y = step * 1.4f
+                                while (y < size.height - 6f) {
+                                    drawLine(lineColor, Offset(6f, y), Offset(size.width - 6f, y), strokeWidth = 1f)
+                                    y += step
+                                }
                             }
                         }
                     }
                 }
-                Box {
-                    IconButton(onClick = { menuExpanded = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "Options")
-                    }
-                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                        if (!inTrash) {
-                            DropdownMenuItem(text = { Text("Rename") }, onClick = { menuExpanded = false; onRename() })
-                            DropdownMenuItem(text = { Text("Labels") }, onClick = { menuExpanded = false; onAssignLabels() })
-                            DropdownMenuItem(text = { Text("Move to Folder") }, onClick = { menuExpanded = false; onMove() })
-                            DropdownMenuItem(
-                                text = { Text(if (note.isLocked) "Unlock Note" else "Lock Note") },
-                                onClick = { menuExpanded = false; onToggleLock() },
-                            )
-                            DropdownMenuItem(text = { Text("Move to Trash") }, onClick = { menuExpanded = false; onTrash() })
-                        } else {
-                            DropdownMenuItem(text = { Text("Restore") }, onClick = { menuExpanded = false; onRestore() })
-                            DropdownMenuItem(text = { Text("Delete Forever") }, onClick = { menuExpanded = false; onDeleteForever() })
+
+                // Multi-select checkbox badge (top-left)
+                if (selectionMode) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) colors.accentBlue else Color.Black.copy(alpha = 0.45f))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isSelected) {
+                            Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
                         }
                     }
                 }
+
+                // Favorite heart (top-right inside thumbnail)
+                if (!inTrash && !selectionMode) {
+                    val hasRealThumb = thumbBitmap != null && !note.isLocked
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp)
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(if (hasRealThumb) Color.Black.copy(alpha = 0.24f) else Color.Transparent)
+                            .clickable(onClick = onToggleFavorite),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (note.isFavorite) NoteinIcons.HeartFilled else NoteinIcons.HeartOutline,
+                            contentDescription = "Favorite",
+                            tint = when {
+                                note.isFavorite -> colors.favoriteRed
+                                hasRealThumb -> Color.White.copy(alpha = 0.92f)
+                                showLightBacking -> Color(0xFF5A5A60)
+                                else -> Color(0xFFB5B5BC)
+                            },
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+
+                // Overflow 3-dots menu (bottom-right inside thumbnail)
+                if (!selectionMode) {
+                    val hasRealThumb = thumbBitmap != null && !note.isLocked
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(2.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(if (hasRealThumb) Color.Black.copy(alpha = 0.22f) else Color.Transparent)
+                                .clickable { menuExpanded = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Options",
+                                tint = when {
+                                    hasRealThumb -> Color.White.copy(alpha = 0.92f)
+                                    showLightBacking -> Color(0xFF5A5A60)
+                                    else -> Color(0xFFB5B5BC)
+                                },
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            containerColor = colors.surfacePopover,
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            if (!inTrash) {
+                                DropdownMenuItem(text = { Text("Rename", color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
+                                DropdownMenuItem(text = { Text("Labels", color = colors.textPrimary) }, onClick = { menuExpanded = false; onAssignLabels() })
+                                DropdownMenuItem(text = { Text("Move to Folder", color = colors.textPrimary) }, onClick = { menuExpanded = false; onMove() })
+                                DropdownMenuItem(
+                                    text = { Text(if (note.isLocked) "Unlock Note" else "Lock Note", color = colors.textPrimary) },
+                                    onClick = { menuExpanded = false; onToggleLock() },
+                                )
+                                DropdownMenuItem(text = { Text("Move to Trash", color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
+                            } else {
+                                DropdownMenuItem(text = { Text("Restore", color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
+                                DropdownMenuItem(text = { Text("Delete Forever", color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
+                            }
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = note.title,
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 2,
+                    minLines = 2,
+                    textAlign = TextAlign.Center,
+                    overflow = TextOverflow.Ellipsis,
+                    color = colors.textPrimary,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "$dateLabel · $pageLabel",
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                    color = colors.textSecondary,
+                )
             }
         }
     }
@@ -950,27 +1702,43 @@ private fun FolderListRow(
     onRestore: () -> Unit,
     onDeleteForever: () -> Unit,
 ) {
+    val colors = NoteinTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
+    val dateLabel = remember(folder.modifiedAt) {
+        SimpleDateFormat("yy/MM/dd", Locale.getDefault()).format(Date(folder.modifiedAt.takeIf { it > 0L } ?: System.currentTimeMillis()))
+    }
     Surface(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
-        tonalElevation = 1.dp,
+        color = colors.surfaceCard,
     ) {
-        Row(modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Folder, contentDescription = null, tint = Color(folder.coverColorArgb))
+        Row(
+            modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.Folder, contentDescription = null, tint = Color(folder.coverColorArgb), modifier = Modifier.size(26.dp))
             Spacer(Modifier.width(12.dp))
-            Text(folder.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(folder.title, fontSize = 15.sp, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("$dateLabel · Folder", fontSize = 12.sp, color = colors.textSecondary)
+            }
             Box {
                 IconButton(onClick = { menuExpanded = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "Options")
+                    Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = colors.textSecondary)
                 }
-                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = colors.surfacePopover,
+                ) {
                     if (!inTrash) {
-                        DropdownMenuItem(text = { Text("Rename") }, onClick = { menuExpanded = false; onRename() })
-                        DropdownMenuItem(text = { Text("Move to Trash") }, onClick = { menuExpanded = false; onTrash() })
+                        DropdownMenuItem(text = { Text("Rename", color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
+                        DropdownMenuItem(text = { Text("Move to Trash", color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
                     } else {
-                        DropdownMenuItem(text = { Text("Restore") }, onClick = { menuExpanded = false; onRestore() })
-                        DropdownMenuItem(text = { Text("Delete Forever") }, onClick = { menuExpanded = false; onDeleteForever() })
+                        DropdownMenuItem(text = { Text("Restore", color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
+                        DropdownMenuItem(text = { Text("Delete Forever", color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
                     }
                 }
             }
@@ -982,6 +1750,8 @@ private fun FolderListRow(
 private fun NoteListRow(
     note: NoteMeta,
     inTrash: Boolean,
+    selectionMode: Boolean,
+    isSelected: Boolean,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onRename: () -> Unit,
@@ -992,56 +1762,85 @@ private fun NoteListRow(
     onRestore: () -> Unit,
     onDeleteForever: () -> Unit,
 ) {
+    val colors = NoteinTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
+    val dateLabel = remember(note.modifiedAt) {
+        SimpleDateFormat("yy/MM/dd", Locale.getDefault()).format(Date(note.modifiedAt.takeIf { it > 0L } ?: System.currentTimeMillis()))
+    }
+    val pageLabel = if (note.unboundedNote) "∞" else "${note.totalPagesCount}P"
     Surface(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
-        tonalElevation = 1.dp,
+        color = colors.surfaceCard,
+        border = if (selectionMode && isSelected) BorderStroke(1.5.dp, colors.accentBlue) else null,
     ) {
-        Row(modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (selectionMode) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(if (isSelected) colors.accentBlue else Color.Transparent)
+                        .border(1.5.dp, if (isSelected) colors.accentBlue else colors.textSecondary, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isSelected) {
+                        Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+            }
             Icon(
                 imageVector = if (note.isPdfDocument) Icons.Default.PictureAsPdf else Icons.Default.Description,
                 contentDescription = null,
-                tint = if (note.isPdfDocument) Color(0xFFC62828) else MaterialTheme.colorScheme.primary,
+                tint = if (note.isPdfDocument) Color(0xFFE05252) else colors.accentBlue,
             )
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(note.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    text = if (note.unboundedNote) "Infinite Canvas" else "${note.totalPagesCount} pages",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text(note.title, fontSize = 15.sp, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("$dateLabel · $pageLabel", fontSize = 12.sp, color = colors.textSecondary)
             }
             if (note.isLocked) {
-                Icon(Icons.Default.Lock, contentDescription = "Locked", modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Lock, contentDescription = "Locked", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
             }
-            if (!inTrash) {
+            if (!inTrash && !selectionMode) {
                 IconButton(onClick = onToggleFavorite) {
                     Icon(
-                        imageVector = if (note.isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
+                        imageVector = if (note.isFavorite) NoteinIcons.HeartFilled else NoteinIcons.HeartOutline,
                         contentDescription = "Favorite",
-                        tint = if (note.isFavorite) Color(0xFFFFB300) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (note.isFavorite) colors.favoriteRed else colors.textSecondary,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
-            Box {
-                IconButton(onClick = { menuExpanded = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "Options")
-                }
-                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    if (!inTrash) {
-                        DropdownMenuItem(text = { Text("Rename") }, onClick = { menuExpanded = false; onRename() })
-                        DropdownMenuItem(text = { Text("Labels") }, onClick = { menuExpanded = false; onAssignLabels() })
-                        DropdownMenuItem(text = { Text("Move to Folder") }, onClick = { menuExpanded = false; onMove() })
-                        DropdownMenuItem(
-                            text = { Text(if (note.isLocked) "Unlock Note" else "Lock Note") },
-                            onClick = { menuExpanded = false; onToggleLock() },
-                        )
-                        DropdownMenuItem(text = { Text("Move to Trash") }, onClick = { menuExpanded = false; onTrash() })
-                    } else {
-                        DropdownMenuItem(text = { Text("Restore") }, onClick = { menuExpanded = false; onRestore() })
-                        DropdownMenuItem(text = { Text("Delete Forever") }, onClick = { menuExpanded = false; onDeleteForever() })
+            if (!selectionMode) {
+                Box {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = colors.textSecondary)
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = colors.surfacePopover,
+                    ) {
+                        if (!inTrash) {
+                            DropdownMenuItem(text = { Text("Rename", color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
+                            DropdownMenuItem(text = { Text("Labels", color = colors.textPrimary) }, onClick = { menuExpanded = false; onAssignLabels() })
+                            DropdownMenuItem(text = { Text("Move to Folder", color = colors.textPrimary) }, onClick = { menuExpanded = false; onMove() })
+                            DropdownMenuItem(
+                                text = { Text(if (note.isLocked) "Unlock Note" else "Lock Note", color = colors.textPrimary) },
+                                onClick = { menuExpanded = false; onToggleLock() },
+                            )
+                            DropdownMenuItem(text = { Text("Move to Trash", color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
+                        } else {
+                            DropdownMenuItem(text = { Text("Restore", color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
+                            DropdownMenuItem(text = { Text("Delete Forever", color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
+                        }
                     }
                 }
             }

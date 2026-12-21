@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.fossnotes.core.designsystem.NoteinTheme
 import kotlin.math.max
 
 /**
@@ -69,6 +71,7 @@ fun DashboardScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val colors = NoteinTheme.colors
 
     var showWhatsNew by remember { mutableStateOf(false) }
     var showHelp by remember { mutableStateOf(false) }
@@ -82,14 +85,20 @@ fun DashboardScreen(
     val storageMb = String.format("%.1f MB", state.storageUsedBytes / (1024.0 * 1024.0))
 
     Scaffold(
+        containerColor = colors.canvasBg,
         topBar = {
             TopAppBar(
-                title = { Text("Dashboard") },
+                title = { Text("Dashboard", color = colors.textPrimary) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.iconPrimary)
                     }
                 },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = colors.surfaceBar,
+                    titleContentColor = colors.textPrimary,
+                    navigationIconContentColor = colors.iconPrimary,
+                ),
             )
         },
     ) { padding ->

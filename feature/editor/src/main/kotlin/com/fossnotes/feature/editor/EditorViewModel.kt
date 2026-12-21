@@ -329,6 +329,20 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) { repository.savePenPreset(preset.copy(widths = updatedWidths)) }
     }
 
+    fun selectActivePresetWidthIndex(index: Int) {
+        val preset = _uiState.value.activePreset ?: return
+        if (preset.widths.isEmpty()) return
+        val clamped = index.coerceIn(0, preset.widths.lastIndex)
+        viewModelScope.launch(Dispatchers.IO) { repository.savePenPreset(preset.copy(widthIndex = clamped)) }
+    }
+
+    fun cycleActivePresetWidthIndex() {
+        val preset = _uiState.value.activePreset ?: return
+        if (preset.widths.isEmpty()) return
+        val next = (preset.widthIndex + 1) % preset.widths.size
+        viewModelScope.launch(Dispatchers.IO) { repository.savePenPreset(preset.copy(widthIndex = next)) }
+    }
+
     fun toggleDarkInversion() = viewModelScope.launch { preferences.setDarkCanvasInversion(!_uiState.value.settings.darkCanvasInversion) }
     fun toggleStylusOnly() = viewModelScope.launch { preferences.setStylusOnly(!_uiState.value.settings.stylusOnlyMode) }
     fun setEraserMode(mode: EraserMode) = viewModelScope.launch { preferences.setEraserMode(mode) }

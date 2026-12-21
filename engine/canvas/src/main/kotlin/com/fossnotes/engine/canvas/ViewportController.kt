@@ -98,7 +98,14 @@ class ViewportController(
             return
         }
         val usableWidth = max(100f, viewWidth - horizontalPaddingPx * 2f)
-        zoom = (usableWidth / frame.width).coerceIn(minZoom, maxZoom)
+        val fitWidthZoom = usableWidth / frame.width
+        val targetZoom = if (viewWidth > viewHeight && frame.height > frame.width) {
+            val fitLandscapeZoom = (viewHeight * 1.25f) / frame.height
+            minOf(fitWidthZoom, fitLandscapeZoom)
+        } else {
+            fitWidthZoom
+        }
+        zoom = targetZoom.coerceIn(minZoom, maxZoom)
         offsetX = (viewWidth - maxWorldWidth * zoom) * 0.5f
         offsetY = -frame.top * zoom + 16f
         clampOffsets()

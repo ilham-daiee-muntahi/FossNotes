@@ -6,10 +6,15 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,53 +26,35 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BorderColor
-import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Highlight
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PanTool
-import androidx.compose.material.icons.filled.Redo
-import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Splitscreen
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Straighten
-import androidx.compose.material.icons.filled.TableChart
-import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Translate
-import androidx.compose.material.icons.filled.Undo
-import androidx.compose.material.icons.filled.ViewSidebar
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -84,14 +71,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -110,12 +95,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fossnotes.core.designsystem.ColorSwatchPicker
 import com.fossnotes.core.designsystem.InkColorPalette
+import com.fossnotes.core.designsystem.NoteinIcons
+import com.fossnotes.core.designsystem.NoteinTheme
 import com.fossnotes.core.designsystem.StrokeWidthSlider
 import com.fossnotes.core.model.AddPageMode
 import com.fossnotes.core.model.DualLinkItem
@@ -130,8 +118,9 @@ import com.fossnotes.core.model.TableItem
 import com.fossnotes.core.model.TextBoxItem
 import com.fossnotes.core.model.ToolKind
 import com.fossnotes.core.model.ToolbarItemId
-import com.fossnotes.engine.canvas.MutationDelta
 import com.fossnotes.engine.canvas.FossNotesCanvasView
+import com.fossnotes.engine.canvas.MutationDelta
+import kotlinx.coroutines.delay
 import java.io.File
 import java.util.UUID
 
@@ -144,6 +133,7 @@ fun EditorScreen(
     viewModel: EditorViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val colors = NoteinTheme.colors
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -158,6 +148,7 @@ fun EditorScreen(
     }
 
     var canvasRef by remember { mutableStateOf<FossNotesCanvasView?>(null) }
+    var penDockExpanded by remember { mutableStateOf(false) }
     var showPenBoxSheet by remember { mutableStateOf(false) }
     var showShapePickerSheet by remember { mutableStateOf(false) }
     var showAnnotationSheet by remember { mutableStateOf(false) }
@@ -173,10 +164,27 @@ fun EditorScreen(
     var showAiSheet by remember { mutableStateOf(false) }
     var aiSheetInitialTab by remember { mutableStateOf(0) }
     var showMoreMenu by remember { mutableStateOf(false) }
+    var showQuickAddMenu by remember { mutableStateOf(false) }
+    var showToolbarMoreMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var showPageBadge by remember { mutableStateOf(false) }
+    var hasSeenInitialPage by remember { mutableStateOf(false) }
 
     var editingTextBox by remember { mutableStateOf<Pair<TextBoxItem, Boolean>?>(null) }
     var editingTable by remember { mutableStateOf<TableItem?>(null) }
+
+    // Auto-fade page indicator pill after page switches (keeps idle canvas clean)
+    LaunchedEffect(state.currentPageIndex, state.pages.size) {
+        if (!hasSeenInitialPage) {
+            hasSeenInitialPage = true
+            return@LaunchedEffect
+        }
+        if (state.pages.size > 1 && state.settings.pageNumberPosition != PageNumberPosition.HIDDEN) {
+            showPageBadge = true
+            delay(2200L)
+            showPageBadge = false
+        }
+    }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let { viewModel.insertImageFromUri(it) }
@@ -208,371 +216,440 @@ fun EditorScreen(
         }
     }
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.canvasBg),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top Header Bar (matches Screenshots 3-6: #2C2C2E bar, 3 left icons, empty center, 3 right icons)
             if (!state.focusMode) {
-                Column {
-                    // Open-note Tabs Bar
-                    if (state.settings.showTabsBar && state.openTabs.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surfaceBar),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .height(46.dp)
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // Left group: BackArrow, PageGrid, StylusSquiggle
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            state.openTabs.forEach { tab ->
-                                val active = tab.id == state.noteMeta?.id
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                    tonalElevation = if (active) 2.dp else 0.dp,
-                                    modifier = Modifier.clickable {
-                                        if (!active) viewModel.loadNote(tab.id)
-                                    },
-                                ) {
-                                    Text(
-                                        text = tab.title,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    )
-                                }
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = NoteinIcons.BackArrow,
+                                    contentDescription = "Back",
+                                    tint = colors.iconPrimary,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    overviewInitialTab = OverviewTab.PAGES
+                                    showOverviewSheet = true
+                                },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = NoteinIcons.PageGrid,
+                                    contentDescription = "Page Overview",
+                                    tint = colors.iconPrimary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = viewModel::toggleStylusOnly,
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = NoteinIcons.StylusSquiggle,
+                                    contentDescription = "Stylus-Only Mode",
+                                    tint = if (state.settings.stylusOnlyMode) colors.accentBlue else colors.iconPrimary,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.weight(1f))
+
+                        // Right group: Plus, ShareExport, MoreHorizontal
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    showMoreMenu = false
+                                    showToolbarMoreMenu = false
+                                    showQuickAddMenu = !showQuickAddMenu
+                                },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = NoteinIcons.Plus,
+                                    contentDescription = "Quick Add",
+                                    tint = if (showQuickAddMenu) colors.accentBlue else colors.iconPrimary,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { showExportDialog = true },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = NoteinIcons.ShareExport,
+                                    contentDescription = "Export",
+                                    tint = colors.iconPrimary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    showQuickAddMenu = false
+                                    showToolbarMoreMenu = false
+                                    showMoreMenu = !showMoreMenu
+                                },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = NoteinIcons.MoreHorizontal,
+                                    contentDescription = "Document Actions",
+                                    tint = if (showMoreMenu) colors.accentBlue else colors.iconPrimary,
+                                    modifier = Modifier.size(21.dp),
+                                )
                             }
                         }
                     }
-
-                    TopAppBar(
-                        navigationIcon = {
-                            IconButton(onClick = onBack) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                            }
-                        },
-                        title = {
-                            Text(
-                                text = state.noteMeta?.title ?: "Loading…",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.clickable { showRenameDialog = true },
-                            )
-                        },
-                        actions = {
-                            IconButton(onClick = { canvasRef?.undo() }, enabled = state.canUndo) {
-                                Icon(Icons.Default.Undo, contentDescription = "Undo")
-                            }
-                            IconButton(onClick = { canvasRef?.redo() }, enabled = state.canRedo) {
-                                Icon(Icons.Default.Redo, contentDescription = "Redo")
-                            }
-                            IconButton(onClick = {
-                                overviewInitialTab = OverviewTab.PAGES
-                                showOverviewSheet = true
-                            }) {
-                                Icon(Icons.Default.ViewSidebar, contentDescription = "Page Overview")
-                            }
-                            IconButton(onClick = viewModel::toggleSplitScreen) {
-                                Icon(
-                                    Icons.Default.Splitscreen,
-                                    contentDescription = "Split Screen",
-                                    tint = if (state.splitScreenEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                            IconButton(onClick = { showExportDialog = true }) {
-                                Icon(Icons.Default.IosShare, contentDescription = "Export")
-                            }
-                            Box {
-                                IconButton(onClick = { showMoreMenu = true }) {
-                                    Icon(Icons.Default.MoreVert, contentDescription = "Document Actions")
-                                }
-                                DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.MenuBook, null) },
-                                        text = { Text(if (state.readingMode) "Exit Reading Mode" else "Reading Mode") },
-                                        onClick = { showMoreMenu = false; viewModel.toggleReadingMode() },
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.Fullscreen, null) },
-                                        text = { Text("Focus Mode") },
-                                        onClick = { showMoreMenu = false; viewModel.toggleFocusMode() },
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.ViewSidebar, null) },
-                                        text = { Text(if (state.settings.showTabsBar) "Hide Tabs Bar" else "Show Tabs Bar") },
-                                        onClick = { showMoreMenu = false; viewModel.toggleTabsBar() },
-                                    )
-                                    HorizontalDivider()
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.GridOn, null) },
-                                        text = { Text("Change Template") },
-                                        onClick = { showMoreMenu = false; showTemplateDialog = true },
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.Crop, null) },
-                                        text = { Text("Adjust Margins") },
-                                        onClick = { showMoreMenu = false; showMarginsDialog = true },
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.RotateRight, null) },
-                                        text = { Text("Rotate Page") },
-                                        onClick = {
-                                            showMoreMenu = false
-                                            state.currentPage?.let { p ->
-                                                viewModel.rotatePage(p.id) { canvasRef?.invalidatePageVisual(p.id) }
-                                            }
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.Layers, null) },
-                                        text = { Text("Layers") },
-                                        onClick = { showMoreMenu = false; showLayersSheet = true },
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.Translate, null) },
-                                        text = { Text("Dictionary & Translate") },
-                                        onClick = { showMoreMenu = false; showWordStudyDialog = true },
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.AutoAwesome, null) },
-                                        text = { Text("AI Document Summary") },
-                                        onClick = { showMoreMenu = false; aiSheetInitialTab = 1; showAiSheet = true },
-                                    )
-                                    HorizontalDivider()
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(if (state.settings.darkCanvasInversion) Icons.Default.LightMode else Icons.Default.DarkMode, null) },
-                                        text = { Text(if (state.settings.darkCanvasInversion) "Disable Dark Inversion" else "Dark Canvas Inversion") },
-                                        onClick = { showMoreMenu = false; viewModel.toggleDarkInversion() },
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.CloudSync, null) },
-                                        text = { Text("Cloud Sync") },
-                                        onClick = { showMoreMenu = false; viewModel.triggerCloudSync() },
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(if (state.noteMeta?.isLocked == true) Icons.Default.LockOpen else Icons.Default.Lock, null) },
-                                        text = { Text(if (state.noteMeta?.isLocked == true) "Unlock Note" else "Lock Note") },
-                                        onClick = { showMoreMenu = false; viewModel.toggleNoteLocked() },
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.Settings, null) },
-                                        text = { Text("Settings") },
-                                        onClick = { showMoreMenu = false; onOpenSettings() },
-                                    )
-                                }
-                            }
-                        },
+                    // Subtle bottom edge separator matching crop_editor_top.png
+                    HorizontalDivider(
+                        color = if (colors.isDark) Color(0xFF19191B) else colors.divider,
+                        thickness = 0.5.dp,
                     )
                 }
-            }
-        },
-        bottomBar = {
-            if (!state.focusMode && !state.readingMode) {
-                CustomizableCoreToolbar(
-                    items = state.settings.toolbarItems,
-                    state = state,
-                    onClickItem = { item ->
-                        when (item) {
-                            ToolbarItemId.PEN_BOX -> {
-                                if (!state.activeTool.isInkTool) viewModel.selectTool(ToolKind.FOUNTAIN)
-                                showPenBoxSheet = true
+
+                // Optional Open-Note Tabs Bar (hidden by default; toggleable via ⋯ -> Tabs Bar)
+                if (state.settings.showTabsBar && state.openTabs.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(if (colors.isDark) Color(0xFF232325) else Color(0xFFE9ECF2))
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        state.openTabs.forEach { tab ->
+                            val active = tab.id == state.noteMeta?.id
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (active) colors.surfaceBar else Color.Transparent,
+                                border = if (active) BorderStroke(0.5.dp, colors.pillBorder) else null,
+                                modifier = Modifier.clickable {
+                                    if (!active) viewModel.loadNote(tab.id)
+                                },
+                            ) {
+                                Text(
+                                    text = tab.title,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                    color = if (active) colors.textPrimary else colors.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                )
                             }
-                            ToolbarItemId.ERASER -> {
-                                if (state.activeTool == ToolKind.ERASER) showPenBoxSheet = true
-                                else viewModel.selectTool(ToolKind.ERASER)
-                            }
-                            ToolbarItemId.LASSO -> viewModel.selectTool(ToolKind.LASSO)
-                            ToolbarItemId.TEXT_BOX -> viewModel.selectTool(ToolKind.TEXT_BOX)
-                            ToolbarItemId.SHAPE -> {
-                                viewModel.selectTool(ToolKind.SHAPE)
-                                showShapePickerSheet = true
-                            }
-                            ToolbarItemId.STUDY_TAPE -> viewModel.selectTool(ToolKind.STUDY_TAPE)
-                            ToolbarItemId.INSERT_IMAGE -> imagePickerLauncher.launch("image/*")
-                            ToolbarItemId.INSERT_STICKER -> showStickerPicker = true
-                            ToolbarItemId.INSERT_AUDIO -> {
-                                overviewInitialTab = OverviewTab.AUDIO
-                                showOverviewSheet = true
-                            }
-                            ToolbarItemId.TABLE -> showTableGridPicker = true
-                            ToolbarItemId.RULER -> viewModel.toggleRuler()
-                            ToolbarItemId.SNIP_BIDI_LINK -> viewModel.selectTool(ToolKind.SNIP_LINK)
-                            ToolbarItemId.SCREENSHOT -> {
-                                canvasRef?.captureCurrentViewportBitmap()?.let { bmp ->
-                                    viewModel.insertBitmapAsImage(bmp, "Screenshot")
-                                }
-                            }
-                            ToolbarItemId.RECOGNIZE_PAGE -> {
-                                val page = state.currentPage
-                                if (page != null) {
-                                    canvasRef?.renderPageBitmap(page, maxSidePx = 1400)?.let { bmp ->
-                                        viewModel.recognizePageBitmap(bmp)
-                                    }
-                                }
-                            }
-                            ToolbarItemId.ANNOTATION -> {
-                                viewModel.selectTool(ToolKind.ANNOTATION)
-                                showAnnotationSheet = true
-                            }
-                            ToolbarItemId.CIRCLE_TO_ASK -> viewModel.selectTool(ToolKind.CIRCLE_ASK)
-                            ToolbarItemId.HAND -> viewModel.selectTool(ToolKind.HAND)
                         }
-                    },
-                )
+                    }
+                }
             }
-        },
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .background(if (state.settings.darkCanvasInversion) Color(0xFF14171C) else Color(0xFFE9ECF2)),
-        ) {
-            if (state.isLoading || state.noteMeta == null) {
-                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-            } else {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    // Primary Canvas Pane
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        AndroidView(
-                            modifier = Modifier.fillMaxSize(),
-                            factory = { ctx ->
-                                FossNotesCanvasView(ctx).also { view ->
-                                    canvasRef = view
-                                    view.pdfPageBitmapProvider = { pdfIdx -> viewModel.getPdfPageBitmap(pdfIdx) }
-                                    view.callbacks = object : FossNotesCanvasView.Callbacks {
-                                        override fun onStrokesChanged(delta: MutationDelta) = viewModel.persistStrokesDelta(delta)
-                                        override fun onHistoryStateChanged(canUndo: Boolean, canRedo: Boolean) = viewModel.onHistoryStateChanged(canUndo, canRedo)
-                                        override fun onCurrentPageChanged(pageIndex: Int) = viewModel.onCurrentPageChanged(pageIndex)
-                                        override fun onSelectionChanged(selectedCount: Int) = viewModel.onSelectionChanged(selectedCount)
-                                        override fun onViewportChanged(pageIndex: Int, zoom: Float, offsetX: Float, offsetY: Float) =
-                                            viewModel.onViewportChanged(pageIndex, zoom, offsetX, offsetY)
 
-                                        override fun onSwipeUpAddPage() {
-                                            viewModel.addPage { idx -> view.jumpToPage(idx) }
+            // Workspace Box hosting Floating Pill Toolbar, Canvas, Pen Box Dock, and Popovers
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(colors.canvasBg),
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Floating Rounded-Pill Core Toolbar (matches Screenshots 3-6)
+                    if (!state.focusMode && !state.readingMode) {
+                        FloatingPillCoreToolbar(
+                            items = state.settings.toolbarItems,
+                            state = state,
+                            penDockExpanded = penDockExpanded,
+                            toolbarMoreOpen = showToolbarMoreMenu,
+                            onUndo = { canvasRef?.undo() },
+                            onRedo = { canvasRef?.redo() },
+                            onClickItem = { item ->
+                                showMoreMenu = false
+                                showQuickAddMenu = false
+                                showToolbarMoreMenu = false
+                                when (item) {
+                                    ToolbarItemId.PEN_BOX -> {
+                                        if (!state.activeTool.isInkTool) viewModel.selectTool(ToolKind.FOUNTAIN)
+                                        penDockExpanded = !penDockExpanded
+                                    }
+                                    ToolbarItemId.ERASER -> {
+                                        if (state.activeTool == ToolKind.ERASER) penDockExpanded = true
+                                        else viewModel.selectTool(ToolKind.ERASER)
+                                    }
+                                    ToolbarItemId.LASSO -> viewModel.selectTool(ToolKind.LASSO)
+                                    ToolbarItemId.TEXT_BOX -> viewModel.selectTool(ToolKind.TEXT_BOX)
+                                    ToolbarItemId.SHAPE -> {
+                                        viewModel.selectTool(ToolKind.SHAPE)
+                                        showShapePickerSheet = true
+                                    }
+                                    ToolbarItemId.STUDY_TAPE -> viewModel.selectTool(ToolKind.STUDY_TAPE)
+                                    ToolbarItemId.INSERT_IMAGE -> imagePickerLauncher.launch("image/*")
+                                    ToolbarItemId.INSERT_STICKER -> showStickerPicker = true
+                                    ToolbarItemId.INSERT_AUDIO -> {
+                                        if (state.isRecordingAudio) viewModel.toggleAudioRecording()
+                                        else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                    ToolbarItemId.AUDIO_PLAYBACK -> {
+                                        overviewInitialTab = OverviewTab.AUDIO
+                                        showOverviewSheet = true
+                                    }
+                                    ToolbarItemId.TABLE -> showTableGridPicker = true
+                                    ToolbarItemId.RULER -> viewModel.toggleRuler()
+                                    ToolbarItemId.SNIP_BIDI_LINK -> viewModel.selectTool(ToolKind.SNIP_LINK)
+                                    ToolbarItemId.SCREENSHOT -> {
+                                        canvasRef?.captureCurrentViewportBitmap()?.let { bmp ->
+                                            viewModel.insertBitmapAsImage(bmp, "Screenshot")
                                         }
-
-                                        override fun onShapeCreated(shape: ShapeItem) = viewModel.saveShape(shape)
-                                        override fun onStudyTapeToggled(shape: ShapeItem) = viewModel.saveShape(shape)
-                                        override fun onTapPlaceTextBox(pageId: String, pageX: Float, pageY: Float) {
-                                            val currentState = viewModel.uiState.value
-                                            val fresh = TextBoxItem(
-                                                id = UUID.randomUUID().toString(),
-                                                pageId = pageId,
-                                                layerId = currentState.activeLayerId,
-                                                text = "",
-                                                x = pageX,
-                                                y = pageY,
-                                                createdAt = System.currentTimeMillis(),
-                                                modifiedAt = System.currentTimeMillis(),
-                                            )
-                                            editingTextBox = fresh to false
-                                        }
-
-                                        override fun onTextBoxTapped(item: TextBoxItem) {
-                                            editingTextBox = item to true
-                                        }
-
-                                        override fun onTableTapped(item: TableItem) {
-                                            editingTable = item
-                                        }
-
-                                        override fun onDualLinkTapped(item: DualLinkItem) {
-                                            val currentState = viewModel.uiState.value
-                                            if (item.sourceNoteId == currentState.noteMeta?.id) {
-                                                val idx = currentState.pages.indexOfFirst { it.id == item.sourcePageId }
-                                                if (idx >= 0) view.jumpToPage(idx)
-                                            } else {
-                                                viewModel.loadNote(item.sourceNoteId)
-                                            }
-                                        }
-
-                                        override fun onAnnotationCreated(quote: QuoteMarkupItem) = viewModel.saveQuote(quote)
-
-                                        override fun onRegionSnipped(pageId: String, pageRect: Rect2D, croppedBitmap: Bitmap?, isCircleToAsk: Boolean) {
-                                            viewModel.onRegionSnipped(pageId, pageRect, croppedBitmap, isCircleToAsk)
-                                            if (isCircleToAsk) {
-                                                aiSheetInitialTab = 0
-                                                showAiSheet = true
+                                    }
+                                    ToolbarItemId.RECOGNIZE_PAGE -> {
+                                        val page = state.currentPage
+                                        if (page != null) {
+                                            canvasRef?.renderPageBitmap(page, maxSidePx = 1400)?.let { bmp ->
+                                                viewModel.recognizePageBitmap(bmp)
                                             }
                                         }
                                     }
+                                    ToolbarItemId.ANNOTATION -> {
+                                        viewModel.selectTool(ToolKind.ANNOTATION)
+                                        showAnnotationSheet = true
+                                    }
+                                    ToolbarItemId.CIRCLE_TO_ASK -> {
+                                        if (state.activeTool == ToolKind.CIRCLE_ASK) {
+                                            aiSheetInitialTab = 0
+                                            showAiSheet = true
+                                        } else {
+                                            viewModel.selectTool(ToolKind.CIRCLE_ASK)
+                                        }
+                                    }
+                                    ToolbarItemId.HAND -> viewModel.selectTool(ToolKind.HAND)
                                 }
                             },
-                            update = { view ->
-                                val meta = state.noteMeta ?: return@AndroidView
-                                val content = state.content ?: return@AndroidView
-                                view.bindDocument(
-                                    noteId = meta.id,
-                                    newPages = state.pages,
-                                    newLayers = state.layers,
-                                    newActiveLayerId = state.activeLayerId,
-                                    newStrokes = state.initialStrokesByPage,
-                                    newRichElements = state.richElementsByPage,
-                                    unbounded = content.unboundedNote,
-                                    savedPageIndex = content.savedPageIndex,
-                                    savedZoom = content.zoom,
-                                    savedOffsetX = content.offsetX,
-                                    savedOffsetY = content.offsetY,
-                                )
-                                val preset = state.activePreset
-                                view.setToolState(
-                                    toolKind = state.activeTool,
-                                    colorArgb = preset?.activeColorArgb ?: 0xFF1A1C1E.toInt(),
-                                    brushSize = preset?.activeWidth ?: 4f,
-                                    newEraserMode = state.settings.eraserMode,
-                                    newEraseHighlighterOnly = state.settings.eraseHighlighterOnly,
-                                    newEraserRadiusPx = state.settings.eraserRadiusPx,
-                                    shapeKind = state.activeShapeKind,
-                                    annotationKind = state.activeAnnotationKind,
-                                    annotationColorArgb = state.activeAnnotationColorArgb,
-                                )
-                                view.setEditorOptions(
-                                    darkInversion = state.settings.darkCanvasInversion,
-                                    stylusOnly = state.settings.stylusOnlyMode,
-                                    undoGestureEnabled = state.settings.undoGestureEnabled,
-                                    readingMode = state.readingMode,
-                                    freeMovingPage = state.settings.freeMovingPage,
-                                    dragResistance = state.settings.dragResistance,
-                                    adaptiveStrokeWidth = state.settings.adaptiveStrokeWidth,
-                                    swipeUpToAddPage = state.settings.addPageMode == AddPageMode.SWIPE_UP,
-                                    showMiniMap = state.settings.showMiniMap,
-                                )
-                                view.setRulerVisible(state.rulerVisible)
+                            onClickMore = {
+                                showMoreMenu = false
+                                showQuickAddMenu = false
+                                showToolbarMoreMenu = !showToolbarMoreMenu
                             },
                         )
                     }
 
-                    // Split-Screen Secondary Pane (for side-by-side study & Snip + Bidi-Link)
-                    if (state.splitScreenEnabled) {
-                        VerticalDivider(thickness = 2.dp, color = MaterialTheme.colorScheme.outline)
-                        SplitScreenSecondaryPane(
-                            state = state,
-                            modifier = Modifier.weight(0.85f).fillMaxHeight(),
-                            onSelectNote = viewModel::loadSplitSecondaryNote,
-                            onChangePage = viewModel::setSplitSecondaryPage,
-                            onDropSnipLink = { viewModel.dropPendingSnipAsBidiLink(intoSecondarySplit = true) },
-                            onClose = viewModel::toggleSplitScreen,
-                        )
+                    // Main Canvas Area (+ optional Split Screen)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .background(colors.canvasBg),
+                    ) {
+                        if (state.isLoading || state.noteMeta == null) {
+                            CircularProgressIndicator(
+                                color = colors.accentBlue,
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        } else {
+                            Row(modifier = Modifier.fillMaxSize()) {
+                                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                    AndroidView(
+                                        modifier = Modifier.fillMaxSize(),
+                                        factory = { ctx ->
+                                            FossNotesCanvasView(ctx).also { view ->
+                                                canvasRef = view
+                                                view.pdfPageBitmapProvider = { pdfIdx -> viewModel.getPdfPageBitmap(pdfIdx) }
+                                                view.callbacks = object : FossNotesCanvasView.Callbacks {
+                                                    override fun onStrokesChanged(delta: MutationDelta) = viewModel.persistStrokesDelta(delta)
+                                                    override fun onHistoryStateChanged(canUndo: Boolean, canRedo: Boolean) = viewModel.onHistoryStateChanged(canUndo, canRedo)
+                                                    override fun onCurrentPageChanged(pageIndex: Int) = viewModel.onCurrentPageChanged(pageIndex)
+                                                    override fun onSelectionChanged(selectedCount: Int) = viewModel.onSelectionChanged(selectedCount)
+                                                    override fun onViewportChanged(pageIndex: Int, zoom: Float, offsetX: Float, offsetY: Float) =
+                                                        viewModel.onViewportChanged(pageIndex, zoom, offsetX, offsetY)
+
+                                                    override fun onSwipeUpAddPage() {
+                                                        viewModel.addPage { idx -> view.jumpToPage(idx) }
+                                                    }
+
+                                                    override fun onShapeCreated(shape: ShapeItem) = viewModel.saveShape(shape)
+                                                    override fun onStudyTapeToggled(shape: ShapeItem) = viewModel.saveShape(shape)
+                                                    override fun onTapPlaceTextBox(pageId: String, pageX: Float, pageY: Float) {
+                                                        val currentState = viewModel.uiState.value
+                                                        val fresh = TextBoxItem(
+                                                            id = UUID.randomUUID().toString(),
+                                                            pageId = pageId,
+                                                            layerId = currentState.activeLayerId,
+                                                            text = "",
+                                                            x = pageX,
+                                                            y = pageY,
+                                                            createdAt = System.currentTimeMillis(),
+                                                            modifiedAt = System.currentTimeMillis(),
+                                                        )
+                                                        editingTextBox = fresh to false
+                                                    }
+
+                                                    override fun onTextBoxTapped(item: TextBoxItem) {
+                                                        editingTextBox = item to true
+                                                    }
+
+                                                    override fun onTableTapped(item: TableItem) {
+                                                        editingTable = item
+                                                    }
+
+                                                    override fun onDualLinkTapped(item: DualLinkItem) {
+                                                        val currentState = viewModel.uiState.value
+                                                        if (item.sourceNoteId == currentState.noteMeta?.id) {
+                                                            val idx = currentState.pages.indexOfFirst { it.id == item.sourcePageId }
+                                                            if (idx >= 0) view.jumpToPage(idx)
+                                                        } else {
+                                                            viewModel.loadNote(item.sourceNoteId)
+                                                        }
+                                                    }
+
+                                                    override fun onAnnotationCreated(quote: QuoteMarkupItem) = viewModel.saveQuote(quote)
+
+                                                    override fun onRegionSnipped(pageId: String, pageRect: Rect2D, croppedBitmap: Bitmap?, isCircleToAsk: Boolean) {
+                                                        viewModel.onRegionSnipped(pageId, pageRect, croppedBitmap, isCircleToAsk)
+                                                        if (isCircleToAsk) {
+                                                            aiSheetInitialTab = 0
+                                                            showAiSheet = true
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        update = { view ->
+                                            val meta = state.noteMeta ?: return@AndroidView
+                                            val content = state.content ?: return@AndroidView
+                                            view.bindDocument(
+                                                noteId = meta.id,
+                                                newPages = state.pages,
+                                                newLayers = state.layers,
+                                                newActiveLayerId = state.activeLayerId,
+                                                newStrokes = state.initialStrokesByPage,
+                                                newRichElements = state.richElementsByPage,
+                                                unbounded = content.unboundedNote,
+                                                savedPageIndex = content.savedPageIndex,
+                                                savedZoom = content.zoom,
+                                                savedOffsetX = content.offsetX,
+                                                savedOffsetY = content.offsetY,
+                                            )
+                                            val preset = state.activePreset
+                                            view.setToolState(
+                                                toolKind = state.activeTool,
+                                                colorArgb = preset?.activeColorArgb ?: 0xFF1A1C1E.toInt(),
+                                                brushSize = preset?.activeWidth ?: 4f,
+                                                newEraserMode = state.settings.eraserMode,
+                                                newEraseHighlighterOnly = state.settings.eraseHighlighterOnly,
+                                                newEraserRadiusPx = state.settings.eraserRadiusPx,
+                                                shapeKind = state.activeShapeKind,
+                                                annotationKind = state.activeAnnotationKind,
+                                                annotationColorArgb = state.activeAnnotationColorArgb,
+                                            )
+                                            view.setEditorOptions(
+                                                darkInversion = state.settings.darkCanvasInversion,
+                                                stylusOnly = state.settings.stylusOnlyMode,
+                                                undoGestureEnabled = state.settings.undoGestureEnabled,
+                                                readingMode = state.readingMode,
+                                                freeMovingPage = state.settings.freeMovingPage,
+                                                dragResistance = state.settings.dragResistance,
+                                                adaptiveStrokeWidth = state.settings.adaptiveStrokeWidth,
+                                                swipeUpToAddPage = state.settings.addPageMode == AddPageMode.SWIPE_UP,
+                                                showMiniMap = state.settings.showMiniMap,
+                                            )
+                                            view.setRulerVisible(state.rulerVisible)
+                                        },
+                                    )
+                                }
+
+                                if (state.splitScreenEnabled) {
+                                    VerticalDivider(thickness = 1.dp, color = colors.popoverDivider)
+                                    SplitScreenSecondaryPane(
+                                        state = state,
+                                        modifier = Modifier.weight(0.85f).fillMaxHeight(),
+                                        onSelectNote = viewModel::loadSplitSecondaryNote,
+                                        onChangePage = viewModel::setSplitSecondaryPage,
+                                        onDropSnipLink = { viewModel.dropPendingSnipAsBidiLink(intoSecondarySplit = true) },
+                                        onClose = viewModel::toggleSplitScreen,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
-                // Floating Focus / Reading mode exit pill
+                // Floating Bottom-Left Collapsible Pen Box Dock (matches Screenshots 3 & 4)
+                if (!state.focusMode && !state.readingMode && !state.isLoading && state.noteMeta != null) {
+                    CollapsiblePenBoxDock(
+                        state = state,
+                        expanded = penDockExpanded,
+                        onExpandedChange = { penDockExpanded = it },
+                        onSelectTool = viewModel::selectTool,
+                        onSelectColor = viewModel::updateActivePresetColor,
+                        onSelectWidth = viewModel::updateActivePresetWidth,
+                        onSelectWidthIndex = viewModel::selectActivePresetWidthIndex,
+                        onCycleWidthIndex = viewModel::cycleActivePresetWidthIndex,
+                        onSetEraserMode = viewModel::setEraserMode,
+                        onToggleEraseHighlighterOnly = viewModel::toggleEraseHighlighterOnly,
+                        onSetEraserRadius = viewModel::setEraserRadius,
+                        onSelectShapeKind = viewModel::selectShapeKind,
+                        onSelectAnnotationStyle = viewModel::selectAnnotationStyle,
+                        onOpenWordLookup = { showWordStudyDialog = true },
+                        onOpenFullPenSheet = { showPenBoxSheet = true },
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 16.dp, bottom = 14.dp)
+                            .navigationBarsPadding(),
+                    )
+                }
+
+                // Floating Focus / Reading Mode exit pill
                 if (state.focusMode || state.readingMode) {
                     Surface(
                         shape = RoundedCornerShape(24.dp),
-                        tonalElevation = 6.dp,
-                        modifier = Modifier.align(Alignment.TopEnd).padding(14.dp),
+                        color = colors.surfacePopover,
+                        border = BorderStroke(1.dp, colors.pillBorder),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .statusBarsPadding()
+                            .padding(14.dp),
                     ) {
-                        Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             if (state.readingMode) {
-                                TextButton(onClick = { showWordStudyDialog = true }) { Text("Study / Translate") }
-                                TextButton(onClick = viewModel::toggleReadingMode) { Text("Exit Reading") }
+                                TextButton(onClick = { showWordStudyDialog = true }) {
+                                    Text("Study / Translate", color = colors.accentBlue)
+                                }
+                                TextButton(onClick = viewModel::toggleReadingMode) {
+                                    Text("Exit Reading", color = colors.textPrimary)
+                                }
                             }
                             if (state.focusMode) {
                                 IconButton(onClick = viewModel::toggleFocusMode) {
-                                    Icon(Icons.Default.FullscreenExit, contentDescription = "Exit Focus")
+                                    Icon(Icons.Default.FullscreenExit, contentDescription = "Exit Focus", tint = colors.iconPrimary)
                                 }
                             }
                         }
@@ -580,20 +657,22 @@ fun EditorScreen(
                 }
 
                 // Pending Snip & Bidi-Link Floating Action Bar
-                state.pendingSnip?.let { snip ->
+                state.pendingSnip?.let {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        tonalElevation = 8.dp,
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+                        color = colors.surfacePopover,
+                        border = BorderStroke(1.dp, colors.pillBorder),
+                        shadowElevation = 8.dp,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 60.dp),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("Snip ready", fontWeight = FontWeight.SemiBold)
+                            Text("Snip ready", fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
                             TextButton(onClick = { viewModel.dropPendingSnipAsBidiLink(intoSecondarySplit = false) }) {
-                                Text("Insert Bidi-Link Here")
+                                Text("Insert Bidi-Link Here", color = colors.accentBlue)
                             }
                             if (state.splitScreenEnabled) {
                                 Button(onClick = { viewModel.dropPendingSnipAsBidiLink(intoSecondarySplit = true) }) {
@@ -601,7 +680,7 @@ fun EditorScreen(
                                 }
                             }
                             IconButton(onClick = viewModel::clearPendingSnip) {
-                                Icon(Icons.Default.Close, contentDescription = "Cancel Snip")
+                                Icon(Icons.Default.Close, contentDescription = "Cancel Snip", tint = colors.iconPrimary)
                             }
                         }
                     }
@@ -611,19 +690,25 @@ fun EditorScreen(
                 if (state.selectedStrokeCount > 0) {
                     Surface(
                         shape = RoundedCornerShape(24.dp),
-                        tonalElevation = 6.dp,
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+                        color = colors.surfacePopover,
+                        border = BorderStroke(1.dp, colors.pillBorder),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 60.dp),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("${state.selectedStrokeCount} selected", style = MaterialTheme.typography.labelLarge)
-                            TextButton(onClick = { canvasRef?.recolorSelection(0xFFC62828.toInt()) }) { Text("Red") }
-                            TextButton(onClick = { canvasRef?.recolorSelection(0xFF1565C0.toInt()) }) { Text("Blue") }
+                            Text("${state.selectedStrokeCount} selected", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                            TextButton(onClick = { canvasRef?.recolorSelection(0xFFD93829.toInt()) }) {
+                                Text("Red", color = Color(0xFFFF6B6B))
+                            }
+                            TextButton(onClick = { canvasRef?.recolorSelection(0xFF4C6EF5.toInt()) }) {
+                                Text("Blue", color = colors.accentBlue)
+                            }
                             IconButton(onClick = { canvasRef?.deleteSelection() }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete selection")
+                                Icon(Icons.Default.Delete, contentDescription = "Delete selection", tint = colors.iconPrimary)
                             }
                         }
                     }
@@ -633,9 +718,13 @@ fun EditorScreen(
                 if (state.isRecordingAudio || state.playingAudioId != null) {
                     Surface(
                         shape = RoundedCornerShape(24.dp),
-                        color = if (state.isRecordingAudio) Color(0xFFC62828) else MaterialTheme.colorScheme.primaryContainer,
-                        tonalElevation = 6.dp,
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
+                        color = if (state.isRecordingAudio) Color(0xFFC62828) else colors.surfacePopover,
+                        border = if (!state.isRecordingAudio) BorderStroke(1.dp, colors.pillBorder) else null,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 16.dp),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -648,59 +737,325 @@ fun EditorScreen(
                                     Text("Stop", color = Color.White, fontWeight = FontWeight.Bold)
                                 }
                             } else {
-                                Text("Playing Audio", style = MaterialTheme.typography.labelLarge)
+                                Text("Playing Audio", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
                                 TextButton(onClick = viewModel::cyclePlaybackSpeed) {
-                                    Icon(Icons.Default.Speed, null, Modifier.size(16.dp))
+                                    Icon(Icons.Default.Speed, null, tint = colors.accentBlue, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("${state.audioPlaybackSpeed}x")
+                                    Text("${state.audioPlaybackSpeed}x", color = colors.accentBlue)
                                 }
                                 IconButton(onClick = {
                                     state.audioAttachments.firstOrNull { it.id == state.playingAudioId }?.let { viewModel.playOrStopAudio(it) }
                                 }) {
-                                    Icon(Icons.Default.Stop, contentDescription = "Stop playback")
+                                    Icon(Icons.Default.Stop, contentDescription = "Stop playback", tint = colors.iconPrimary)
                                 }
                             }
                         }
                     }
                 }
 
-                // Page Indicator Pill respecting PageNumberPosition
+                // Auto-fading Page Counter Pill (respects PageNumberPosition; hidden when idle)
                 if (state.content?.unboundedNote == false && state.settings.pageNumberPosition != PageNumberPosition.HIDDEN) {
                     val align = if (state.settings.pageNumberPosition == PageNumberPosition.REVERSED) {
                         Alignment.BottomStart
                     } else {
                         Alignment.BottomEnd
                     }
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        tonalElevation = 3.dp,
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showPageBadge,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
                         modifier = Modifier
                             .align(align)
-                            .padding(14.dp)
-                            .clickable {
+                            .navigationBarsPadding()
+                            .padding(
+                                start = if (align == Alignment.BottomStart) 76.dp else 16.dp,
+                                end = 16.dp,
+                                bottom = 16.dp,
+                            ),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = colors.surfacePopover.copy(alpha = 0.94f),
+                            border = BorderStroke(1.dp, colors.pillBorder),
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.clickable {
                                 overviewInitialTab = OverviewTab.PAGES
                                 showOverviewSheet = true
                             },
+                        ) {
+                            Text(
+                                text = "${state.currentPageIndex + 1} / ${state.pages.size}",
+                                fontSize = 12.sp,
+                                color = colors.textPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Dismiss scrim for any floating popover menu
+                if (showMoreMenu || showQuickAddMenu || showToolbarMoreMenu) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                showMoreMenu = false
+                                showQuickAddMenu = false
+                                showToolbarMoreMenu = false
+                            },
+                    )
+                }
+
+                // Exact Top-Right ⋯ Overflow Popover Menu (matches Screenshots 5 & 6)
+                if (showMoreMenu) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surfacePopover,
+                        border = BorderStroke(1.dp, colors.pillBorder),
+                        shadowElevation = 12.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 4.dp, end = 12.dp)
+                            .width(256.dp)
+                            .heightIn(max = 390.dp),
                     ) {
-                        Text(
-                            text = "${state.currentPageIndex + 1} / ${state.pages.size}",
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                        ) {
+                            // Top 3-column mode bar: Reading | Focus | Tabs Bar
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 16.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                PopoverModeItem(
+                                    icon = NoteinIcons.BookOpen,
+                                    label = "Reading",
+                                    active = state.readingMode,
+                                    onClick = { showMoreMenu = false; viewModel.toggleReadingMode() },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                PopoverModeItem(
+                                    icon = NoteinIcons.FocusExpand,
+                                    label = "Focus",
+                                    active = state.focusMode,
+                                    onClick = { showMoreMenu = false; viewModel.toggleFocusMode() },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                PopoverModeItem(
+                                    icon = NoteinIcons.TabsBar,
+                                    label = "Tabs Bar",
+                                    active = state.settings.showTabsBar,
+                                    onClick = { showMoreMenu = false; viewModel.toggleTabsBar() },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+
+                            HorizontalDivider(
+                                color = colors.popoverDivider,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+
+                            // Page section
+                            Text(
+                                text = "Page",
+                                fontSize = 13.sp,
+                                color = colors.textMuted,
+                                modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 6.dp),
+                            )
+                            PopoverActionRow(
+                                icon = NoteinIcons.ChangeTemplate,
+                                label = "Change Template",
+                                onClick = { showMoreMenu = false; showTemplateDialog = true },
+                            )
+                            PopoverActionRow(
+                                icon = NoteinIcons.AdjustMargins,
+                                label = "Adjust Margins",
+                                onClick = { showMoreMenu = false; showMarginsDialog = true },
+                            )
+                            PopoverActionRow(
+                                icon = NoteinIcons.RotatePage,
+                                label = "Rotate Page",
+                                onClick = {
+                                    showMoreMenu = false
+                                    state.currentPage?.let { p ->
+                                        viewModel.rotatePage(p.id) { canvasRef?.invalidatePageVisual(p.id) }
+                                    }
+                                },
+                            )
+
+                            Spacer(Modifier.height(6.dp))
+                            HorizontalDivider(
+                                color = colors.popoverDivider,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+
+                            // Document section
+                            Text(
+                                text = "Document",
+                                fontSize = 13.sp,
+                                color = colors.textMuted,
+                                modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 6.dp),
+                            )
+                            PopoverActionRow(
+                                icon = NoteinIcons.SettingsGear,
+                                label = "Settings",
+                                onClick = { showMoreMenu = false; onOpenSettings() },
+                            )
+                            PopoverActionRow(
+                                icon = NoteinIcons.CloudOutline,
+                                label = "Cloud Sync",
+                                onClick = { showMoreMenu = false; viewModel.triggerCloudSync() },
+                            )
+                            PopoverActionRow(
+                                icon = NoteinIcons.LockOutline,
+                                label = if (state.noteMeta?.isLocked == true) "Unlock Note" else "Lock Note",
+                                onClick = { showMoreMenu = false; viewModel.toggleNoteLocked() },
+                            )
+
+                            Spacer(Modifier.height(10.dp))
+                        }
+                    }
+                }
+
+                // Top-Right + Quick Add Popover
+                if (showQuickAddMenu) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surfacePopover,
+                        border = BorderStroke(1.dp, colors.pillBorder),
+                        shadowElevation = 12.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 4.dp, end = 64.dp)
+                            .width(220.dp),
+                    ) {
+                        Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                            PopoverActionRow(NoteinIcons.Plus, "Add Page") {
+                                showQuickAddMenu = false
+                                viewModel.addPage { idx -> canvasRef?.jumpToPage(idx) }
+                            }
+                            PopoverActionRow(Icons.Default.ContentCopy, "Duplicate Page") {
+                                showQuickAddMenu = false
+                                state.currentPage?.let { viewModel.duplicatePage(it.id) }
+                            }
+                            PopoverActionRow(Icons.Default.Splitscreen, if (state.splitScreenEnabled) "Close Split Screen" else "Split Screen") {
+                                showQuickAddMenu = false
+                                viewModel.toggleSplitScreen()
+                            }
+                            PopoverActionRow(Icons.Default.Layers, "Layers") {
+                                showQuickAddMenu = false
+                                showLayersSheet = true
+                            }
+                            PopoverActionRow(Icons.Default.Edit, "Rename Note") {
+                                showQuickAddMenu = false
+                                showRenameDialog = true
+                            }
+                        }
+                    }
+                }
+
+                // Toolbar (⋯) More Tools Popover
+                if (showToolbarMoreMenu) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surfacePopover,
+                        border = BorderStroke(1.dp, colors.pillBorder),
+                        shadowElevation = 12.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 54.dp, end = 16.dp)
+                            .width(244.dp)
+                            .heightIn(max = 380.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 6.dp),
+                        ) {
+                            PopoverActionRow(Icons.Default.Edit, "Shapes") {
+                                showToolbarMoreMenu = false
+                                viewModel.selectTool(ToolKind.SHAPE)
+                                showShapePickerSheet = true
+                            }
+                            PopoverActionRow(Icons.Default.Highlight, "Study Tape") {
+                                showToolbarMoreMenu = false
+                                viewModel.selectTool(ToolKind.STUDY_TAPE)
+                            }
+                            PopoverActionRow(Icons.Default.BorderColor, "Annotation") {
+                                showToolbarMoreMenu = false
+                                viewModel.selectTool(ToolKind.ANNOTATION)
+                                showAnnotationSheet = true
+                            }
+                            PopoverActionRow(Icons.Default.Screenshot, "Screenshot") {
+                                showToolbarMoreMenu = false
+                                canvasRef?.captureCurrentViewportBitmap()?.let { bmp ->
+                                    viewModel.insertBitmapAsImage(bmp, "Screenshot")
+                                }
+                            }
+                            PopoverActionRow(Icons.Default.PanTool, "Hand / Pan") {
+                                showToolbarMoreMenu = false
+                                viewModel.selectTool(ToolKind.HAND)
+                            }
+                            HorizontalDivider(
+                                color = colors.popoverDivider,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                            )
+                            PopoverActionRow(
+                                icon = if (state.settings.darkCanvasInversion) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                label = if (state.settings.darkCanvasInversion) "Disable Dark Inversion" else "Dark Canvas Inversion",
+                            ) {
+                                showToolbarMoreMenu = false
+                                viewModel.toggleDarkInversion()
+                            }
+                            PopoverActionRow(Icons.Default.Translate, "Dictionary & Translate") {
+                                showToolbarMoreMenu = false
+                                showWordStudyDialog = true
+                            }
+                            PopoverActionRow(Icons.Default.AutoAwesome, "AI Document Summary") {
+                                showToolbarMoreMenu = false
+                                aiSheetInitialTab = 1
+                                showAiSheet = true
+                            }
+                            HorizontalDivider(
+                                color = colors.popoverDivider,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                            )
+                            PopoverActionRow(NoteinIcons.SettingsGear, "Customize Toolbar") {
+                                showToolbarMoreMenu = false
+                                onOpenSettings()
+                            }
+                        }
                     }
                 }
             }
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp),
+        )
     }
 
     // Pen Box & Eraser Config Sheet
     if (showPenBoxSheet) {
-        ModalBottomSheet(onDismissRequest = { showPenBoxSheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showPenBoxSheet = false },
+            containerColor = colors.surfacePopover,
+        ) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("Pen Box & Eraser", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Pen Box & Eraser", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(ToolKind.FOUNTAIN, ToolKind.BALLPOINT, ToolKind.PENCIL, ToolKind.HIGHLIGHTER, ToolKind.DASHED, ToolKind.ERASER).forEach { tk ->
                         FilterChip(
@@ -721,7 +1076,7 @@ fun EditorScreen(
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Erase Highlighter Only")
+                        Text("Erase Highlighter Only", color = colors.textPrimary)
                         Switch(checked = state.settings.eraseHighlighterOnly, onCheckedChange = { viewModel.toggleEraseHighlighterOnly() })
                     }
                     StrokeWidthSlider(
@@ -752,9 +1107,12 @@ fun EditorScreen(
 
     // Shape Kind Picker Sheet
     if (showShapePickerSheet) {
-        ModalBottomSheet(onDismissRequest = { showShapePickerSheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showShapePickerSheet = false },
+            containerColor = colors.surfacePopover,
+        ) {
             Column(modifier = Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Select Shape", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Select Shape", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ShapeKind.entries.forEach { kind ->
                         FilterChip(
@@ -770,9 +1128,12 @@ fun EditorScreen(
 
     // Annotation Markup Picker Sheet
     if (showAnnotationSheet) {
-        ModalBottomSheet(onDismissRequest = { showAnnotationSheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showAnnotationSheet = false },
+            containerColor = colors.surfacePopover,
+        ) {
             Column(modifier = Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("PDF & Page Annotation Style", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("PDF & Page Annotation Style", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     QuoteMarkupKind.entries.forEach { kind ->
                         FilterChip(
@@ -796,27 +1157,32 @@ fun EditorScreen(
 
     // Layers Sheet
     if (showLayersSheet) {
-        ModalBottomSheet(onDismissRequest = { showLayersSheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showLayersSheet = false },
+            containerColor = colors.surfacePopover,
+        ) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Layers", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    TextButton(onClick = { viewModel.addLayer("Layer ${state.layers.size + 1}") }) { Text("+ Add Layer") }
+                    Text("Layers", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                    TextButton(onClick = { viewModel.addLayer("Layer ${state.layers.size + 1}") }) {
+                        Text("+ Add Layer", color = colors.accentBlue)
+                    }
                 }
                 state.layers.forEach { layer ->
                     val isActive = layer.id == state.activeLayerId
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (isActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        color = if (isActive) colors.drawerSelectedItemBg else colors.surfaceBar,
                         modifier = Modifier.fillMaxWidth().clickable { viewModel.setActiveLayer(layer.id) },
                     ) {
                         Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(layer.name, modifier = Modifier.weight(1f), fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal)
+                            Text(layer.name, modifier = Modifier.weight(1f), color = colors.textPrimary, fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal)
                             IconButton(onClick = { viewModel.toggleLayerVisibility(layer) }) {
-                                Icon(if (layer.visible) Icons.Default.Visibility else Icons.Default.VisibilityOff, contentDescription = "Toggle visibility")
+                                Icon(if (layer.visible) Icons.Default.Visibility else Icons.Default.VisibilityOff, contentDescription = "Toggle visibility", tint = colors.iconPrimary)
                             }
                             if (state.layers.size > 1) {
                                 IconButton(onClick = { viewModel.deleteLayer(layer.id) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete layer")
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete layer", tint = colors.iconPrimary)
                                 }
                             }
                         }
@@ -1063,79 +1429,230 @@ fun EditorScreen(
 }
 
 @Composable
-private fun CustomizableCoreToolbar(
+private fun FloatingPillCoreToolbar(
     items: List<ToolbarItemId>,
     state: EditorUiState,
+    penDockExpanded: Boolean,
+    toolbarMoreOpen: Boolean,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
     onClickItem: (ToolbarItemId) -> Unit,
+    onClickMore: () -> Unit,
 ) {
-    Surface(tonalElevation = 4.dp, shadowElevation = 4.dp) {
-        Row(
+    val colors = NoteinTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = colors.surfaceBar,
+            border = BorderStroke(0.75.dp, colors.pillBorder),
+            shadowElevation = 4.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .height(44.dp),
         ) {
-            items.forEach { item ->
-                val selected = when (item) {
-                    ToolbarItemId.PEN_BOX -> state.activeTool.isInkTool
-                    ToolbarItemId.ERASER -> state.activeTool == ToolKind.ERASER
-                    ToolbarItemId.LASSO -> state.activeTool == ToolKind.LASSO
-                    ToolbarItemId.TEXT_BOX -> state.activeTool == ToolKind.TEXT_BOX
-                    ToolbarItemId.SHAPE -> state.activeTool == ToolKind.SHAPE
-                    ToolbarItemId.STUDY_TAPE -> state.activeTool == ToolKind.STUDY_TAPE
-                    ToolbarItemId.RULER -> state.rulerVisible
-                    ToolbarItemId.SNIP_BIDI_LINK -> state.activeTool == ToolKind.SNIP_LINK
-                    ToolbarItemId.ANNOTATION -> state.activeTool == ToolKind.ANNOTATION
-                    ToolbarItemId.CIRCLE_TO_ASK -> state.activeTool == ToolKind.CIRCLE_ASK
-                    ToolbarItemId.HAND -> state.activeTool == ToolKind.HAND
-                    ToolbarItemId.INSERT_AUDIO -> state.isRecordingAudio
-                    else -> false
-                }
-                val icon: ImageVector = when (item) {
-                    ToolbarItemId.PEN_BOX -> Icons.Default.Draw
-                    ToolbarItemId.ERASER -> Icons.Default.BorderColor
-                    ToolbarItemId.LASSO -> Icons.Default.SelectAll
-                    ToolbarItemId.TEXT_BOX -> Icons.Default.TextFields
-                    ToolbarItemId.SHAPE -> Icons.Default.Edit
-                    ToolbarItemId.STUDY_TAPE -> Icons.Default.Highlight
-                    ToolbarItemId.INSERT_IMAGE -> Icons.Default.Image
-                    ToolbarItemId.INSERT_STICKER -> Icons.AutoMirrored.Filled.StickyNote2
-                    ToolbarItemId.INSERT_AUDIO -> Icons.Default.Mic
-                    ToolbarItemId.TABLE -> Icons.Default.TableChart
-                    ToolbarItemId.RULER -> Icons.Default.Straighten
-                    ToolbarItemId.SNIP_BIDI_LINK -> Icons.Default.ContentCut
-                    ToolbarItemId.SCREENSHOT -> Icons.Default.Screenshot
-                    ToolbarItemId.RECOGNIZE_PAGE -> Icons.Default.Brush
-                    ToolbarItemId.ANNOTATION -> Icons.Default.Highlight
-                    ToolbarItemId.CIRCLE_TO_ASK -> Icons.Default.AutoAwesome
-                    ToolbarItemId.HAND -> Icons.Default.PanTool
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                    modifier = Modifier.clickable { onClickItem(item) },
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Pinned Undo / Redo
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = state.canUndo, onClick = onUndo),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = item.displayName,
-                            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = item.displayName.substringBefore(" "),
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                        )
+                    Icon(
+                        imageVector = NoteinIcons.Undo,
+                        contentDescription = "Undo",
+                        tint = if (state.canUndo) colors.iconPrimary else colors.iconDisabled,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = state.canRedo, onClick = onRedo),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = NoteinIcons.Redo,
+                        contentDescription = "Redo",
+                        tint = if (state.canRedo) colors.iconPrimary else colors.iconDisabled,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+
+                // Thin vertical divider
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 6.dp)
+                        .width(1.dp)
+                        .height(20.dp)
+                        .background(if (colors.isDark) Color(0xFF444448) else colors.divider),
+                )
+
+                // Scrollable icon-only tool strip
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items.forEach { item ->
+                        val selected = when (item) {
+                            ToolbarItemId.PEN_BOX -> state.activeTool.isInkTool || penDockExpanded
+                            ToolbarItemId.ERASER -> state.activeTool == ToolKind.ERASER
+                            ToolbarItemId.LASSO -> state.activeTool == ToolKind.LASSO
+                            ToolbarItemId.TEXT_BOX -> state.activeTool == ToolKind.TEXT_BOX
+                            ToolbarItemId.SHAPE -> state.activeTool == ToolKind.SHAPE
+                            ToolbarItemId.STUDY_TAPE -> state.activeTool == ToolKind.STUDY_TAPE
+                            ToolbarItemId.RULER -> state.rulerVisible
+                            ToolbarItemId.SNIP_BIDI_LINK -> state.activeTool == ToolKind.SNIP_LINK
+                            ToolbarItemId.ANNOTATION -> state.activeTool == ToolKind.ANNOTATION
+                            ToolbarItemId.CIRCLE_TO_ASK -> state.activeTool == ToolKind.CIRCLE_ASK
+                            ToolbarItemId.HAND -> state.activeTool == ToolKind.HAND
+                            ToolbarItemId.INSERT_AUDIO -> state.isRecordingAudio
+                            else -> false
+                        }
+                        val icon: ImageVector = when (item) {
+                            ToolbarItemId.PEN_BOX -> NoteinIcons.CalligraphyPen
+                            ToolbarItemId.ERASER -> Icons.Default.BorderColor
+                            ToolbarItemId.LASSO -> Icons.Default.SelectAll
+                            ToolbarItemId.TEXT_BOX -> NoteinIcons.TextBoxA
+                            ToolbarItemId.SHAPE -> Icons.Default.Edit
+                            ToolbarItemId.STUDY_TAPE -> Icons.Default.Highlight
+                            ToolbarItemId.INSERT_IMAGE -> NoteinIcons.ImageFrame
+                            ToolbarItemId.INSERT_STICKER -> NoteinIcons.StickerCard
+                            ToolbarItemId.INSERT_AUDIO -> NoteinIcons.Mic
+                            ToolbarItemId.AUDIO_PLAYBACK -> NoteinIcons.PlayCircle
+                            ToolbarItemId.TABLE -> NoteinIcons.TableGrid
+                            ToolbarItemId.RULER -> NoteinIcons.Ruler
+                            ToolbarItemId.SNIP_BIDI_LINK -> NoteinIcons.CropSnip
+                            ToolbarItemId.SCREENSHOT -> Icons.Default.Screenshot
+                            ToolbarItemId.RECOGNIZE_PAGE -> NoteinIcons.ScanPage
+                            ToolbarItemId.ANNOTATION -> Icons.Default.Highlight
+                            ToolbarItemId.CIRCLE_TO_ASK -> NoteinIcons.AiSparkles
+                            ToolbarItemId.HAND -> Icons.Default.PanTool
+                        }
+                        val tint = when {
+                            item == ToolbarItemId.INSERT_AUDIO && state.isRecordingAudio -> Color(0xFFFF5C77)
+                            selected -> colors.accentBlue
+                            else -> colors.iconPrimary
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .clickable { onClickItem(item) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = item.displayName,
+                                tint = tint,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
+                }
+
+                // Right divider + MoreCircle button
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 6.dp)
+                        .width(1.dp)
+                        .height(20.dp)
+                        .background(if (colors.isDark) Color(0xFF444448) else colors.divider),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onClickMore),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = NoteinIcons.MoreCircle,
+                        contentDescription = "More Tools",
+                        tint = if (toolbarMoreOpen) colors.accentBlue else colors.iconPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PopoverModeItem(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = NoteinTheme.colors
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (active) colors.accentBlue else colors.iconPrimary,
+            modifier = Modifier.size(22.dp),
+        )
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            color = if (active) colors.accentBlue else colors.textPrimary,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun PopoverActionRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val colors = NoteinTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.iconPrimary,
+            modifier = Modifier.size(21.dp),
+        )
+        Spacer(Modifier.width(18.dp))
+        Text(
+            text = label,
+            fontSize = 16.sp,
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1148,27 +1665,44 @@ private fun SplitScreenSecondaryPane(
     onDropSnipLink: () -> Unit,
     onClose: () -> Unit,
 ) {
+    val colors = NoteinTheme.colors
     var pickerExpanded by remember { mutableStateOf(false) }
     val secNote = state.splitSecondaryNote
     val secPage = state.splitSecondaryPages.getOrNull(state.splitSecondaryPageIndex)
     val secRich = secPage?.let { state.splitSecondaryRichElements[it.id] }
 
     Column(
-        modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerLowest).padding(8.dp),
+        modifier = modifier
+            .background(colors.surfacePopover)
+            .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Box(modifier = Modifier.weight(1f)) {
                 TextButton(onClick = { pickerExpanded = true }) {
-                    Text(secNote?.title ?: "Pick Split Note", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        secNote?.title ?: "Pick Split Note",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = colors.textPrimary,
+                    )
                 }
-                DropdownMenu(expanded = pickerExpanded, onDismissRequest = { pickerExpanded = false }) {
+                DropdownMenu(
+                    expanded = pickerExpanded,
+                    onDismissRequest = { pickerExpanded = false },
+                    containerColor = colors.surfaceBar,
+                ) {
                     state.openTabs.forEach { tab ->
-                        DropdownMenuItem(text = { Text(tab.title) }, onClick = { pickerExpanded = false; onSelectNote(tab.id) })
+                        DropdownMenuItem(
+                            text = { Text(tab.title, color = colors.textPrimary) },
+                            onClick = { pickerExpanded = false; onSelectNote(tab.id) },
+                        )
                     }
                 }
             }
-            IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Close split") }
+            IconButton(onClick = onClose) {
+                Icon(Icons.Default.Close, contentDescription = "Close split", tint = colors.iconPrimary)
+            }
         }
 
         if (state.pendingSnip != null) {
@@ -1178,41 +1712,54 @@ private fun SplitScreenSecondaryPane(
         }
 
         if (secNote != null && secPage != null) {
-            Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 OutlinedButton(
                     enabled = state.splitSecondaryPageIndex > 0,
                     onClick = { onChangePage(state.splitSecondaryPageIndex - 1) },
-                ) { Text("Prev") }
-                Text("P${state.splitSecondaryPageIndex + 1}/${state.splitSecondaryPages.size}")
+                ) { Text("Prev", color = colors.textPrimary) }
+                Text("P${state.splitSecondaryPageIndex + 1}/${state.splitSecondaryPages.size}", color = colors.textPrimary)
                 OutlinedButton(
                     enabled = state.splitSecondaryPageIndex < state.splitSecondaryPages.lastIndex,
                     onClick = { onChangePage(state.splitSecondaryPageIndex + 1) },
-                ) { Text("Next") }
+                ) { Text("Next", color = colors.textPrimary) }
             }
 
-            // Show linked snips & text boxes on this split pane page
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 secRich?.dualLinks?.forEach { link ->
-                    Surface(shape = RoundedCornerShape(10.dp), tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.surfaceBar,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("⇄ ${link.label}", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                            Text("⇄ ${link.label}", fontWeight = FontWeight.Bold, color = colors.accentBlue)
                             if (link.snippetPath.isNotBlank() && File(link.snippetPath).exists()) {
                                 val bmp = remember(link.snippetPath) { BitmapFactory.decodeFile(link.snippetPath)?.asImageBitmap() }
-                                bmp?.let { Image(it, null, modifier = Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(8.dp))) }
+                                bmp?.let {
+                                    Image(it, null, modifier = Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(8.dp)))
+                                }
                             }
                         }
                     }
                 }
                 secRich?.textBoxes?.forEach { tb ->
-                    Surface(shape = RoundedCornerShape(10.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
-                        Text(tb.text, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.surfaceBar,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(tb.text, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall, color = colors.textPrimary)
                     }
                 }
                 if (secRich == null || (secRich.dualLinks.isEmpty() && secRich.textBoxes.isEmpty())) {
                     Text(
                         "Use Snip & Bidi-Link in the left pane to drop linked study excerpts here.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.textSecondary,
                     )
                 }
             }

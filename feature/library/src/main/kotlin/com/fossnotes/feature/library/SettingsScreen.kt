@@ -31,6 +31,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.fossnotes.core.designsystem.NoteinTheme
 import com.fossnotes.core.model.AddPageMode
 import com.fossnotes.core.model.AppDisplayTheme
 import com.fossnotes.core.model.PageNumberPosition
@@ -60,6 +62,7 @@ fun SettingsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val settings = state.settings
+    val colors = NoteinTheme.colors
 
     var aiBaseUrl by remember(settings.aiBaseUrl) { mutableStateOf(settings.aiBaseUrl) }
     var aiApiKey by remember(settings.aiApiKey) { mutableStateOf(settings.aiApiKey) }
@@ -75,14 +78,20 @@ fun SettingsScreen(
     ) { uri -> uri?.let { viewModel.restoreLocalBackupFromUri(it) } }
 
     Scaffold(
+        containerColor = colors.canvasBg,
         topBar = {
             TopAppBar(
-                title = { Text("Settings") },
+                title = { Text("Settings", color = colors.textPrimary) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.iconPrimary)
                     }
                 },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = colors.surfaceBar,
+                    titleContentColor = colors.textPrimary,
+                    navigationIconContentColor = colors.iconPrimary,
+                ),
             )
         },
     ) { padding ->
@@ -293,7 +302,7 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                ToolbarItemId.DEFAULT_ORDER.forEach { item ->
+                ToolbarItemId.entries.forEach { item ->
                     val enabled = item in settings.toolbarItems
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -303,7 +312,7 @@ fun SettingsScreen(
                             checked = enabled,
                             onCheckedChange = { checked ->
                                 val next = if (checked) {
-                                    ToolbarItemId.DEFAULT_ORDER.filter { it in settings.toolbarItems || it == item }
+                                    (settings.toolbarItems + item).distinct()
                                 } else {
                                     settings.toolbarItems.filter { it != item }.ifEmpty { listOf(ToolbarItemId.PEN_BOX) }
                                 }

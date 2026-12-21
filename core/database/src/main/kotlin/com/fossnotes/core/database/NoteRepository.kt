@@ -113,26 +113,26 @@ class NoteRepository @Inject constructor(
         if (dao.getAll().isNotEmpty()) return
         val palette = listOf(
             0xFF1A1C1E.toInt(),
-            0xFF1565C0.toInt(),
-            0xFFC62828.toInt(),
+            0xFF4C6EF5.toInt(),
+            0xFF5D4037.toInt(),
+            0xFF8E54E9.toInt(),
+            0xFFD93829.toInt(),
             0xFF2E7D32.toInt(),
-            0xFF6A1B9A.toInt(),
-            0xFFEF6C00.toInt(),
         )
         val hlPalette = listOf(
+            0xFFF5BE18.toInt(),
             0xFFFFEB3B.toInt(),
             0xFFA5D6A7.toInt(),
             0xFF90CAF9.toInt(),
             0xFFF48FB1.toInt(),
-            0xFFFFCC80.toInt(),
             0xFFCE93D8.toInt(),
         )
         val defaults = listOf(
-            PenPreset("preset_fountain", ToolKind.FOUNTAIN, 0, 1, palette, listOf(2f, 4f, 6f, 9f, 14f), isSelected = true, sortOrder = 0),
-            PenPreset("preset_ballpoint", ToolKind.BALLPOINT, 1, 1, palette, listOf(2f, 3.5f, 5.5f, 8f, 12f), sortOrder = 1),
-            PenPreset("preset_pencil", ToolKind.PENCIL, 0, 1, palette, listOf(2f, 4f, 7f, 10f, 16f), sortOrder = 2),
-            PenPreset("preset_highlighter", ToolKind.HIGHLIGHTER, 0, 1, hlPalette, listOf(8f, 14f, 20f, 28f, 36f), sortOrder = 3),
-            PenPreset("preset_dashed", ToolKind.DASHED, 2, 1, palette, listOf(2f, 4f, 6f, 9f, 12f), sortOrder = 4),
+            PenPreset("preset_fountain", ToolKind.FOUNTAIN, 0, 0, palette, listOf(2f, 4f, 6f, 9f, 14f), isSelected = true, sortOrder = 0),
+            PenPreset("preset_ballpoint", ToolKind.BALLPOINT, 1, 0, palette, listOf(2f, 3.5f, 5.5f, 8f, 12f), sortOrder = 1),
+            PenPreset("preset_pencil", ToolKind.PENCIL, 2, 0, palette, listOf(2f, 4f, 7f, 10f, 16f), sortOrder = 2),
+            PenPreset("preset_highlighter", ToolKind.HIGHLIGHTER, 0, 0, hlPalette, listOf(8f, 14f, 20f, 28f, 36f), sortOrder = 3),
+            PenPreset("preset_dashed", ToolKind.DASHED, 3, 0, palette, listOf(2f, 4f, 6f, 9f, 12f), sortOrder = 4),
         )
         dao.upsertAll(defaults.map { it.toEntity() })
     }

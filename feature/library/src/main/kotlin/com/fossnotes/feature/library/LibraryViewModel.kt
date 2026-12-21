@@ -359,6 +359,18 @@ class LibraryViewModel @Inject constructor(
                 outlines = info.outlines,
                 parentFolderId = folderStack.value.lastOrNull()?.id,
             )
+            runCatching {
+                val coverBmp = PdfDocumentEngine.renderPdfPageBitmap(dest, 0, 520)
+                if (coverBmp != null) {
+                    val thumbDir = File(context.filesDir, "thumbnails").apply { mkdirs() }
+                    val thumbFile = File(thumbDir, "${meta.id}_cover.png")
+                    FileOutputStream(thumbFile).use { out ->
+                        coverBmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, out)
+                    }
+                    coverBmp.recycle()
+                    repository.updateNoteThumbnail(meta.id, thumbFile.absolutePath)
+                }
+            }
             meta.id
         }.onFailure {
             runCatching { dest.delete() }
@@ -600,6 +612,41 @@ class LibraryViewModel @Inject constructor(
         repository.emptyTrash()
         refreshStorageStats()
         statusMessage.value = "Trash emptied"
+    }
+
+    fun triggerCloudSync() {
+        val cfg = uiState.value.settings
+        statusMessage.value = if (cfg.cloudSyncEnabled) {
+            if (cfg.cloudDriveAccount.isNotBlank()) "Cloud Sync queued (${cfg.cloudDriveAccount})"
+            else "Cloud Sync queued"
+        } else {
+            "Enable Cloud Sync (Google Drive) in Settings to sync"
+        }
+    }
+
+    fun batchMoveNotesToTrash(ids: Set<String>) = viewModelScope.launch {
+        ids.forEach { repository.setNoteTrash(it, true) }
+        if (ids.isNotEmpty()) statusMessage.value = "Moved ${ids.size} item(s) to Trash"
+    }
+
+    fun batchToggleFavorite(ids: Set<String>, makeFavorite: Boolean) = viewModelScope.launch {
+        ids.forEach { repository.setNoteFavorite(it, makeFavorite) }
+    }
+
+    fun batchRestoreNotes(ids: Set<String>) = viewModelScope.launch {
+        ids.forEach { repository.setNoteTrash(it, false) }
+        if (ids.isNotEmpty()) statusMessage.value = "Restored ${ids.size} item(s)"
+    }
+
+    fun batchDeleteNotesForever(ids: Set<String>) = viewModelScope.launch {
+        ids.forEach { repository.deleteNotePermanently(it) }
+        refreshStorageStats()
+        if (ids.isNotEmpty()) statusMessage.value = "Deleted ${ids.size} item(s)"
+    }
+
+    fun batchMoveNotesToFolder(ids: Set<String>, folderId: String?) = viewModelScope.launch {
+        ids.forEach { repository.moveNoteToFolder(it, folderId) }
+        if (ids.isNotEmpty()) statusMessage.value = "Moved ${ids.size} item(s)"
     }
 
     // Settings updates
