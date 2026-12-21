@@ -1,0 +1,34 @@
+syntax = "proto3";
+package fossnotes.proto;
+
+option java_package = "com.fossnotes.core.proto";
+option java_multiple_files = true;
+
+enum InputToolType {
+  TOOL_UNKNOWN = 0;
+  TOOL_STYLUS = 1;
+  TOOL_TOUCH = 2;
+  TOOL_MOUSE = 3;
+}
+
+message StrokeMaskProto {
+  float start_norm = 1;
+  float end_norm = 2;
+}
+
+message InkStrokeProto {
+  string id = 1;
+  string layer_id = 2;
+  int64 creation_time_ms = 3;
+  float brush_size = 4;
+  int64 brush_color_argb = 5;
+  float brush_epsilon = 6;
+  string brush_family_id = 7;
+  InputToolType tool_type = 8;
+  float stroke_unit_length_cm = 9;
+  repeated float input_xy = 10 [packed = true];
+  repeated float input_attrs = 11 [packed = true];
+  repeated float stroke_to_world = 12 [packed = true];
+  repeated StrokeMaskProto eraser_masks = 13;
+  map<string, float> behavior_params = 14;
+}

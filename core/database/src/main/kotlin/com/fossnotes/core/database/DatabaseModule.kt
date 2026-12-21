@@ -1,0 +1,68 @@
+package com.fossnotes.core.database
+
+import android.content.Context
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+object DatabaseModule {
+
+    @Provides
+    @Singleton
+    fun provideLibraryDatabase(@ApplicationContext context: Context): LibraryDatabase =
+        Room.databaseBuilder(context, LibraryDatabase::class.java, "fossnotes_library.db")
+            .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
+            .fallbackToDestructiveMigration()
+            .build()
+
+    @Provides
+    @Singleton
+    fun provideContentDatabase(@ApplicationContext context: Context): ContentDatabase =
+        Room.databaseBuilder(context, ContentDatabase::class.java, "fossnotes_content.db")
+            .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
+            .fallbackToDestructiveMigration()
+            .build()
+
+    @Provides
+    fun provideFolderDao(db: LibraryDatabase): FolderDao = db.folderDao()
+
+    @Provides
+    fun provideNoteMetaDao(db: LibraryDatabase): NoteMetaDao = db.noteMetaDao()
+
+    @Provides
+    fun provideLabelDao(db: LibraryDatabase): LabelDao = db.labelDao()
+
+    @Provides
+    fun providePenPresetDao(db: LibraryDatabase): PenPresetDao = db.penPresetDao()
+
+    @Provides
+    fun provideNoteContentDao(db: ContentDatabase): NoteContentDao = db.noteContentDao()
+
+    @Provides
+    fun providePageDao(db: ContentDatabase): PageDao = db.pageDao()
+
+    @Provides
+    fun providePageLayerDao(db: ContentDatabase): PageLayerDao = db.pageLayerDao()
+
+    @Provides
+    fun provideStrokeDao(db: ContentDatabase): StrokeDao = db.strokeDao()
+
+    @Provides
+    fun provideRichElementDao(db: ContentDatabase): RichElementDao = db.richElementDao()
+
+    @Provides
+    fun provideOutlineDao(db: ContentDatabase): OutlineDao = db.outlineDao()
+
+    @Provides
+    fun provideAudioDao(db: ContentDatabase): AudioDao = db.audioDao()
+
+    @Provides
+    fun provideDocumentSummaryDao(db: ContentDatabase): DocumentSummaryDao = db.documentSummaryDao()
+}

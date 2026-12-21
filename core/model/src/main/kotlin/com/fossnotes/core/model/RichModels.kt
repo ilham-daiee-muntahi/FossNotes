@@ -1,0 +1,310 @@
+package com.fossnotes.core.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class Label(
+    val id: String,
+    val name: String,
+    val colorArgb: Int = 0xFF4A78C2.toInt(),
+    val createdAt: Long = 0L,
+)
+
+@Serializable
+enum class LibraryItemTypeFilter(val displayName: String) {
+    ALL("All"),
+    PDF("PDF"),
+    NOTE("Note"),
+    FOLDER("Folder"),
+}
+
+@Serializable
+enum class ToolbarItemId(val displayName: String) {
+    PEN_BOX("Pen Box"),
+    TEXT_BOX("Text Box"),
+    INSERT_IMAGE("Insert Image"),
+    INSERT_STICKER("Insert Sticker"),
+    INSERT_AUDIO("Insert Audio"),
+    TABLE("Table"),
+    SNIP_BIDI_LINK("Snip & Bidi-Link"),
+    SCREENSHOT("Screenshot"),
+    RECOGNIZE_PAGE("Recognize Page"),
+    ANNOTATION("Annotation"),
+    SHAPE("Shapes"),
+    STUDY_TAPE("Study Tape"),
+    RULER("Ruler"),
+    CIRCLE_TO_ASK("Circle to Ask"),
+    ERASER("Eraser"),
+    LASSO("Lasso"),
+    HAND("Pan"),
+    ;
+
+    companion object {
+        val DEFAULT_ORDER: List<ToolbarItemId> = listOf(
+            PEN_BOX,
+            ERASER,
+            LASSO,
+            TEXT_BOX,
+            SHAPE,
+            STUDY_TAPE,
+            INSERT_IMAGE,
+            INSERT_STICKER,
+            INSERT_AUDIO,
+            TABLE,
+            RULER,
+            SNIP_BIDI_LINK,
+            SCREENSHOT,
+            RECOGNIZE_PAGE,
+            ANNOTATION,
+            CIRCLE_TO_ASK,
+            HAND,
+        )
+    }
+}
+
+@Serializable
+enum class TextAlignment(val displayName: String) {
+    START("Left"),
+    CENTER("Center"),
+    END("Right"),
+}
+
+@Serializable
+data class TextBoxItem(
+    val id: String,
+    val pageId: String,
+    val layerId: String,
+    val text: String,
+    val x: Float,
+    val y: Float,
+    val width: Float = 360f,
+    val height: Float = 140f,
+    val fontFamily: String = "sans-serif",
+    val fontSizeSp: Float = 18f,
+    val lineSpacingMult: Float = 1.25f,
+    val isBold: Boolean = false,
+    val isItalic: Boolean = false,
+    val isUnderline: Boolean = false,
+    val alignment: TextAlignment = TextAlignment.START,
+    val textColorArgb: Int = 0xFF1A1C1E.toInt(),
+    val backgroundColorArgb: Int = 0x00000000,
+    val createdAt: Long = 0L,
+    val modifiedAt: Long = 0L,
+)
+
+@Serializable
+data class ImageItem(
+    val id: String,
+    val pageId: String,
+    val layerId: String,
+    val filePath: String = "",
+    val x: Float,
+    val y: Float,
+    val width: Float = 280f,
+    val height: Float = 280f,
+    val rotationDeg: Float = 0f,
+    val isSticker: Boolean = false,
+    val stickerEmoji: String = "",
+    val isLocked: Boolean = false,
+    val createdAt: Long = 0L,
+)
+
+@Serializable
+enum class ShapeKind(val displayName: String) {
+    LINE("Line"),
+    ARROW("Arrow"),
+    RECTANGLE("Rectangle"),
+    ELLIPSE("Ellipse"),
+    TRIANGLE("Triangle"),
+    STUDY_TAPE("Study Tape"),
+}
+
+@Serializable
+data class ShapeItem(
+    val id: String,
+    val pageId: String,
+    val layerId: String,
+    val kind: ShapeKind,
+    val startX: Float,
+    val startY: Float,
+    val endX: Float,
+    val endY: Float,
+    val strokeColorArgb: Int = 0xFF1A1C1E.toInt(),
+    val fillColorArgb: Int = 0x00000000,
+    val strokeWidth: Float = 4f,
+    val isDashed: Boolean = false,
+    val tapeRevealed: Boolean = false,
+    val createdAt: Long = 0L,
+)
+
+@Serializable
+data class TableItem(
+    val id: String,
+    val pageId: String,
+    val layerId: String,
+    val x: Float,
+    val y: Float,
+    val width: Float = 520f,
+    val height: Float = 260f,
+    val rows: Int = 3,
+    val cols: Int = 3,
+    val cells: List<List<String>> = List(3) { List(3) { "" } },
+    val headerColorArgb: Int = 0xFFE3ECFA.toInt(),
+    val borderColorArgb: Int = 0xFF7B8794.toInt(),
+    val createdAt: Long = 0L,
+)
+
+@Serializable
+enum class QuoteMarkupKind(val displayName: String) {
+    HIGHLIGHT("Highlight"),
+    UNDERLINE("Underline"),
+    STRIKETHROUGH("Strikethrough"),
+}
+
+@Serializable
+data class QuoteMarkupItem(
+    val id: String,
+    val pageId: String,
+    val kind: QuoteMarkupKind = QuoteMarkupKind.HIGHLIGHT,
+    val colorArgb: Int = 0x66FFEB3B,
+    val rects: List<Rect2D> = emptyList(),
+    val quotedText: String = "",
+    val noteComment: String = "",
+    val createdAt: Long = 0L,
+)
+
+@Serializable
+data class DualLinkItem(
+    val id: String,
+    val sourceNoteId: String,
+    val sourcePageId: String,
+    val sourceRect: Rect2D,
+    val targetNoteId: String,
+    val targetPageId: String,
+    val targetX: Float,
+    val targetY: Float,
+    val targetWidth: Float = 260f,
+    val targetHeight: Float = 150f,
+    val snippetPath: String = "",
+    val label: String = "Linked Snip",
+    val createdAt: Long = 0L,
+)
+
+@Serializable
+data class OutlineEntry(
+    val id: String,
+    val noteId: String,
+    val pageId: String,
+    val title: String,
+    val level: Int = 0,
+    val sortOrder: Int = 0,
+)
+
+@Serializable
+data class AudioAttachment(
+    val id: String,
+    val noteId: String,
+    val pageId: String,
+    val title: String,
+    val filePath: String,
+    val durationMs: Long = 0L,
+    val createdAt: Long = 0L,
+)
+
+@Serializable
+data class AudioStrokeSync(
+    val strokeId: String,
+    val audioId: String,
+    val offsetMs: Long,
+)
+
+@Serializable
+data class DocumentSummary(
+    val noteId: String,
+    val overview: String,
+    val keyPoints: List<String> = emptyList(),
+    val highlights: List<String> = emptyList(),
+    val keyTerms: List<String> = emptyList(),
+    val generatedAt: Long = 0L,
+)
+
+@Serializable
+enum class ExportScope(val displayName: String) {
+    SINGLE_PAGE("Single Page"),
+    SELECTED_PAGES("Selected Pages"),
+    ALL_PAGES("All Pages"),
+}
+
+@Serializable
+enum class ExportFormat(val displayName: String, val extension: String) {
+    STANDARD_PDF("Standard PDF", "pdf"),
+    FLATTENED_PDF("Flattened PDF", "pdf"),
+    JPEG("JPEG", "jpg"),
+    NATIVE_FOSSNOTES("Native (.fossnote)", "fossnote"),
+}
+
+@Serializable
+data class WatermarkConfig(
+    val enabled: Boolean = false,
+    val text: String = "FossNotes",
+    val opacity: Float = 0.22f,
+    val rotationDeg: Float = -35f,
+    val tiled: Boolean = true,
+)
+
+@Serializable
+data class ExportOptions(
+    val scope: ExportScope = ExportScope.ALL_PAGES,
+    val selectedPageIndices: Set<Int> = emptySet(),
+    val format: ExportFormat = ExportFormat.STANDARD_PDF,
+    val withBackground: Boolean = true,
+    val withOutline: Boolean = true,
+    val withElements: Boolean = true,
+    val includeExtendedMargins: Boolean = true,
+    val watermark: WatermarkConfig = WatermarkConfig(),
+)
+
+@Serializable
+enum class AddPageMode(val displayName: String) {
+    SWIPE_UP("Swipe Up to Add Page"),
+    BUTTON_ONLY("Button Only"),
+}
+
+@Serializable
+enum class PageNumberPosition(val displayName: String) {
+    NORMAL("Normal (Bottom Right)"),
+    REVERSED("Reversed (Bottom Left)"),
+    HIDDEN("Hidden"),
+}
+
+@Serializable
+enum class TextSelectionMode(val displayName: String) {
+    FINGER_ONLY("Finger-Only Text Selection"),
+    AUTO("Auto"),
+}
+
+@Serializable
+enum class AppDisplayTheme(val displayName: String) {
+    SYSTEM("Follow System"),
+    LIGHT("Light"),
+    DARK("Dark"),
+}
+
+@Serializable
+enum class CloudSyncStatus(val displayName: String) {
+    IDLE("Ready"),
+    SYNCING("Syncing…"),
+    SYNCED("Synced"),
+    NOT_CONFIGURED("Not Configured"),
+    ERROR("Error"),
+}
+
+@Serializable
+data class PageRichElements(
+    val textBoxes: List<TextBoxItem> = emptyList(),
+    val images: List<ImageItem> = emptyList(),
+    val shapes: List<ShapeItem> = emptyList(),
+    val tables: List<TableItem> = emptyList(),
+    val quotes: List<QuoteMarkupItem> = emptyList(),
+    val dualLinks: List<DualLinkItem> = emptyList(),
+)

@@ -1,0 +1,14 @@
+{
+  "families": [
+    { "id": "caveat", "label": "Caveat", "file": "Caveat.ttf", "license": "OFL-1.1" },
+    { "id": "caveat-brush", "label": "Caveat Brush", "file": "Caveat Brush.ttf", "license": "OFL-1.1" },
+    { "id": "dancing-script", "label": "Dancing Script", "file": "Dancing Script.ttf", "license": "OFL-1.1" },
+    { "id": "edu-au-hand", "label": "Edu AU Hand", "file": "Edu AU VIC WA NT Hand.ttf", "license": "OFL-1.1" },
+    { "id": "great-vibes", "label": "Great Vibes", "file": "Great Vibes.ttf", "license": "OFL-1.1" },
+    { "id": "kalam", "label": "Kalam", "file": "Kalam.ttf", "license": "OFL-1.1" },
+    { "id": "pacifico", "label": "Pacifico", "file": "Pacifico.ttf", "license": "OFL-1.1" },
+    { "id": "patrick-hand", "label": "Patrick Hand", "file": "Patrick Hand.ttf", "license": "OFL-1.1" },
+    { "id": "playwrite-us-modern", "label": "Playwrite US Modern", "file": "Playwrite US Modern.ttf", "license": "OFL-1.1" },
+    { "id": "playwrite-us-trad", "label": "Playwrite US Trad", "file": "Playwrite US Trad.ttf", "license": "OFL-1.1" }
+  ]
+}

@@ -1,0 +1,260 @@
+package com.fossnotes.engine.canvas
+
+import com.fossnotes.core.model.DisplayTransform
+import com.fossnotes.core.model.PageModel
+import com.fossnotes.core.model.Point2D
+import com.fossnotes.core.model.Rect2D
+import kotlin.math.max
+
+/**
+ * Pure Kotlin paginated & unbounded viewport coordinate controller.
+ * Supports extended page margins, free-moving pages with drag resistance,
+ * overscroll detection for swipe-up-to-add-page, and minimap viewport math.
+ */
+class ViewportController(
+    val pageGapPx: Float = 32f,
+    val horizontalPaddingPx: Float = 24f,
+    val minZoom: Float = 0.25f,
+    val maxZoom: Float = 8.0f,
+) {
+    var viewWidth: Float = 1080f
+        private set
+    var viewHeight: Float = 1920f
+        private set
+    var zoom: Float = 1f
+        private set
+    var offsetX: Float = 0f
+        private set
+    var offsetY: Float = 0f
+        private set
+    var isUnbounded: Boolean = false
+        private set
+    var freeMovingPage: Boolean = false
+    var dragResistance: Float = 0.35f
+
+    private var pages: List<PageModel> = emptyList()
+    private val pageWorldFrames = LinkedHashMap<String, Rect2D>()
+    private var totalWorldHeight: Float = 0f
+    private var maxWorldWidth: Float = 0f
+
+    fun setViewportSize(width: Float, height: Float) {
+        if (width <= 0f || height <= 0f) return
+        viewWidth = width
+        viewHeight = height
+        clampOffsets()
+    }
+
+    fun setPages(newPages: List<PageModel>, unbounded: Boolean) {
+        pages = newPages
+        isUnbounded = unbounded
+        recomputeLayout()
+    }
+
+    fun getPageList(): List<PageModel> = pages
+
+    fun getPageWorldFrame(pageId: String): Rect2D? = pageWorldFrames[pageId]
+
+    fun getPageIndex(pageId: String): Int = pages.indexOfFirst { it.id == pageId }
+
+    private fun recomputeLayout() {
+        pageWorldFrames.clear()
+        if (pages.isEmpty()) {
+            totalWorldHeight = 0f
+            maxWorldWidth = 0f
+            return
+        }
+        if (isUnbounded) {
+            val first = pages.first()
+            val (w, h) = first.resolvedSizeWithMargins()
+            pageWorldFrames[first.id] = Rect2D(0f, 0f, w, h)
+            maxWorldWidth = w
+            totalWorldHeight = h
+            return
+        }
+        var maxW = 0f
+        for (p in pages) {
+            val (w, _) = p.resolvedSizeWithMargins()
+            if (w > maxW) maxW = w
+        }
+        maxWorldWidth = maxW
+        var cursorY = pageGapPx
+        for (p in pages) {
+            val (w, h) = p.resolvedSizeWithMargins()
+            val left = (maxW - w) * 0.5f
+            pageWorldFrames[p.id] = Rect2D(left, cursorY, left + w, cursorY + h)
+            cursorY += h + pageGapPx
+        }
+        totalWorldHeight = cursorY
+    }
+
+    fun fitPageWidth(pageIndex: Int = 0) {
+        val page = pages.getOrNull(pageIndex) ?: return
+        val frame = pageWorldFrames[page.id] ?: return
+        if (frame.width <= 0f || viewWidth <= 0f) return
+        if (isUnbounded) {
+            zoom = 1f
+            offsetX = (viewWidth - frame.width) * 0.5f
+            offsetY = (viewHeight - frame.height) * 0.5f
+            return
+        }
+        val usableWidth = max(100f, viewWidth - horizontalPaddingPx * 2f)
+        zoom = (usableWidth / frame.width).coerceIn(minZoom, maxZoom)
+        offsetX = (viewWidth - maxWorldWidth * zoom) * 0.5f
+        offsetY = -frame.top * zoom + 16f
+        clampOffsets()
+    }
+
+    fun setCamera(newZoom: Float, newOffsetX: Float, newOffsetY: Float) {
+        zoom = newZoom.coerceIn(minZoom, maxZoom)
+        offsetX = newOffsetX
+        offsetY = newOffsetY
+        clampOffsets()
+    }
+
+    fun panBy(dx: Float, dy: Float) {
+        val damp = if (freeMovingPage) (1f - dragResistance.coerceIn(0f, 0.85f) * 0.5f) else 1f
+        offsetX += dx * damp
+        offsetY += dy
+        clampOffsets()
+    }
+
+    fun isAtBottomEdge(thresholdPx: Float = 24f): Boolean {
+        if (isUnbounded || pages.isEmpty()) return false
+        val contentH = totalWorldHeight * zoom
+        val minY = viewHeight - contentH - pageGapPx
+        return contentH <= viewHeight || offsetY <= minY + thresholdPx
+    }
+
+    fun zoomAt(scaleFactor: Float, focusScreenX: Float, focusScreenY: Float) {
+        if (!scaleFactor.isFinite() || scaleFactor <= 0f) return
+        val oldZoom = zoom
+        val newZoom = (oldZoom * scaleFactor).coerceIn(minZoom, maxZoom)
+        if (newZoom == oldZoom) return
+        val worldX = (focusScreenX - offsetX) / oldZoom
+        val worldY = (focusScreenY - offsetY) / oldZoom
+        zoom = newZoom
+        offsetX = focusScreenX - worldX * newZoom
+        offsetY = focusScreenY - worldY * newZoom
+        clampOffsets()
+    }
+
+    fun jumpToPage(pageIndex: Int) {
+        val page = pages.getOrNull(pageIndex) ?: return
+        val frame = pageWorldFrames[page.id] ?: return
+        offsetY = -frame.top * zoom + 16f
+        clampOffsets()
+    }
+
+    fun centerOnWorldPoint(worldX: Float, worldY: Float) {
+        offsetX = viewWidth * 0.5f - worldX * zoom
+        offsetY = viewHeight * 0.5f - worldY * zoom
+        clampOffsets()
+    }
+
+    fun visibleWorldRect(): Rect2D {
+        val topLeft = screenToWorld(0f, 0f)
+        val bottomRight = screenToWorld(viewWidth, viewHeight)
+        return Rect2D(topLeft.x, topLeft.y, bottomRight.x, bottomRight.y)
+    }
+
+    fun screenToWorld(screenX: Float, screenY: Float): Point2D = Point2D(
+        x = (screenX - offsetX) / zoom,
+        y = (screenY - offsetY) / zoom,
+    )
+
+    fun worldToScreen(worldX: Float, worldY: Float): Point2D = Point2D(
+        x = worldX * zoom + offsetX,
+        y = worldY * zoom + offsetY,
+    )
+
+    fun screenToPage(pageId: String, screenX: Float, screenY: Float): Point2D? {
+        val frame = pageWorldFrames[pageId] ?: return null
+        val world = screenToWorld(screenX, screenY)
+        return Point2D(world.x - frame.left, world.y - frame.top)
+    }
+
+    fun pageToScreenTransform(pageId: String): DisplayTransform? {
+        val frame = pageWorldFrames[pageId] ?: return null
+        return DisplayTransform.fromAffine6(
+            a = zoom,
+            b = 0f,
+            c = 0f,
+            d = zoom,
+            tx = frame.left * zoom + offsetX,
+            ty = frame.top * zoom + offsetY,
+        )
+    }
+
+    fun findPageIdAtScreen(screenX: Float, screenY: Float): String? {
+        if (isUnbounded) return pages.firstOrNull()?.id
+        val world = screenToWorld(screenX, screenY)
+        for (page in pages) {
+            val frame = pageWorldFrames[page.id] ?: continue
+            if (frame.contains(world.x, world.y)) return page.id
+        }
+        return null
+    }
+
+    fun currentPageIndex(): Int {
+        if (pages.isEmpty()) return 0
+        if (isUnbounded) return 0
+        val centerWorldY = screenToWorld(viewWidth * 0.5f, viewHeight * 0.4f).y
+        var bestIdx = 0
+        var bestDist = Float.MAX_VALUE
+        pages.forEachIndexed { idx, p ->
+            val frame = pageWorldFrames[p.id] ?: return@forEachIndexed
+            if (centerWorldY in frame.top..frame.bottom) return idx
+            val dist = kotlin.math.abs(frame.centerY - centerWorldY)
+            if (dist < bestDist) {
+                bestDist = dist
+                bestIdx = idx
+            }
+        }
+        return bestIdx
+    }
+
+    fun visiblePageIndices(): IntRange {
+        if (pages.isEmpty()) return IntRange.EMPTY
+        if (isUnbounded) return 0..0
+        val topWorld = -offsetY / zoom - 64f
+        val bottomWorld = (viewHeight - offsetY) / zoom + 64f
+        var first = -1
+        var last = -1
+        pages.forEachIndexed { idx, page ->
+            val frame = pageWorldFrames[page.id] ?: return@forEachIndexed
+            if (frame.bottom >= topWorld && frame.top <= bottomWorld) {
+                if (first == -1) first = idx
+                last = idx
+            }
+        }
+        return if (first == -1) IntRange.EMPTY else first..last
+    }
+
+    fun getTotalWorldHeight(): Float = totalWorldHeight
+    fun getMaxWorldWidth(): Float = maxWorldWidth
+
+    private fun clampOffsets() {
+        if (isUnbounded || pages.isEmpty()) return
+        val contentW = maxWorldWidth * zoom
+        if (freeMovingPage) {
+            val slackX = viewWidth * 0.45f
+            offsetX = offsetX.coerceIn(viewWidth - contentW - slackX, slackX)
+        } else {
+            offsetX = if (contentW <= viewWidth) {
+                (viewWidth - contentW) * 0.5f
+            } else {
+                val minX = viewWidth - contentW - horizontalPaddingPx
+                val maxX = horizontalPaddingPx
+                offsetX.coerceIn(minX, maxX)
+            }
+        }
+        val contentH = totalWorldHeight * zoom
+        offsetY = if (contentH <= viewHeight) {
+            (viewHeight - contentH) * 0.2f
+        } else {
+            val minY = viewHeight - contentH - pageGapPx
+            val maxY = pageGapPx
+            offsetY.coerceIn(minY, maxY)
+        }
+    }
+}

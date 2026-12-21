@@ -1,0 +1,214 @@
+package com.fossnotes.engine.canvas
+
+import android.content.Context
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
+import androidx.input.motionprediction.MotionEventPredictor
+import com.fossnotes.core.model.ToolKind
+import kotlin.math.hypot
+
+/**
+ * Classifies touch/stylus streams: palm rejection, stylus-only mode, pinch-zoom,
+ * single-finger pan, 2-finger tap undo, 3-finger tap redo, and stylus side-button eraser.
+ */
+class GestureRouter(
+    context: Context,
+    hostView: View,
+    private val listener: Listener,
+) {
+    interface Listener {
+        fun onPan(dx: Float, dy: Float)
+        fun onZoom(scaleFactor: Float, focusX: Float, focusY: Float)
+        fun onUndoGesture()
+        fun onRedoGesture()
+        fun onToolDown(event: MotionEvent, pointerId: Int, predicted: MotionEvent?, forceEraser: Boolean)
+        fun onToolMove(event: MotionEvent, pointerId: Int, predicted: MotionEvent?, forceEraser: Boolean)
+        fun onToolUp(event: MotionEvent, pointerId: Int, forceEraser: Boolean)
+        fun onToolCancel(pointerId: Int)
+        fun onSingleTap(screenX: Float, screenY: Float) {}
+    }
+
+    var activeTool: ToolKind = ToolKind.FOUNTAIN
+    var stylusOnlyMode: Boolean = false
+    var undoGestureEnabled: Boolean = true
+
+    private val predictor: MotionEventPredictor = MotionEventPredictor.newInstance(hostView)
+
+    private var activeToolPointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var activeForceEraser: Boolean = false
+    private var isPanning: Boolean = false
+    private var lastPanX: Float = 0f
+    private var lastPanY: Float = 0f
+
+    private var multiTapMaxPointers: Int = 0
+    private var multiTapDownTimeMs: Long = 0L
+    private var multiTapMovedTooMuch: Boolean = false
+    private var multiTapStartX: Float = 0f
+    private var multiTapStartY: Float = 0f
+
+    private val scaleDetector = ScaleGestureDetector(
+        context,
+        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                listener.onZoom(detector.scaleFactor, detector.focusX, detector.focusY)
+                return true
+            }
+        },
+    )
+
+    fun onTouchEvent(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        val pointerIndex = event.actionIndex
+        val toolType = event.getToolType(pointerIndex)
+        val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
+
+        if (isStylus) {
+            predictor.record(event)
+        }
+
+        // Handle multi-finger tap undo/redo & pinch-zoom when no stylus stroke is active.
+        if (activeToolPointerId == MotionEvent.INVALID_POINTER_ID || !isStylus) {
+            scaleDetector.onTouchEvent(event)
+        }
+
+        when (action) {
+            MotionEvent.ACTION_DOWN -> {
+                multiTapMaxPointers = 1
+                multiTapDownTimeMs = event.eventTime
+                multiTapMovedTooMuch = false
+                multiTapStartX = event.x
+                multiTapStartY = event.y
+
+                val shouldUseTool = activeTool != ToolKind.HAND && (isStylus || !stylusOnlyMode)
+                if (shouldUseTool) {
+                    val pointerId = event.getPointerId(pointerIndex)
+                    activeToolPointerId = pointerId
+                    activeForceEraser = isStylusEraserActive(event, toolType)
+                    val predicted = if (isStylus) predictor.predict() else null
+                    listener.onToolDown(event, pointerId, predicted, activeForceEraser)
+                    predicted?.recycle()
+                } else {
+                    isPanning = true
+                    lastPanX = event.x
+                    lastPanY = event.y
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                multiTapMaxPointers = maxOf(multiTapMaxPointers, event.pointerCount)
+                // Second finger cancels an in-progress finger stroke (palm rejection / pinch intent).
+                if (activeToolPointerId != MotionEvent.INVALID_POINTER_ID) {
+                    val activeIdx = event.findPointerIndex(activeToolPointerId)
+                    val activeIsStylus = activeIdx >= 0 && event.getToolType(activeIdx) == MotionEvent.TOOL_TYPE_STYLUS
+                    if (!activeIsStylus) {
+                        listener.onToolCancel(activeToolPointerId)
+                        activeToolPointerId = MotionEvent.INVALID_POINTER_ID
+                        activeForceEraser = false
+                    }
+                }
+                isPanning = true
+                lastPanX = focalX(event)
+                lastPanY = focalY(event)
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (hypot((event.x - multiTapStartX).toDouble(), (event.y - multiTapStartY).toDouble()) > 28.0) {
+                    multiTapMovedTooMuch = true
+                }
+                if (activeToolPointerId != MotionEvent.INVALID_POINTER_ID) {
+                    val idx = event.findPointerIndex(activeToolPointerId)
+                    if (idx >= 0) {
+                        val predicted = if (event.getToolType(idx) == MotionEvent.TOOL_TYPE_STYLUS) predictor.predict() else null
+                        listener.onToolMove(event, activeToolPointerId, predicted, activeForceEraser)
+                        predicted?.recycle()
+                    }
+                    return true
+                }
+                if (isPanning) {
+                    val fx = focalX(event)
+                    val fy = focalY(event)
+                    val dx = fx - lastPanX
+                    val dy = fy - lastPanY
+                    if (!scaleDetector.isInProgress || event.pointerCount >= 2) {
+                        listener.onPan(dx, dy)
+                    }
+                    lastPanX = fx
+                    lastPanY = fy
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                val liftedId = event.getPointerId(pointerIndex)
+                if (liftedId == activeToolPointerId) {
+                    listener.onToolUp(event, liftedId, activeForceEraser)
+                    activeToolPointerId = MotionEvent.INVALID_POINTER_ID
+                    activeForceEraser = false
+                }
+                // Recompute focal point excluding the lifted pointer.
+                val remaining = event.pointerCount - 1
+                if (remaining > 0) {
+                    var sumX = 0f
+                    var sumY = 0f
+                    for (i in 0 until event.pointerCount) {
+                        if (i == pointerIndex) continue
+                        sumX += event.getX(i)
+                        sumY += event.getY(i)
+                    }
+                    lastPanX = sumX / remaining
+                    lastPanY = sumY / remaining
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_UP -> {
+                val liftedId = event.getPointerId(pointerIndex)
+                if (liftedId == activeToolPointerId) {
+                    listener.onToolUp(event, liftedId, activeForceEraser)
+                    activeToolPointerId = MotionEvent.INVALID_POINTER_ID
+                    activeForceEraser = false
+                } else if (!multiTapMovedTooMuch && (event.eventTime - multiTapDownTimeMs) < 280L) {
+                    when (multiTapMaxPointers) {
+                        1 -> listener.onSingleTap(event.x, event.y)
+                        2 -> if (undoGestureEnabled) listener.onUndoGesture()
+                        3 -> if (undoGestureEnabled) listener.onRedoGesture()
+                    }
+                }
+                isPanning = false
+                multiTapMaxPointers = 0
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                if (activeToolPointerId != MotionEvent.INVALID_POINTER_ID) {
+                    listener.onToolCancel(activeToolPointerId)
+                    activeToolPointerId = MotionEvent.INVALID_POINTER_ID
+                    activeForceEraser = false
+                }
+                isPanning = false
+                multiTapMaxPointers = 0
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun isStylusEraserActive(event: MotionEvent, toolType: Int): Boolean =
+        toolType == MotionEvent.TOOL_TYPE_ERASER ||
+            (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+
+    private fun focalX(event: MotionEvent): Float {
+        var sum = 0f
+        for (i in 0 until event.pointerCount) sum += event.getX(i)
+        return sum / event.pointerCount.coerceAtLeast(1)
+    }
+
+    private fun focalY(event: MotionEvent): Float {
+        var sum = 0f
+        for (i in 0 until event.pointerCount) sum += event.getY(i)
+        return sum / event.pointerCount.coerceAtLeast(1)
+    }
+}
