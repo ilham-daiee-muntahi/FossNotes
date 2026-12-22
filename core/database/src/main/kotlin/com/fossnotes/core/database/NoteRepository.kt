@@ -23,6 +23,7 @@ import com.fossnotes.core.model.QuoteMarkupKind
 import com.fossnotes.core.model.Rect2D
 import com.fossnotes.core.model.ShapeItem
 import com.fossnotes.core.model.ShapeKind
+import com.fossnotes.core.model.StrokeLineStyle
 import com.fossnotes.core.model.TableItem
 import com.fossnotes.core.model.TextAlignment
 import com.fossnotes.core.model.TextBoxItem
@@ -110,7 +111,7 @@ class NoteRepository @Inject constructor(
 
     suspend fun ensureDefaultPenPresets() {
         val dao = libraryDb.penPresetDao()
-        if (dao.getAll().isNotEmpty()) return
+        val existing = dao.getAll()
         val palette = listOf(
             0xFF1A1C1E.toInt(),
             0xFF4C6EF5.toInt(),
@@ -127,14 +128,21 @@ class NoteRepository @Inject constructor(
             0xFFF48FB1.toInt(),
             0xFFCE93D8.toInt(),
         )
-        val defaults = listOf(
-            PenPreset("preset_fountain", ToolKind.FOUNTAIN, 0, 0, palette, listOf(2f, 4f, 6f, 9f, 14f), isSelected = true, sortOrder = 0),
-            PenPreset("preset_ballpoint", ToolKind.BALLPOINT, 1, 0, palette, listOf(2f, 3.5f, 5.5f, 8f, 12f), sortOrder = 1),
-            PenPreset("preset_pencil", ToolKind.PENCIL, 2, 0, palette, listOf(2f, 4f, 7f, 10f, 16f), sortOrder = 2),
-            PenPreset("preset_highlighter", ToolKind.HIGHLIGHTER, 0, 0, hlPalette, listOf(8f, 14f, 20f, 28f, 36f), sortOrder = 3),
-            PenPreset("preset_dashed", ToolKind.DASHED, 3, 0, palette, listOf(2f, 4f, 6f, 9f, 12f), sortOrder = 4),
-        )
-        dao.upsertAll(defaults.map { it.toEntity() })
+        if (existing.isEmpty()) {
+            val defaults = listOf(
+                PenPreset("preset_fountain", ToolKind.FOUNTAIN, 0, 0, palette, listOf(2.5f, 4f, 6f, 9f, 14f), isSelected = true, sortOrder = 0),
+                PenPreset("preset_calligraphy", ToolKind.CALLIGRAPHY, 0, 1, palette, listOf(4f, 7.5f, 11f, 15f, 20f), sortOrder = 1),
+                PenPreset("preset_ballpoint", ToolKind.BALLPOINT, 1, 0, palette, listOf(1.5f, 3f, 5f, 8f, 12f), sortOrder = 2),
+                PenPreset("preset_pencil", ToolKind.PENCIL, 2, 0, palette, listOf(1.5f, 3.5f, 6f, 10f, 15f), sortOrder = 3),
+                PenPreset("preset_highlighter", ToolKind.HIGHLIGHTER, 0, 1, hlPalette, listOf(10f, 16f, 22f, 30f, 40f), sortOrder = 4),
+                PenPreset("preset_dashed", ToolKind.DASHED, 3, 0, palette, listOf(2f, 4f, 6f, 9f, 12f), sortOrder = 5),
+            )
+            dao.upsertAll(defaults.map { it.toEntity() })
+        } else if (existing.none { it.toolKind == ToolKind.CALLIGRAPHY.name }) {
+            dao.upsert(
+                PenPreset("preset_calligraphy", ToolKind.CALLIGRAPHY, 0, 1, palette, listOf(4f, 7.5f, 11f, 15f, 20f), sortOrder = 1).toEntity(),
+            )
+        }
     }
 
     suspend fun savePenPreset(preset: PenPreset) {
@@ -779,6 +787,16 @@ class NoteRepository @Inject constructor(
         if (ids.isNotEmpty()) contentDb.strokeDao().deleteByIds(ids)
     }
 
+    suspend fun clearPageAnnotations(pageId: String) {
+        val richDao = contentDb.richElementDao()
+        contentDb.strokeDao().deleteByPageId(pageId)
+        richDao.deleteTextBoxesByPage(pageId)
+        richDao.deleteImagesByPage(pageId)
+        richDao.deleteShapesByPage(pageId)
+        richDao.deleteTablesByPage(pageId)
+        richDao.deleteQuotesByPage(pageId)
+    }
+
     // Rich Elements
     suspend fun upsertTextBox(item: TextBoxItem) = contentDb.richElementDao().upsertTextBox(item.toEntity())
     suspend fun deleteTextBox(id: String) = contentDb.richElementDao().deleteTextBox(id)
@@ -945,15 +963,49 @@ class NoteRepository @Inject constructor(
     private fun PageLayer.toEntity() = PageLayerEntity(id, noteId, name, visible, sortOrder)
 
     private fun TextBoxEntity.toModel() = TextBoxItem(
-        id, pageId, layerId, text, x, y, width, height, fontFamily, fontSizeSp, lineSpacingMult,
-        isBold, isItalic, isUnderline,
-        runCatching { TextAlignment.valueOf(alignment) }.getOrDefault(TextAlignment.START),
-        textColorArgb, backgroundColorArgb, createdAt, modifiedAt,
+        id = id,
+        pageId = pageId,
+        layerId = layerId,
+        text = text,
+        x = x,
+        y = y,
+        width = width,
+        height = height,
+        fontFamily = fontFamily,
+        fontSizeSp = fontSizeSp,
+        lineSpacingMult = lineSpacingMult,
+        isBold = isBold,
+        isItalic = isItalic,
+        isUnderline = isUnderline,
+        alignment = runCatching { TextAlignment.valueOf(alignment) }.getOrDefault(TextAlignment.START),
+        textColorArgb = textColorArgb,
+        backgroundColorArgb = backgroundColorArgb,
+        isLocked = isLocked,
+        createdAt = createdAt,
+        modifiedAt = modifiedAt,
     )
 
     private fun TextBoxItem.toEntity() = TextBoxEntity(
-        id, pageId, layerId, text, x, y, width, height, fontFamily, fontSizeSp, lineSpacingMult,
-        isBold, isItalic, isUnderline, alignment.name, textColorArgb, backgroundColorArgb, createdAt, modifiedAt,
+        id = id,
+        pageId = pageId,
+        layerId = layerId,
+        text = text,
+        x = x,
+        y = y,
+        width = width,
+        height = height,
+        fontFamily = fontFamily,
+        fontSizeSp = fontSizeSp,
+        lineSpacingMult = lineSpacingMult,
+        isBold = isBold,
+        isItalic = isItalic,
+        isUnderline = isUnderline,
+        alignment = alignment.name,
+        textColorArgb = textColorArgb,
+        backgroundColorArgb = backgroundColorArgb,
+        createdAt = createdAt,
+        modifiedAt = modifiedAt,
+        isLocked = isLocked,
     )
 
     private fun ImageEntity.toModel() = ImageItem(
@@ -965,23 +1017,79 @@ class NoteRepository @Inject constructor(
     )
 
     private fun ShapeEntity.toModel() = ShapeItem(
-        id, pageId, layerId,
-        runCatching { ShapeKind.valueOf(kind) }.getOrDefault(ShapeKind.RECTANGLE),
-        startX, startY, endX, endY, strokeColorArgb, fillColorArgb, strokeWidth, isDashed, tapeRevealed, createdAt,
+        id = id,
+        pageId = pageId,
+        layerId = layerId,
+        kind = runCatching { ShapeKind.valueOf(kind) }.getOrDefault(ShapeKind.RECTANGLE),
+        startX = startX,
+        startY = startY,
+        endX = endX,
+        endY = endY,
+        strokeColorArgb = strokeColorArgb,
+        fillColorArgb = fillColorArgb,
+        strokeWidth = strokeWidth,
+        isDashed = isDashed,
+        lineStyle = runCatching { StrokeLineStyle.valueOf(lineStyle) }.getOrDefault(
+            if (isDashed) StrokeLineStyle.DASHED else StrokeLineStyle.SOLID,
+        ),
+        tapeRevealed = tapeRevealed,
+        createdAt = createdAt,
     )
 
     private fun ShapeItem.toEntity() = ShapeEntity(
-        id, pageId, layerId, kind.name, startX, startY, endX, endY, strokeColorArgb, fillColorArgb, strokeWidth, isDashed, tapeRevealed, createdAt,
+        id = id,
+        pageId = pageId,
+        layerId = layerId,
+        kind = kind.name,
+        startX = startX,
+        startY = startY,
+        endX = endX,
+        endY = endY,
+        strokeColorArgb = strokeColorArgb,
+        fillColorArgb = fillColorArgb,
+        strokeWidth = strokeWidth,
+        isDashed = isDashed || lineStyle != StrokeLineStyle.SOLID,
+        tapeRevealed = tapeRevealed,
+        createdAt = createdAt,
+        lineStyle = lineStyle.name,
     )
 
     private fun TableEntity.toModel() = TableItem(
-        id, pageId, layerId, x, y, width, height, rows, cols,
-        runCatching { json.decodeFromString<List<List<String>>>(cellsJson) }.getOrDefault(List(rows) { List(cols) { "" } }),
-        headerColorArgb, borderColorArgb, createdAt,
+        id = id,
+        pageId = pageId,
+        layerId = layerId,
+        x = x,
+        y = y,
+        width = width,
+        height = height,
+        rows = rows,
+        cols = cols,
+        cells = runCatching { json.decodeFromString<List<List<String>>>(cellsJson) }.getOrDefault(List(rows) { List(cols) { "" } }),
+        headerColorArgb = headerColorArgb,
+        borderColorArgb = borderColorArgb,
+        textColorArgb = textColorArgb,
+        fontSizeSp = fontSizeSp,
+        isLocked = isLocked,
+        createdAt = createdAt,
     )
 
     private fun TableItem.toEntity() = TableEntity(
-        id, pageId, layerId, x, y, width, height, rows, cols, json.encodeToString(cells), headerColorArgb, borderColorArgb, createdAt,
+        id = id,
+        pageId = pageId,
+        layerId = layerId,
+        x = x,
+        y = y,
+        width = width,
+        height = height,
+        rows = rows,
+        cols = cols,
+        cellsJson = json.encodeToString(cells),
+        headerColorArgb = headerColorArgb,
+        borderColorArgb = borderColorArgb,
+        createdAt = createdAt,
+        textColorArgb = textColorArgb,
+        fontSizeSp = fontSizeSp,
+        isLocked = isLocked,
     )
 
     private fun QuoteMarkupEntity.toModel() = QuoteMarkupItem(

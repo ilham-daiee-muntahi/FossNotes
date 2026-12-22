@@ -72,6 +72,8 @@ class FossNotesCanvasView(
         fun onTableTapped(item: TableItem) {}
         fun onDualLinkTapped(item: DualLinkItem) {}
         fun onAnnotationCreated(quote: QuoteMarkupItem) {}
+        fun onDeleteShape(shapeId: String) {}
+        fun onDeleteQuote(quoteId: String) {}
         fun onRegionSnipped(pageId: String, pageRect: Rect2D, croppedBitmap: Bitmap?, isCircleToAsk: Boolean) {}
     }
 
@@ -79,7 +81,7 @@ class FossNotesCanvasView(
     var pdfPageBitmapProvider: ((Int) -> Bitmap?)? = null
 
     val viewport = ViewportController()
-    val pageCache = RenderNodePageCache(maxEntries = 12)
+    val pageCache = RenderNodePageCache(maxEntries = 32)
     val undoRedo = UndoRedoManager(maxDepth = 100)
 
     private val dryView = DryCanvasView(context)
@@ -100,9 +102,13 @@ class FossNotesCanvasView(
     private var activeAnnotationColorArgb: Int = 0x66FFEB3B
     private var activeColorArgb: Int = 0xFF1A1C1E.toInt()
     private var activeBrushSize: Float = 4f
-    private var eraserMode: EraserMode = EraserMode.PIXEL
+    private var eraserMode: EraserMode = EraserMode.STROKE
     private var eraseHighlighterOnly: Boolean = false
-    private var eraserRadiusPx: Float = 24f
+    private var eraseTapeOnly: Boolean = false
+    private var eraserRadiusPx: Float = 28f
+    private var holdToEraseEnabled: Boolean = false
+    private var holdToEraseSensitivity: Float = 0.5f
+    private var scribbleToEraseEnabled: Boolean = false
     private var darkInversionEnabled: Boolean = false
     private var readingModeEnabled: Boolean = false
     private var adaptiveStrokeWidthEnabled: Boolean = false
@@ -134,18 +140,28 @@ class FossNotesCanvasView(
     private var currentWetStrokeId: InProgressStrokeId? = null
     private var finishedListenerAttached: Boolean = false
 
+    // Hold-to-Erase gesture state (while using ink tool)
+    private var holdEraseActive: Boolean = false
+    private var holdStartScreen: Point2D? = null
+    private var holdEraseRunnable: Runnable? = null
+
     // Shape / Snip / Circle-to-Ask / Annotation drag state
     private var dragBoxPageId: String? = null
     private var dragBoxStartPage: Point2D? = null
     private var dragBoxEndPage: Point2D? = null
 
-    // Eraser gesture state
+    // Eraser gesture state (supports multi-page erasing & area selection eraser)
     private var lastEraserPageId: String? = null
     private var lastEraserPagePoint: Point2D? = null
     private var eraserCursorScreen: Point2D? = null
-    private val pendingMaskBefore = LinkedHashMap<String, List<StrokeMask>>()
-    private val pendingMaskAfter = LinkedHashMap<String, List<StrokeMask>>()
+    private var eraserSelectionPageId: String? = null
+    private var eraserSelectionStartPage: Point2D? = null
+    private var eraserSelectionEndPage: Point2D? = null
+    private val pendingMaskBeforeByPage = LinkedHashMap<String, LinkedHashMap<String, List<StrokeMask>>>()
+    private val pendingMaskAfterByPage = LinkedHashMap<String, LinkedHashMap<String, List<StrokeMask>>>()
     private val pendingDeletedStrokes = ArrayList<RawStrokeData>()
+    private val pendingDeletedShapeIds = LinkedHashSet<String>()
+    private val pendingDeletedQuoteIds = LinkedHashSet<String>()
 
     // Lasso gesture state
     private var lassoPageId: String? = null
@@ -224,10 +240,16 @@ class FossNotesCanvasView(
         savedOffsetY: Float = 0f,
     ) {
         val isNewNote = boundNoteId != noteId
+        val prevPages = pages
+        val prevLayers = layers
+        val prevRichByPage = HashMap(richByPage)
+
         pages = newPages
         layers = newLayers
         activeLayerId = newActiveLayerId
-        viewport.setPages(newPages, unbounded)
+        if (isNewNote || prevPages != newPages || viewport.isUnbounded != unbounded) {
+            viewport.setPages(newPages, unbounded)
+        }
 
         richByPage.clear()
         for ((pid, rich) in newRichElements) {
@@ -259,28 +281,47 @@ class FossNotesCanvasView(
                 applyInitialCamera()
             }
             callbacks?.onHistoryStateChanged(undoRedo.canUndo, undoRedo.canRedo)
+            dryView.invalidate()
+            overlayView.invalidate()
         } else {
             val validPageIds = newPages.mapTo(HashSet()) { it.id }
             val validLayerIds = newLayers.mapTo(HashSet()) { it.id }
+            val prevPageMap = prevPages.associateBy { it.id }
+            val layersChanged = prevLayers != newLayers
+            var anyInvalidated = false
+
             strokesByPage.keys.retainAll(validPageIds)
             for (p in newPages) {
                 val existing = strokesByPage[p.id]
+                var pageChanged = layersChanged || prevPageMap[p.id] != p || prevRichByPage[p.id] != richByPage[p.id]
                 if (existing == null) {
                     strokesByPage[p.id] = newStrokes[p.id]?.toMutableList() ?: mutableListOf()
+                    pageChanged = true
                 } else if (validLayerIds.isNotEmpty()) {
-                    existing.removeAll { it.layerId !in validLayerIds }
+                    val removed = existing.removeAll { it.layerId.isNotEmpty() && it.layerId !in validLayerIds }
+                    if (removed) pageChanged = true
                 }
-                pageCache.invalidatePage(p.id)
+                if (pageChanged) {
+                    pageCache.invalidatePage(p.id)
+                    anyInvalidated = true
+                }
+            }
+            if (anyInvalidated) {
+                dryView.invalidate()
+                overlayView.invalidate()
             }
         }
-        dryView.invalidate()
-        overlayView.invalidate()
     }
 
     fun updateRichElements(newRichElements: Map<String, PageRichElements>) {
+        val prev = HashMap(richByPage)
         richByPage.clear()
         richByPage.putAll(newRichElements)
-        for (p in pages) pageCache.invalidatePage(p.id)
+        for (p in pages) {
+            if (prev[p.id] != richByPage[p.id]) {
+                pageCache.invalidatePage(p.id)
+            }
+        }
         dryView.invalidate()
         overlayView.invalidate()
     }
@@ -308,6 +349,10 @@ class FossNotesCanvasView(
         shapeKind: ShapeKind = activeShapeKind,
         annotationKind: QuoteMarkupKind = activeAnnotationKind,
         annotationColorArgb: Int = activeAnnotationColorArgb,
+        newEraseTapeOnly: Boolean = eraseTapeOnly,
+        newHoldToErase: Boolean = holdToEraseEnabled,
+        newHoldToEraseSensitivity: Float = holdToEraseSensitivity,
+        newScribbleToErase: Boolean = scribbleToEraseEnabled,
     ) {
         if (toolKind != ToolKind.LASSO && activeTool == ToolKind.LASSO) {
             clearSelection()
@@ -320,7 +365,11 @@ class FossNotesCanvasView(
         activeBrushSize = brushSize
         eraserMode = newEraserMode
         eraseHighlighterOnly = newEraseHighlighterOnly
+        eraseTapeOnly = newEraseTapeOnly
         eraserRadiusPx = newEraserRadiusPx
+        holdToEraseEnabled = newHoldToErase
+        holdToEraseSensitivity = newHoldToEraseSensitivity
+        scribbleToEraseEnabled = newScribbleToErase
         gestureRouter.activeTool = if (readingModeEnabled) ToolKind.HAND else toolKind
     }
 
@@ -374,6 +423,10 @@ class FossNotesCanvasView(
 
     fun isRulerVisible(): Boolean = ruler.visible
 
+    fun invalidateDryView() {
+        dryView.invalidate()
+    }
+
     fun invalidatePageVisual(pageId: String) {
         pageCache.invalidatePage(pageId)
         dryView.invalidate()
@@ -384,6 +437,17 @@ class FossNotesCanvasView(
         for (p in pages) pageCache.invalidatePage(p.id)
         dryView.invalidate()
         overlayView.invalidate()
+    }
+
+    fun clearPageStrokes(pageId: String) {
+        val existing = strokesByPage[pageId]?.toList().orEmpty()
+        if (existing.isNotEmpty()) {
+            val delta = undoRedo.execute(CanvasCommand.DeleteStrokes(existing), strokesByPage)
+            handleMutationDelta(delta)
+        } else {
+            pageCache.invalidatePage(pageId)
+            dryView.invalidate()
+        }
     }
 
     fun jumpToPage(pageIndex: Int) {
@@ -727,18 +791,30 @@ class FossNotesCanvasView(
                     brushFamilyId = BrushRegistry.brushFamilyIdFor(tool),
                     originalColorArgb = activeColorArgb,
                 )
+
+                // Schedule Hold-to-Erase timer if enabled
+                cancelHoldToEraseTimer()
+                holdEraseActive = false
+                if (holdToEraseEnabled) {
+                    holdStartScreen = Point2D(sx, sy)
+                    val holdDelayMs = (750L - (holdToEraseSensitivity.coerceIn(0f, 1f) * 500L)).toLong().coerceIn(220L, 800L)
+                    val runnable = Runnable {
+                        val activeId = currentWetStrokeId ?: return@Runnable
+                        wetInkView.cancelStroke(activeId)
+                        activeStrokeMeta.remove(activeId)
+                        currentWetStrokeId = null
+                        holdEraseActive = true
+                        startEraserGesture(pageId, pagePt, sx, sy, forceStrokeOrPixel = true)
+                    }
+                    holdEraseRunnable = runnable
+                    postDelayed(runnable, holdDelayMs)
+                }
+
                 dryView.invalidate()
             }
 
             tool == ToolKind.ERASER -> {
-                lastEraserPageId = pageId
-                lastEraserPagePoint = pagePt
-                eraserCursorScreen = Point2D(sx, sy)
-                pendingMaskBefore.clear()
-                pendingMaskAfter.clear()
-                pendingDeletedStrokes.clear()
-                lastEraserPagePoint?.let { pt -> applyEraserSegment(pageId, pt, pt) }
-                overlayView.invalidate()
+                startEraserGesture(pageId, pagePt, sx, sy, forceStrokeOrPixel = false)
             }
 
             tool == ToolKind.LASSO -> {
@@ -788,7 +864,7 @@ class FossNotesCanvasView(
 
     override fun onToolMove(event: MotionEvent, pointerId: Int, predicted: MotionEvent?, forceEraser: Boolean) {
         if (readingModeEnabled) return
-        val tool = if (forceEraser) ToolKind.ERASER else activeTool
+        val tool = if (forceEraser || holdEraseActive) ToolKind.ERASER else activeTool
         val idx = event.findPointerIndex(pointerId).takeIf { it >= 0 } ?: 0
         val sx = event.getX(idx)
         val sy = event.getY(idx)
@@ -803,17 +879,34 @@ class FossNotesCanvasView(
 
         when {
             tool.isInkTool -> {
+                holdStartScreen?.let { start ->
+                    val thresholdPx = 12f * resources.displayMetrics.density
+                    if (hypot((sx - start.x).toDouble(), (sy - start.y).toDouble()) > thresholdPx) {
+                        cancelHoldToEraseTimer()
+                    }
+                }
                 val strokeId = currentWetStrokeId ?: return
                 wetInkView.addToStroke(event, pointerId, strokeId, predicted)
             }
 
             tool == ToolKind.ERASER -> {
-                val pageId = lastEraserPageId ?: return
-                val prev = lastEraserPagePoint ?: return
-                val curr = viewport.screenToPage(pageId, sx, sy) ?: return
-                eraserCursorScreen = Point2D(sx, sy)
-                applyEraserSegment(pageId, prev, curr)
+                if (!holdEraseActive && eraserMode == EraserMode.SELECTION && eraserSelectionPageId != null) {
+                    val pid = eraserSelectionPageId!!
+                    eraserSelectionEndPage = viewport.screenToPage(pid, sx, sy)
+                    overlayView.invalidate()
+                    return
+                }
+                val currPageId = viewport.findPageIdAtScreen(sx, sy) ?: lastEraserPageId ?: return
+                val curr = viewport.screenToPage(currPageId, sx, sy) ?: return
+                val prev = if (currPageId == lastEraserPageId && lastEraserPagePoint != null) {
+                    lastEraserPagePoint!!
+                } else {
+                    curr
+                }
+                lastEraserPageId = currPageId
                 lastEraserPagePoint = curr
+                eraserCursorScreen = Point2D(sx, sy)
+                applyEraserSegment(currPageId, prev, curr)
                 overlayView.invalidate()
             }
 
@@ -855,7 +948,10 @@ class FossNotesCanvasView(
 
     override fun onToolUp(event: MotionEvent, pointerId: Int, forceEraser: Boolean) {
         if (readingModeEnabled) return
-        val tool = if (forceEraser) ToolKind.ERASER else activeTool
+        cancelHoldToEraseTimer()
+        val wasHoldErase = holdEraseActive
+        holdEraseActive = false
+        val tool = if (forceEraser || wasHoldErase) ToolKind.ERASER else activeTool
 
         if (rulerLinePageId != null && rulerLineStartPage != null && rulerLineEndPage != null) {
             commitRulerStroke(rulerLinePageId!!, rulerLineStartPage!!, rulerLineEndPage!!, tool)
@@ -874,29 +970,59 @@ class FossNotesCanvasView(
             }
 
             tool == ToolKind.ERASER -> {
-                val pageId = lastEraserPageId
-                if (pageId != null) {
-                    if (pendingMaskAfter.isNotEmpty()) {
+                if (!wasHoldErase && eraserMode == EraserMode.SELECTION) {
+                    val pid = eraserSelectionPageId
+                    val start = eraserSelectionStartPage
+                    val end = eraserSelectionEndPage
+                    if (pid != null && start != null && end != null) {
+                        val rect = Rect2D(
+                            min(start.x, end.x),
+                            min(start.y, end.y),
+                            max(start.x, end.x),
+                            max(start.y, end.y),
+                        )
+                        if (rect.width > 4f || rect.height > 4f) {
+                            applyEraserSelectionRect(pid, rect)
+                        }
+                    }
+                    eraserSelectionPageId = null
+                    eraserSelectionStartPage = null
+                    eraserSelectionEndPage = null
+                }
+
+                // Commit any masked strokes per page
+                for ((pid, afterMap) in pendingMaskAfterByPage) {
+                    if (afterMap.isNotEmpty()) {
+                        val beforeMap = pendingMaskBeforeByPage[pid] ?: LinkedHashMap()
                         val delta = undoRedo.execute(
                             CanvasCommand.UpdateStrokeMasks(
-                                pageId = pageId,
-                                before = LinkedHashMap(pendingMaskBefore),
-                                after = LinkedHashMap(pendingMaskAfter),
+                                pageId = pid,
+                                before = LinkedHashMap(beforeMap),
+                                after = LinkedHashMap(afterMap),
                             ),
-                            strokesByPage,
-                        )
-                        handleMutationDelta(delta)
-                    } else if (pendingDeletedStrokes.isNotEmpty()) {
-                        val delta = undoRedo.execute(
-                            CanvasCommand.DeleteStrokes(pendingDeletedStrokes.toList()),
                             strokesByPage,
                         )
                         handleMutationDelta(delta)
                     }
                 }
-                pendingMaskBefore.clear()
-                pendingMaskAfter.clear()
+                if (pendingDeletedStrokes.isNotEmpty()) {
+                    val delta = undoRedo.execute(
+                        CanvasCommand.DeleteStrokes(pendingDeletedStrokes.toList()),
+                        strokesByPage,
+                    )
+                    handleMutationDelta(delta)
+                }
+                for (shapeId in pendingDeletedShapeIds) {
+                    callbacks?.onDeleteShape(shapeId)
+                }
+                for (quoteId in pendingDeletedQuoteIds) {
+                    callbacks?.onDeleteQuote(quoteId)
+                }
+                pendingMaskBeforeByPage.clear()
+                pendingMaskAfterByPage.clear()
                 pendingDeletedStrokes.clear()
+                pendingDeletedShapeIds.clear()
+                pendingDeletedQuoteIds.clear()
                 lastEraserPageId = null
                 lastEraserPagePoint = null
                 eraserCursorScreen = null
@@ -924,7 +1050,9 @@ class FossNotesCanvasView(
                     val pid = lassoPageId
                     if (pid != null && lassoPagePath.size >= 3) {
                         val visibleLayerIds = layers.filter { it.visible }.mapTo(HashSet()) { it.id }
-                        val candidates = strokesByPage[pid].orEmpty().filter { it.layerId in visibleLayerIds }
+                        val candidates = strokesByPage[pid].orEmpty().filter {
+                            visibleLayerIds.isEmpty() || it.layerId.isEmpty() || it.layerId in visibleLayerIds
+                        }
                         val hit = LassoHitTester.findSelectedStrokeIds(candidates, lassoPagePath)
                         selectedPageId = if (hit.isNotEmpty()) pid else null
                         selectedIds = hit
@@ -1011,6 +1139,8 @@ class FossNotesCanvasView(
     }
 
     override fun onToolCancel(pointerId: Int) {
+        cancelHoldToEraseTimer()
+        holdEraseActive = false
         val strokeId = currentWetStrokeId
         if (strokeId != null) {
             wetInkView.cancelStroke(strokeId)
@@ -1036,28 +1166,38 @@ class FossNotesCanvasView(
             isDraggingSelection = false
             dragStartScreen = null
         }
-        // Rollback uncommitted eraser mutations
-        val eraserPid = lastEraserPageId
-        if (eraserPid != null && (pendingMaskBefore.isNotEmpty() || pendingDeletedStrokes.isNotEmpty())) {
-            val list = strokesByPage[eraserPid]
-            if (list != null) {
+        // Rollback uncommitted eraser mutations across all affected pages
+        if (pendingMaskBeforeByPage.isNotEmpty() || pendingDeletedStrokes.isNotEmpty()) {
+            val touchedPages = LinkedHashSet<String>()
+            for ((pid, beforeMap) in pendingMaskBeforeByPage) {
+                val list = strokesByPage[pid] ?: continue
                 for (i in list.indices) {
-                    val before = pendingMaskBefore[list[i].id] ?: continue
+                    val before = beforeMap[list[i].id] ?: continue
                     list[i] = list[i].copy(masks = before)
                     pageCache.invalidateStroke(list[i].id)
                 }
-                for (deleted in pendingDeletedStrokes) {
-                    if (list.none { it.id == deleted.id }) list.add(deleted)
-                }
-                pageCache.invalidatePage(eraserPid)
-                dryView.invalidate()
+                touchedPages.add(pid)
             }
-            pendingMaskBefore.clear()
-            pendingMaskAfter.clear()
-            pendingDeletedStrokes.clear()
-            lastEraserPageId = null
-            lastEraserPagePoint = null
+            for (deleted in pendingDeletedStrokes) {
+                val list = strokesByPage.getOrPut(deleted.pageId) { mutableListOf() }
+                if (list.none { it.id == deleted.id }) list.add(deleted)
+                touchedPages.add(deleted.pageId)
+            }
+            for (pid in touchedPages) {
+                pageCache.invalidatePage(pid)
+            }
+            if (touchedPages.isNotEmpty()) dryView.invalidate()
         }
+        pendingMaskBeforeByPage.clear()
+        pendingMaskAfterByPage.clear()
+        pendingDeletedStrokes.clear()
+        pendingDeletedShapeIds.clear()
+        pendingDeletedQuoteIds.clear()
+        lastEraserPageId = null
+        lastEraserPagePoint = null
+        eraserSelectionPageId = null
+        eraserSelectionStartPage = null
+        eraserSelectionEndPage = null
         rulerLinePageId = null
         rulerLineStartPage = null
         rulerLineEndPage = null
@@ -1069,6 +1209,44 @@ class FossNotesCanvasView(
     }
 
     // endregion
+
+    private fun cancelHoldToEraseTimer() {
+        holdEraseRunnable?.let { removeCallbacks(it) }
+        holdEraseRunnable = null
+        holdStartScreen = null
+    }
+
+    private fun startEraserGesture(
+        pageId: String,
+        pagePt: Point2D?,
+        sx: Float,
+        sy: Float,
+        forceStrokeOrPixel: Boolean,
+    ) {
+        pendingMaskBeforeByPage.clear()
+        pendingMaskAfterByPage.clear()
+        pendingDeletedStrokes.clear()
+        pendingDeletedShapeIds.clear()
+        pendingDeletedQuoteIds.clear()
+
+        if (!forceStrokeOrPixel && eraserMode == EraserMode.SELECTION && pagePt != null) {
+            eraserSelectionPageId = pageId
+            eraserSelectionStartPage = pagePt
+            eraserSelectionEndPage = pagePt
+            eraserCursorScreen = null
+        } else {
+            lastEraserPageId = pageId
+            lastEraserPagePoint = pagePt
+            eraserCursorScreen = Point2D(sx, sy)
+            pagePt?.let { pt -> applyEraserSegment(pageId, pt, pt) }
+        }
+        overlayView.invalidate()
+    }
+
+    private fun eraserScreenRadiusPx(): Float {
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        return (eraserRadiusPx * density * 0.65f).coerceAtLeast(14f * density)
+    }
 
     private fun commitRulerStroke(pageId: String, start: Point2D, end: Point2D, tool: ToolKind) {
         val dist = hypot((end.x - start.x).toDouble(), (end.y - start.y).toDouble()).toFloat()
@@ -1160,6 +1338,13 @@ class FossNotesCanvasView(
                 layerId = meta.layerId,
                 brushFamilyId = meta.brushFamilyId,
             ).copy(brushColorArgb = meta.originalColorArgb)
+
+            // Scribble to Erase: if user scribbled back-and-forth over existing ink, delete those strokes instead!
+            if (scribbleToEraseEnabled && tryHandleScribbleErase(raw)) {
+                pageIdsToRefresh.add(meta.pageId)
+                continue
+            }
+
             val delta = undoRedo.execute(CanvasCommand.AddStroke(raw), strokesByPage)
             pageIdsToRefresh.addAll(delta.affectedPageIds)
             callbacks?.onStrokesChanged(delta)
@@ -1172,37 +1357,155 @@ class FossNotesCanvasView(
         callbacks?.onHistoryStateChanged(undoRedo.canUndo, undoRedo.canRedo)
     }
 
-    private fun applyEraserSegment(pageId: String, p0: Point2D, p1: Point2D) {
-        val list = strokesByPage[pageId] ?: return
+    private fun tryHandleScribbleErase(scribble: RawStrokeData): Boolean {
+        val worldPts = scribble.points.map { scribble.transform.mapPoint(it.x, it.y) }
+        if (!StrokeMaskEngine.isScribbleEraseGesture(worldPts)) return false
+        val list = strokesByPage[scribble.pageId] ?: return false
+        if (list.isEmpty()) return false
         val visibleLayers = layers.filter { it.visible }.mapTo(HashSet()) { it.id }
-        val pageRadius = (eraserRadiusPx / viewport.zoom).coerceAtLeast(4f)
+        val scribbleBounds = scribble.computeWorldBounds().expanded(10f)
+        val targets = list.filter { candidate ->
+            (visibleLayers.isEmpty() || candidate.layerId.isEmpty() || candidate.layerId in visibleLayers) &&
+                StrokeMaskEngine.hitTestRect(candidate, scribbleBounds)
+        }
+        if (targets.isEmpty()) return false
+        val delta = undoRedo.execute(CanvasCommand.DeleteStrokes(targets), strokesByPage)
+        handleMutationDelta(delta)
+        return true
+    }
+
+    private fun applyEraserSegment(pageId: String, p0: Point2D, p1: Point2D) {
+        val visibleLayers = layers.filter { it.visible }.mapTo(HashSet()) { it.id }
+        val pageRadius = (eraserScreenRadiusPx() / viewport.zoom.coerceAtLeast(0.15f)).coerceAtLeast(8f)
         var changed = false
 
-        if (eraserMode == EraserMode.PIXEL) {
-            for (i in list.indices) {
-                val s = list[i]
-                if (s.layerId !in visibleLayers) continue
-                if (eraseHighlighterOnly && !s.isHighlighter()) continue
-                val updatedMasks = StrokeMaskEngine.eraseWithCapsule(s, p0, p1, pageRadius) ?: continue
-                pendingMaskBefore.putIfAbsent(s.id, s.masks)
-                pendingMaskAfter[s.id] = updatedMasks
-                list[i] = s.copy(masks = updatedMasks)
-                pageCache.invalidateStroke(s.id)
+        // 1. Erase Study Tape / Shapes
+        val rich = richByPage[pageId]
+        if (rich != null && rich.shapes.isNotEmpty() && !eraseHighlighterOnly) {
+            val remaining = ArrayList<ShapeItem>(rich.shapes.size)
+            var shapesChanged = false
+            for (shape in rich.shapes) {
+                val layerVisible = visibleLayers.isEmpty() || shape.layerId.isEmpty() || shape.layerId in visibleLayers
+                val isTape = shape.kind == ShapeKind.STUDY_TAPE
+                val eligible = layerVisible && if (eraseTapeOnly) isTape else true
+                if (eligible && StrokeMaskEngine.hitTestShape(shape, p0, p1, pageRadius)) {
+                    pendingDeletedShapeIds.add(shape.id)
+                    shapesChanged = true
+                } else {
+                    remaining.add(shape)
+                }
+            }
+            if (shapesChanged) {
+                richByPage[pageId] = rich.copy(shapes = remaining)
                 changed = true
             }
-        } else {
+        }
+
+        // 2. Erase Quote/Highlight annotations when not restricted to Tape Only
+        if (rich != null && rich.quotes.isNotEmpty() && !eraseTapeOnly) {
+            val capBounds = Rect2D(
+                min(p0.x, p1.x) - pageRadius,
+                min(p0.y, p1.y) - pageRadius,
+                max(p0.x, p1.x) + pageRadius,
+                max(p0.y, p1.y) + pageRadius,
+            )
+            val currentRich = richByPage[pageId] ?: rich
+            val remainingQuotes = ArrayList<QuoteMarkupItem>(currentRich.quotes.size)
+            var quotesChanged = false
+            for (q in currentRich.quotes) {
+                if (q.rects.any { it.intersects(capBounds) }) {
+                    pendingDeletedQuoteIds.add(q.id)
+                    quotesChanged = true
+                } else {
+                    remainingQuotes.add(q)
+                }
+            }
+            if (quotesChanged) {
+                richByPage[pageId] = currentRich.copy(quotes = remainingQuotes)
+                changed = true
+            }
+        }
+
+        // 3. Erase Ink Strokes (skipped when Erase Tape Only is active)
+        val list = strokesByPage[pageId]
+        if (list != null && !eraseTapeOnly) {
+            val effectiveMode = if (holdEraseActive) EraserMode.STROKE else eraserMode
+            if (effectiveMode == EraserMode.PIXEL) {
+                val beforeMap = pendingMaskBeforeByPage.getOrPut(pageId) { LinkedHashMap() }
+                val afterMap = pendingMaskAfterByPage.getOrPut(pageId) { LinkedHashMap() }
+                for (i in list.indices) {
+                    val s = list[i]
+                    if (visibleLayers.isNotEmpty() && s.layerId.isNotEmpty() && s.layerId !in visibleLayers) continue
+                    if (eraseHighlighterOnly && !s.isHighlighter()) continue
+                    val updatedMasks = StrokeMaskEngine.eraseWithCapsule(s, p0, p1, pageRadius) ?: continue
+                    beforeMap.putIfAbsent(s.id, s.masks)
+                    afterMap[s.id] = updatedMasks
+                    list[i] = s.copy(masks = updatedMasks)
+                    pageCache.invalidateStroke(s.id)
+                    changed = true
+                }
+            } else {
+                val iter = list.iterator()
+                while (iter.hasNext()) {
+                    val s = iter.next()
+                    if (visibleLayers.isNotEmpty() && s.layerId.isNotEmpty() && s.layerId !in visibleLayers) continue
+                    if (eraseHighlighterOnly && !s.isHighlighter()) continue
+                    if (StrokeMaskEngine.hitTestWholeStroke(s, p0, p1, pageRadius)) {
+                        pendingDeletedStrokes.add(s)
+                        iter.remove()
+                        pageCache.invalidateStroke(s.id)
+                        changed = true
+                    }
+                }
+            }
+        }
+
+        if (changed) {
+            pageCache.invalidatePage(pageId)
+            dryView.invalidate()
+        }
+    }
+
+    private fun applyEraserSelectionRect(pageId: String, rect: Rect2D) {
+        val visibleLayers = layers.filter { it.visible }.mapTo(HashSet()) { it.id }
+        var changed = false
+
+        val rich = richByPage[pageId]
+        if (rich != null && rich.shapes.isNotEmpty() && !eraseHighlighterOnly) {
+            val remaining = ArrayList<ShapeItem>(rich.shapes.size)
+            var shapesChanged = false
+            for (shape in rich.shapes) {
+                val layerVisible = visibleLayers.isEmpty() || shape.layerId.isEmpty() || shape.layerId in visibleLayers
+                val eligible = layerVisible && if (eraseTapeOnly) shape.kind == ShapeKind.STUDY_TAPE else true
+                if (eligible && StrokeMaskEngine.isShapeInRect(shape, rect)) {
+                    pendingDeletedShapeIds.add(shape.id)
+                    shapesChanged = true
+                } else {
+                    remaining.add(shape)
+                }
+            }
+            if (shapesChanged) {
+                richByPage[pageId] = rich.copy(shapes = remaining)
+                changed = true
+            }
+        }
+
+        val list = strokesByPage[pageId]
+        if (list != null && !eraseTapeOnly) {
             val iter = list.iterator()
             while (iter.hasNext()) {
                 val s = iter.next()
-                if (s.layerId !in visibleLayers) continue
+                if (visibleLayers.isNotEmpty() && s.layerId.isNotEmpty() && s.layerId !in visibleLayers) continue
                 if (eraseHighlighterOnly && !s.isHighlighter()) continue
-                if (StrokeMaskEngine.hitTestWholeStroke(s, p0, p1, pageRadius)) {
+                if (StrokeMaskEngine.hitTestRect(s, rect)) {
                     pendingDeletedStrokes.add(s)
                     iter.remove()
+                    pageCache.invalidateStroke(s.id)
                     changed = true
                 }
             }
         }
+
         if (changed) {
             pageCache.invalidatePage(pageId)
             dryView.invalidate()
@@ -1269,6 +1572,11 @@ class FossNotesCanvasView(
             super.onDraw(canvas)
             if (pages.isEmpty()) return
             val visibleRange = viewport.visiblePageIndices()
+            if (visibleRange.isEmpty()) return
+            val visibleCount = (visibleRange.last - visibleRange.first + 1).coerceAtLeast(0)
+            // When zoomed far out with many visible pages simultaneously, draw directly to avoid RenderNode churn
+            val bypassCache = visibleCount > 16
+
             val visibleLayerIds = layers.filter { it.visible }.mapTo(LinkedHashSet()) { it.id }
             val layerOrder = layers.map { it.id }
             var layerMask = 0L
@@ -1311,6 +1619,7 @@ class FossNotesCanvasView(
                     screenOffsetY = topLeft.y,
                     currentZoom = viewport.zoom,
                     darkInvert = darkInvert,
+                    bypassRenderNodeCache = bypassCache,
                 )
 
                 if (!viewport.isUnbounded) {
@@ -1338,9 +1647,19 @@ class FossNotesCanvasView(
             pathEffect = DashPathEffect(floatArrayOf(10f, 6f), 0f)
         }
         private val eraserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x99333333.toInt()
+            color = 0xCCEF5350.toInt()
             style = Paint.Style.STROKE
-            strokeWidth = 2f
+            strokeWidth = 2.5f
+        }
+        private val eraserFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x26EF5350
+            style = Paint.Style.FILL
+        }
+        private val eraserSelectionBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFEF5350.toInt()
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+            pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
         }
         private val rulerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xDCECF3FC.toInt()
@@ -1376,7 +1695,20 @@ class FossNotesCanvasView(
                 canvas.drawRoundRect(box, 10f, 10f, selectionRectPaint)
             }
             eraserCursorScreen?.let { pt ->
-                canvas.drawCircle(pt.x, pt.y, eraserRadiusPx, eraserPaint)
+                val r = eraserScreenRadiusPx()
+                canvas.drawCircle(pt.x, pt.y, r, eraserFillPaint)
+                canvas.drawCircle(pt.x, pt.y, r, eraserPaint)
+            }
+            // Selection Eraser marquee box
+            if (eraserSelectionPageId != null && eraserSelectionStartPage != null && eraserSelectionEndPage != null) {
+                val tr = viewport.pageToScreenTransform(eraserSelectionPageId!!)
+                if (tr != null) {
+                    val s = tr.mapPoint(eraserSelectionStartPage!!.x, eraserSelectionStartPage!!.y)
+                    val e = tr.mapPoint(eraserSelectionEndPage!!.x, eraserSelectionEndPage!!.y)
+                    val rect = RectF(min(s.x, e.x), min(s.y, e.y), max(s.x, e.x), max(s.y, e.y))
+                    canvas.drawRoundRect(rect, 8f, 8f, eraserFillPaint)
+                    canvas.drawRoundRect(rect, 8f, 8f, eraserSelectionBorderPaint)
+                }
             }
 
             // Ruler straightedge preview line

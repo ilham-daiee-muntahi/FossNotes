@@ -23,12 +23,13 @@ enum class ToolbarItemId(val displayName: String) {
     PEN_BOX("Pen Box"),
     TEXT_BOX("Text Box"),
     INSERT_IMAGE("Insert Image"),
+    INSERT_FILE("Insert File"),
     INSERT_STICKER("Insert Sticker"),
     INSERT_AUDIO("Insert Audio"),
     AUDIO_PLAYBACK("Audio Player"),
     TABLE("Table"),
     SNIP_BIDI_LINK("Snip & Bidi-Link"),
-    SCREENSHOT("Screenshot"),
+    SCREENSHOT("Screen Capture"),
     RECOGNIZE_PAGE("Recognize Page"),
     ANNOTATION("Annotation"),
     SHAPE("Shapes"),
@@ -45,10 +46,10 @@ enum class ToolbarItemId(val displayName: String) {
             PEN_BOX,
             TEXT_BOX,
             INSERT_IMAGE,
-            INSERT_STICKER,
+            INSERT_FILE,
             TABLE,
             RECOGNIZE_PAGE,
-            SNIP_BIDI_LINK,
+            SCREENSHOT,
             RULER,
             INSERT_AUDIO,
             AUDIO_PLAYBACK,
@@ -76,13 +77,14 @@ data class TextBoxItem(
     val height: Float = 140f,
     val fontFamily: String = "sans-serif",
     val fontSizeSp: Float = 18f,
-    val lineSpacingMult: Float = 1.25f,
+    val lineSpacingMult: Float = 1.0f,
     val isBold: Boolean = false,
     val isItalic: Boolean = false,
     val isUnderline: Boolean = false,
     val alignment: TextAlignment = TextAlignment.START,
     val textColorArgb: Int = 0xFF1A1C1E.toInt(),
     val backgroundColorArgb: Int = 0x00000000,
+    val isLocked: Boolean = false,
     val createdAt: Long = 0L,
     val modifiedAt: Long = 0L,
 )
@@ -106,11 +108,29 @@ data class ImageItem(
 
 @Serializable
 enum class ShapeKind(val displayName: String) {
+    // Lines & Arrows
     LINE("Line"),
     ARROW("Arrow"),
-    RECTANGLE("Rectangle"),
-    ELLIPSE("Ellipse"),
+    DOUBLE_ARROW("Double Arrow"),
+    CURVED_LINE("Curved Line"),
+    // 2D Geometric
+    ELLIPSE("Circle"),
+    PLUS("Plus"),
     TRIANGLE("Triangle"),
+    RECTANGLE("Rectangle"),
+    DIAMOND("Diamond"),
+    PENTAGON("Pentagon"),
+    TRAPEZOID("Trapezoid"),
+    CLOUD("Cloud"),
+    STAR("Star"),
+    HEART("Heart"),
+    // 3D Solids with dashed hidden edges
+    CUBE_3D("Cube"),
+    CYLINDER_3D("Cylinder"),
+    CONE_3D("Cone"),
+    HEMISPHERE_TOP_3D("Upper Dome"),
+    HEMISPHERE_BOTTOM_3D("Lower Bowl"),
+    // Study Tape
     STUDY_TAPE("Study Tape"),
 }
 
@@ -128,6 +148,7 @@ data class ShapeItem(
     val fillColorArgb: Int = 0x00000000,
     val strokeWidth: Float = 4f,
     val isDashed: Boolean = false,
+    val lineStyle: StrokeLineStyle = StrokeLineStyle.SOLID,
     val tapeRevealed: Boolean = false,
     val createdAt: Long = 0L,
 )
@@ -146,6 +167,9 @@ data class TableItem(
     val cells: List<List<String>> = List(3) { List(3) { "" } },
     val headerColorArgb: Int = 0xFFE3ECFA.toInt(),
     val borderColorArgb: Int = 0xFF7B8794.toInt(),
+    val textColorArgb: Int = 0xFF1A1C1E.toInt(),
+    val fontSizeSp: Float = 16f,
+    val isLocked: Boolean = false,
     val createdAt: Long = 0L,
 )
 

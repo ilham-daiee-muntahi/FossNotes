@@ -3,6 +3,9 @@ package com.fossnotes.engine.ink
 import com.google.common.truth.Truth.assertThat
 import com.fossnotes.core.model.Point2D
 import com.fossnotes.core.model.RawStrokeData
+import com.fossnotes.core.model.Rect2D
+import com.fossnotes.core.model.ShapeItem
+import com.fossnotes.core.model.ShapeKind
 import com.fossnotes.core.model.StrokeMask
 import com.fossnotes.core.model.StrokeSamplePoint
 import org.junit.Test
@@ -53,9 +56,71 @@ class StrokeMaskEngineTest {
     }
 
     @Test
+    fun eraseWithCapsule_splitsLongTwoPointSegmentAccurately() {
+        val longLine = RawStrokeData(
+            id = "long1",
+            pageId = "p1",
+            layerId = "l1",
+            creationTimeMs = 100L,
+            brushFamilyId = RawStrokeData.BRUSH_BALLPOINT,
+            brushSize = 4f,
+            brushColorArgb = 0xFF000000.toInt(),
+            points = listOf(
+                StrokeSamplePoint(0f, 50f, 0L, 0.5f),
+                StrokeSamplePoint(200f, 50f, 100L, 0.5f),
+            ),
+        )
+        val masks = StrokeMaskEngine.eraseWithCapsule(longLine, Point2D(100f, 30f), Point2D(100f, 70f), radius = 10f)
+        assertThat(masks).isNotNull()
+        val visible = StrokeMaskEngine.extractVisibleSubStrokes(longLine.copy(masks = masks!!))
+        assertThat(visible).hasSize(2)
+        assertThat(visible[0].last().x).isLessThan(92f)
+        assertThat(visible[1].first().x).isGreaterThan(108f)
+    }
+
+    @Test
     fun eraseWithCapsule_missesWhenFarAway() {
         val stroke = horizontalStroke()
         val masks = StrokeMaskEngine.eraseWithCapsule(stroke, Point2D(50f, 200f), Point2D(60f, 210f), radius = 10f)
         assertThat(masks).isNull()
+    }
+
+    @Test
+    fun hitTestRect_detectsIntersectionAndMiss() {
+        val stroke = horizontalStroke()
+        assertThat(StrokeMaskEngine.hitTestRect(stroke, Rect2D(40f, 20f, 60f, 80f))).isTrue()
+        assertThat(StrokeMaskEngine.hitTestRect(stroke, Rect2D(40f, 100f, 60f, 150f))).isFalse()
+    }
+
+    @Test
+    fun hitTestShape_hitsStudyTapeInsideBody() {
+        val tape = ShapeItem(
+            id = "t1",
+            pageId = "p1",
+            layerId = "l1",
+            kind = ShapeKind.STUDY_TAPE,
+            startX = 100f,
+            startY = 100f,
+            endX = 300f,
+            endY = 160f,
+            strokeColorArgb = 0xFF000000.toInt(),
+            fillColorArgb = 0xF0FFCA28.toInt(),
+        )
+        assertThat(StrokeMaskEngine.hitTestShape(tape, Point2D(200f, 130f), Point2D(205f, 132f), 10f)).isTrue()
+        assertThat(StrokeMaskEngine.hitTestShape(tape, Point2D(10f, 10f), Point2D(20f, 20f), 10f)).isFalse()
+    }
+
+    @Test
+    fun isScribbleEraseGesture_recognizesZigZagAndRejectsLine() {
+        val scribble = listOf(
+            Point2D(0f, 0f), Point2D(40f, 4f), Point2D(80f, 8f),
+            Point2D(40f, 14f), Point2D(5f, 18f),
+            Point2D(45f, 24f), Point2D(85f, 28f),
+            Point2D(40f, 34f), Point2D(0f, 38f),
+            Point2D(50f, 44f), Point2D(90f, 48f),
+        )
+        val straightLine = (0..12).map { i -> Point2D(i * 15f, 20f) }
+        assertThat(StrokeMaskEngine.isScribbleEraseGesture(scribble)).isTrue()
+        assertThat(StrokeMaskEngine.isScribbleEraseGesture(straightLine)).isFalse()
     }
 }

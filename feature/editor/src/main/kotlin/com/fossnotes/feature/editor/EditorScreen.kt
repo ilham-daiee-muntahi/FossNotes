@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BorderColor
 import androidx.compose.material.icons.filled.Close
@@ -209,10 +210,10 @@ fun EditorScreen(
         }
     }
 
-    // Refresh canvas when PDF pages finish decoding
+    // Refresh canvas when PDF pages finish decoding (RenderNodePageCache auto-detects per-page bitmap identity)
     LaunchedEffect(state.pdfBitmapRefreshTick) {
         if (state.pdfBitmapRefreshTick > 0) {
-            canvasRef?.invalidateAllPages()
+            canvasRef?.invalidateDryView()
         }
     }
 
@@ -410,6 +411,7 @@ fun EditorScreen(
                                     }
                                     ToolbarItemId.STUDY_TAPE -> viewModel.selectTool(ToolKind.STUDY_TAPE)
                                     ToolbarItemId.INSERT_IMAGE -> imagePickerLauncher.launch("image/*")
+                                    ToolbarItemId.INSERT_FILE -> imagePickerLauncher.launch("*/*")
                                     ToolbarItemId.INSERT_STICKER -> showStickerPicker = true
                                     ToolbarItemId.INSERT_AUDIO -> {
                                         if (state.isRecordingAudio) viewModel.toggleAudioRecording()
@@ -527,6 +529,8 @@ fun EditorScreen(
                                                     }
 
                                                     override fun onAnnotationCreated(quote: QuoteMarkupItem) = viewModel.saveQuote(quote)
+                                                    override fun onDeleteShape(shapeId: String) = viewModel.deleteShape(shapeId)
+                                                    override fun onDeleteQuote(quoteId: String) = viewModel.deleteQuote(quoteId)
 
                                                     override fun onRegionSnipped(pageId: String, pageRect: Rect2D, croppedBitmap: Bitmap?, isCircleToAsk: Boolean) {
                                                         viewModel.onRegionSnipped(pageId, pageRect, croppedBitmap, isCircleToAsk)
@@ -565,6 +569,10 @@ fun EditorScreen(
                                                 shapeKind = state.activeShapeKind,
                                                 annotationKind = state.activeAnnotationKind,
                                                 annotationColorArgb = state.activeAnnotationColorArgb,
+                                                newEraseTapeOnly = state.settings.eraseTapeOnly,
+                                                newHoldToErase = state.settings.holdToErase,
+                                                newHoldToEraseSensitivity = state.settings.holdToEraseSensitivity,
+                                                newScribbleToErase = state.settings.scribbleToErase,
                                             )
                                             view.setEditorOptions(
                                                 darkInversion = state.settings.darkCanvasInversion,
@@ -1531,6 +1539,7 @@ private fun FloatingPillCoreToolbar(
                             ToolbarItemId.SHAPE -> Icons.Default.Edit
                             ToolbarItemId.STUDY_TAPE -> Icons.Default.Highlight
                             ToolbarItemId.INSERT_IMAGE -> NoteinIcons.ImageFrame
+                            ToolbarItemId.INSERT_FILE -> Icons.Default.AttachFile
                             ToolbarItemId.INSERT_STICKER -> NoteinIcons.StickerCard
                             ToolbarItemId.INSERT_AUDIO -> NoteinIcons.Mic
                             ToolbarItemId.AUDIO_PLAYBACK -> NoteinIcons.PlayCircle

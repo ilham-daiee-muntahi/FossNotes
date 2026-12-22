@@ -144,18 +144,55 @@ object RichElementPainter {
 
     fun drawShape(canvas: Canvas, shape: ShapeItem, darkInvert: Boolean) {
         val strokeColor = if (darkInvert) PaperStylePainter.invertColorPreservingHue(shape.strokeColorArgb) else shape.strokeColorArgb
+        val sw = shape.strokeWidth.coerceAtLeast(1.5f)
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = strokeColor
             style = Paint.Style.STROKE
-            strokeWidth = shape.strokeWidth.coerceAtLeast(1.5f)
+            strokeWidth = sw
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
-            if (shape.isDashed) pathEffect = DashPathEffect(floatArrayOf(16f, 10f), 0f)
+            when (shape.lineStyle) {
+                com.fossnotes.core.model.StrokeLineStyle.DASHED -> pathEffect = DashPathEffect(floatArrayOf(16f, 10f), 0f)
+                com.fossnotes.core.model.StrokeLineStyle.DOTTED -> pathEffect = DashPathEffect(floatArrayOf(2f, max(8f, sw * 2.4f)), 0f)
+                com.fossnotes.core.model.StrokeLineStyle.SOLID -> if (shape.isDashed) pathEffect = DashPathEffect(floatArrayOf(16f, 10f), 0f)
+            }
+        }
+        val hiddenEdgePaint = Paint(strokePaint).apply {
+            alpha = (Color.alpha(strokeColor) * 0.55f).toInt().coerceIn(80, 200)
+            pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
+        }
+        val fillPaint = if (Color.alpha(shape.fillColorArgb) > 0) {
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = shape.fillColorArgb
+                style = Paint.Style.FILL
+            }
+        } else {
+            null
         }
         val left = min(shape.startX, shape.endX)
         val top = min(shape.startY, shape.endY)
         val right = max(shape.startX, shape.endX)
         val bottom = max(shape.startY, shape.endY)
+        val w = (right - left).coerceAtLeast(1f)
+        val h = (bottom - top).coerceAtLeast(1f)
+        val cx = (left + right) * 0.5f
+        val cy = (top + bottom) * 0.5f
+
+        fun drawArrowHead(tipX: Float, tipY: Float, fromX: Float, fromY: Float) {
+            val angle = atan2((tipY - fromY).toDouble(), (tipX - fromX).toDouble())
+            val headLen = max(18f, sw * 4.2f)
+            val x1 = tipX - (headLen * cos(angle - 0.52)).toFloat()
+            val y1 = tipY - (headLen * sin(angle - 0.52)).toFloat()
+            val x2 = tipX - (headLen * cos(angle + 0.52)).toFloat()
+            val y2 = tipY - (headLen * sin(angle + 0.52)).toFloat()
+            canvas.drawLine(tipX, tipY, x1, y1, strokePaint)
+            canvas.drawLine(tipX, tipY, x2, y2, strokePaint)
+        }
+
+        fun drawPathFilledAndStroked(path: Path) {
+            if (fillPaint != null) canvas.drawPath(path, fillPaint)
+            canvas.drawPath(path, strokePaint)
+        }
 
         when (shape.kind) {
             ShapeKind.LINE -> {
@@ -163,51 +200,238 @@ object RichElementPainter {
             }
             ShapeKind.ARROW -> {
                 canvas.drawLine(shape.startX, shape.startY, shape.endX, shape.endY, strokePaint)
-                val angle = atan2((shape.endY - shape.startY).toDouble(), (shape.endX - shape.startX).toDouble())
-                val headLen = max(18f, shape.strokeWidth * 4.2f)
-                val x1 = shape.endX - (headLen * cos(angle - 0.52)).toFloat()
-                val y1 = shape.endY - (headLen * sin(angle - 0.52)).toFloat()
-                val x2 = shape.endX - (headLen * cos(angle + 0.52)).toFloat()
-                val y2 = shape.endY - (headLen * sin(angle + 0.52)).toFloat()
-                canvas.drawLine(shape.endX, shape.endY, x1, y1, strokePaint)
-                canvas.drawLine(shape.endX, shape.endY, x2, y2, strokePaint)
+                drawArrowHead(shape.endX, shape.endY, shape.startX, shape.startY)
+            }
+            ShapeKind.DOUBLE_ARROW -> {
+                canvas.drawLine(shape.startX, shape.startY, shape.endX, shape.endY, strokePaint)
+                drawArrowHead(shape.endX, shape.endY, shape.startX, shape.startY)
+                drawArrowHead(shape.startX, shape.startY, shape.endX, shape.endY)
+            }
+            ShapeKind.CURVED_LINE -> {
+                val midX = (shape.startX + shape.endX) * 0.5f
+                val midY = (shape.startY + shape.endY) * 0.5f
+                val dx = shape.endX - shape.startX
+                val dy = shape.endY - shape.startY
+                val ctrlX = midX - dy * 0.35f
+                val ctrlY = midY + dx * 0.35f
+                val path = Path().apply {
+                    moveTo(shape.startX, shape.startY)
+                    quadTo(ctrlX, ctrlY, shape.endX, shape.endY)
+                }
+                canvas.drawPath(path, strokePaint)
             }
             ShapeKind.RECTANGLE -> {
-                if (Color.alpha(shape.fillColorArgb) > 0) {
-                    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = shape.fillColorArgb
-                        style = Paint.Style.FILL
-                    }
-                    canvas.drawRect(left, top, right, bottom, fillPaint)
-                }
+                if (fillPaint != null) canvas.drawRect(left, top, right, bottom, fillPaint)
                 canvas.drawRect(left, top, right, bottom, strokePaint)
             }
             ShapeKind.ELLIPSE -> {
                 val oval = RectF(left, top, right, bottom)
-                if (Color.alpha(shape.fillColorArgb) > 0) {
-                    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = shape.fillColorArgb
-                        style = Paint.Style.FILL
-                    }
-                    canvas.drawOval(oval, fillPaint)
-                }
+                if (fillPaint != null) canvas.drawOval(oval, fillPaint)
                 canvas.drawOval(oval, strokePaint)
+            }
+            ShapeKind.PLUS -> {
+                val armW = w * 0.32f
+                val armH = h * 0.32f
+                val path = Path().apply {
+                    moveTo(cx - armW * 0.5f, top)
+                    lineTo(cx + armW * 0.5f, top)
+                    lineTo(cx + armW * 0.5f, cy - armH * 0.5f)
+                    lineTo(right, cy - armH * 0.5f)
+                    lineTo(right, cy + armH * 0.5f)
+                    lineTo(cx + armW * 0.5f, cy + armH * 0.5f)
+                    lineTo(cx + armW * 0.5f, bottom)
+                    lineTo(cx - armW * 0.5f, bottom)
+                    lineTo(cx - armW * 0.5f, cy + armH * 0.5f)
+                    lineTo(left, cy + armH * 0.5f)
+                    lineTo(left, cy - armH * 0.5f)
+                    lineTo(cx - armW * 0.5f, cy - armH * 0.5f)
+                    close()
+                }
+                drawPathFilledAndStroked(path)
             }
             ShapeKind.TRIANGLE -> {
                 val path = Path().apply {
-                    moveTo((left + right) * 0.5f, top)
+                    moveTo(cx, top)
                     lineTo(left, bottom)
                     lineTo(right, bottom)
                     close()
                 }
-                if (Color.alpha(shape.fillColorArgb) > 0) {
-                    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = shape.fillColorArgb
-                        style = Paint.Style.FILL
-                    }
-                    canvas.drawPath(path, fillPaint)
+                drawPathFilledAndStroked(path)
+            }
+            ShapeKind.DIAMOND -> {
+                val path = Path().apply {
+                    moveTo(cx, top)
+                    lineTo(right, cy)
+                    lineTo(cx, bottom)
+                    lineTo(left, cy)
+                    close()
                 }
-                canvas.drawPath(path, strokePaint)
+                drawPathFilledAndStroked(path)
+            }
+            ShapeKind.PENTAGON -> {
+                val path = Path()
+                for (i in 0 until 5) {
+                    val ang = Math.toRadians(-90.0 + i * 72.0)
+                    val px = cx + (w * 0.5f) * cos(ang).toFloat()
+                    val py = cy + (h * 0.5f) * sin(ang).toFloat()
+                    if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                }
+                path.close()
+                drawPathFilledAndStroked(path)
+            }
+            ShapeKind.TRAPEZOID -> {
+                val inset = w * 0.2f
+                val path = Path().apply {
+                    moveTo(left + inset, top)
+                    lineTo(right - inset, top)
+                    lineTo(right, bottom)
+                    lineTo(left, bottom)
+                    close()
+                }
+                drawPathFilledAndStroked(path)
+            }
+            ShapeKind.CLOUD -> {
+                val path = Path().apply {
+                    moveTo(left + w * 0.25f, bottom - h * 0.14f)
+                    cubicTo(left - w * 0.04f, bottom - h * 0.14f, left - w * 0.02f, top + h * 0.42f, left + w * 0.2f, top + h * 0.42f)
+                    cubicTo(left + w * 0.18f, top + h * 0.06f, left + w * 0.52f, top - h * 0.02f, left + w * 0.62f, top + h * 0.22f)
+                    cubicTo(left + w * 0.82f, top + h * 0.08f, right + w * 0.04f, top + h * 0.36f, right - w * 0.1f, top + h * 0.56f)
+                    cubicTo(right + w * 0.03f, bottom - h * 0.12f, right - w * 0.18f, bottom - h * 0.14f, right - w * 0.24f, bottom - h * 0.14f)
+                    close()
+                }
+                drawPathFilledAndStroked(path)
+            }
+            ShapeKind.STAR -> {
+                val path = Path()
+                for (i in 0 until 10) {
+                    val ang = Math.toRadians(-90.0 + i * 36.0)
+                    val radiusFactor = if (i % 2 == 0) 0.5f else 0.21f
+                    val px = cx + w * radiusFactor * cos(ang).toFloat()
+                    val py = cy + h * radiusFactor * sin(ang).toFloat()
+                    if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                }
+                path.close()
+                drawPathFilledAndStroked(path)
+            }
+            ShapeKind.HEART -> {
+                val path = Path().apply {
+                    moveTo(cx, bottom)
+                    cubicTo(left - w * 0.06f, top + h * 0.62f, left, top + h * 0.08f, cx, top + h * 0.32f)
+                    cubicTo(right, top + h * 0.08f, right + w * 0.06f, top + h * 0.62f, cx, bottom)
+                    close()
+                }
+                drawPathFilledAndStroked(path)
+            }
+            ShapeKind.CUBE_3D -> {
+                val dx = w * 0.26f
+                val dy = h * 0.22f
+                val frontLeft = left
+                val frontTop = top + dy
+                val frontRight = right - dx
+                val frontBottom = bottom
+                val backLeft = left + dx
+                val backTop = top
+                val backRight = right
+                val backBottom = bottom - dy
+
+                if (fillPaint != null) {
+                    val hull = Path().apply {
+                        moveTo(frontLeft, frontTop)
+                        lineTo(backLeft, backTop)
+                        lineTo(backRight, backTop)
+                        lineTo(backRight, backBottom)
+                        lineTo(frontRight, frontBottom)
+                        lineTo(frontLeft, frontBottom)
+                        close()
+                    }
+                    canvas.drawPath(hull, fillPaint)
+                }
+                // Hidden back edges (dashed)
+                canvas.drawLine(backLeft, backTop, backLeft, backBottom, hiddenEdgePaint)
+                canvas.drawLine(backLeft, backBottom, backRight, backBottom, hiddenEdgePaint)
+                canvas.drawLine(backLeft, backBottom, frontLeft, frontBottom, hiddenEdgePaint)
+                // Visible front face & top/right edges (solid)
+                canvas.drawRect(frontLeft, frontTop, frontRight, frontBottom, strokePaint)
+                canvas.drawLine(frontLeft, frontTop, backLeft, backTop, strokePaint)
+                canvas.drawLine(frontRight, frontTop, backRight, backTop, strokePaint)
+                canvas.drawLine(frontRight, frontBottom, backRight, backBottom, strokePaint)
+                canvas.drawLine(backLeft, backTop, backRight, backTop, strokePaint)
+                canvas.drawLine(backRight, backTop, backRight, backBottom, strokePaint)
+            }
+            ShapeKind.CYLINDER_3D -> {
+                val ry = (h * 0.14f).coerceAtMost(w * 0.28f)
+                val topOval = RectF(left, top, right, top + ry * 2f)
+                val bottomOval = RectF(left, bottom - ry * 2f, right, bottom)
+                if (fillPaint != null) {
+                    val body = Path().apply {
+                        addOval(topOval, Path.Direction.CW)
+                        addRect(left, top + ry, right, bottom - ry, Path.Direction.CW)
+                        addOval(bottomOval, Path.Direction.CW)
+                    }
+                    canvas.drawPath(body, fillPaint)
+                }
+                // Back half of bottom ellipse (dashed)
+                canvas.drawArc(bottomOval, 180f, 180f, false, hiddenEdgePaint)
+                // Visible top ellipse, sides, and front half of bottom ellipse
+                canvas.drawOval(topOval, strokePaint)
+                canvas.drawLine(left, top + ry, left, bottom - ry, strokePaint)
+                canvas.drawLine(right, top + ry, right, bottom - ry, strokePaint)
+                canvas.drawArc(bottomOval, 0f, 180f, false, strokePaint)
+            }
+            ShapeKind.CONE_3D -> {
+                val ry = (h * 0.14f).coerceAtMost(w * 0.28f)
+                val baseOval = RectF(left, bottom - ry * 2f, right, bottom)
+                if (fillPaint != null) {
+                    val conePath = Path().apply {
+                        moveTo(cx, top)
+                        lineTo(right, bottom - ry)
+                        arcTo(baseOval, 0f, 180f, false)
+                        close()
+                    }
+                    canvas.drawPath(conePath, fillPaint)
+                }
+                // Hidden rear rim of base (dashed)
+                canvas.drawArc(baseOval, 180f, 180f, false, hiddenEdgePaint)
+                // Visible slant edges & front rim
+                canvas.drawLine(cx, top, left, bottom - ry, strokePaint)
+                canvas.drawLine(cx, top, right, bottom - ry, strokePaint)
+                canvas.drawArc(baseOval, 0f, 180f, false, strokePaint)
+            }
+            ShapeKind.HEMISPHERE_TOP_3D -> {
+                // Upper dome with equatorial perspective ellipse (back arc dashed, front arc solid)
+                val ry = (h * 0.22f).coerceAtMost(w * 0.26f)
+                val eqY = bottom - ry
+                val eqOval = RectF(left, eqY - ry, right, eqY + ry)
+                val domeRect = RectF(left, top, right, eqY + (eqY - top))
+                if (fillPaint != null) {
+                    val domePath = Path().apply {
+                        arcTo(domeRect, 180f, 180f, false)
+                        arcTo(eqOval, 0f, 180f, false)
+                        close()
+                    }
+                    canvas.drawPath(domePath, fillPaint)
+                }
+                canvas.drawArc(eqOval, 180f, 180f, false, hiddenEdgePaint)
+                canvas.drawArc(domeRect, 180f, 180f, false, strokePaint)
+                canvas.drawArc(eqOval, 0f, 180f, false, strokePaint)
+            }
+            ShapeKind.HEMISPHERE_BOTTOM_3D -> {
+                // Inverted bowl with top rim ellipse (visible full ellipse + lower bowl arc)
+                val ry = (h * 0.22f).coerceAtMost(w * 0.26f)
+                val eqY = top + ry
+                val eqOval = RectF(left, eqY - ry, right, eqY + ry)
+                val bowlRect = RectF(left, eqY - (bottom - eqY), right, bottom)
+                if (fillPaint != null) {
+                    val bowlPath = Path().apply {
+                        addOval(eqOval, Path.Direction.CW)
+                        arcTo(bowlRect, 0f, 180f, false)
+                        close()
+                    }
+                    canvas.drawPath(bowlPath, fillPaint)
+                }
+                canvas.drawArc(eqOval, 180f, 180f, false, hiddenEdgePaint)
+                canvas.drawArc(eqOval, 0f, 180f, false, strokePaint)
+                canvas.drawArc(bowlRect, 0f, 180f, false, strokePaint)
             }
             ShapeKind.STUDY_TAPE -> {
                 val rect = RectF(left, top, right, bottom)
@@ -269,8 +493,8 @@ object RichElementPainter {
         }
 
         val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (darkInvert) 0xFFECEFF4.toInt() else 0xFF1A1C1E.toInt()
-            textSize = (rowH * 0.36f).coerceIn(14f, 26f)
+            color = if (darkInvert) PaperStylePainter.invertColorPreservingHue(table.textColorArgb) else table.textColorArgb
+            textSize = (table.fontSizeSp * 1.25f).coerceIn(12f, max(16f, rowH * 0.52f))
         }
         for (r in 0 until rows) {
             textPaint.isFakeBoldText = r == 0
@@ -296,7 +520,7 @@ object RichElementPainter {
             canvas.drawRoundRect(rect, 10f, 10f, bgPaint)
         }
         val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x334A78C2
+            color = if (tb.text.isBlank()) 0x884A78C2.toInt() else 0x334A78C2
             style = Paint.Style.STROKE
             strokeWidth = 1.5f
             pathEffect = DashPathEffect(floatArrayOf(8f, 6f), 0f)
@@ -309,11 +533,14 @@ object RichElementPainter {
             tb.isItalic -> Typeface.ITALIC
             else -> Typeface.NORMAL
         }
+        val isPlaceholder = tb.text.isBlank()
+        val displayText = if (isPlaceholder) "Tap to edit" else tb.text
+        val baseColor = if (darkInvert) PaperStylePainter.invertColorPreservingHue(tb.textColorArgb) else tb.textColorArgb
         val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (darkInvert) PaperStylePainter.invertColorPreservingHue(tb.textColorArgb) else tb.textColorArgb
+            color = if (isPlaceholder) ((baseColor and 0x00FFFFFF) or 0x77000000) else baseColor
             textSize = (tb.fontSizeSp * 1.45f).coerceIn(14f, 84f)
             typeface = BundledFontRegistry.resolve(tb.fontFamily, style)
-            isUnderlineText = tb.isUnderline
+            isUnderlineText = tb.isUnderline && !isPlaceholder
         }
         val align = when (tb.alignment) {
             TextAlignment.START -> Layout.Alignment.ALIGN_NORMAL
@@ -321,7 +548,7 @@ object RichElementPainter {
             TextAlignment.END -> Layout.Alignment.ALIGN_OPPOSITE
         }
         val innerWidth = (tb.width - 16f).toInt().coerceAtLeast(32)
-        val layout = StaticLayout.Builder.obtain(tb.text, 0, tb.text.length, textPaint, innerWidth)
+        val layout = StaticLayout.Builder.obtain(displayText, 0, displayText.length, textPaint, innerWidth)
             .setAlignment(align)
             .setLineSpacing(0f, tb.lineSpacingMult.coerceIn(0.8f, 2.5f))
             .build()

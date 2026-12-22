@@ -155,14 +155,11 @@ class EditorViewModel @Inject constructor(
     private var loadedNoteId: String? = null
     private var viewportSaveJob: Job? = null
     private val pdfBitmapLock = Any()
-    private val pdfBitmapCache = object : LinkedHashMap<String, Bitmap>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean {
-            if (size > 12) {
-                eldest?.value?.let { if (!it.isRecycled) it.recycle() }
-                return true
-            }
-            return false
-        }
+    // Never manually call Bitmap.recycle() on LRU eviction because HWUI RenderThread display lists
+    // may still reference a recently drawn page bitmap; NativeAllocationRegistry frees it safely via GC.
+    private val pdfBitmapCache = object : LinkedHashMap<String, Bitmap>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean =
+            size > 24
     }
     private val pdfTextCache = ConcurrentHashMap<String, String>()
     private val inFlightPdfPages = ConcurrentHashMap.newKeySet<String>()
@@ -191,7 +188,6 @@ class EditorViewModel @Inject constructor(
         viewportSaveJob?.cancel()
         audioEngine.release()
         synchronized(pdfBitmapLock) {
-            pdfBitmapCache.values.forEach { if (!it.isRecycled) it.recycle() }
             pdfBitmapCache.clear()
         }
         inFlightPdfPages.clear()
@@ -430,6 +426,33 @@ class EditorViewModel @Inject constructor(
             rich.copy(shapes = rich.shapes.filterNot { it.id == shape.id } + shape)
         }
         viewModelScope.launch(Dispatchers.IO) { repository.upsertShape(shape) }
+    }
+
+    fun deleteShape(shapeId: String) {
+        val pageId = _uiState.value.richElementsByPage.entries
+            .firstOrNull { (_, rich) -> rich.shapes.any { it.id == shapeId } }?.key
+        if (pageId != null) {
+            updatePageRich(pageId) { rich -> rich.copy(shapes = rich.shapes.filterNot { it.id == shapeId }) }
+        }
+        viewModelScope.launch(Dispatchers.IO) { repository.deleteShape(shapeId) }
+    }
+
+    fun deleteQuote(quoteId: String) {
+        val pageId = _uiState.value.richElementsByPage.entries
+            .firstOrNull { (_, rich) -> rich.quotes.any { it.id == quoteId } }?.key
+        if (pageId != null) {
+            updatePageRich(pageId) { rich -> rich.copy(quotes = rich.quotes.filterNot { it.id == quoteId }) }
+        }
+        viewModelScope.launch(Dispatchers.IO) { repository.deleteQuote(quoteId) }
+    }
+
+    fun clearPageRichElements(pageId: String) {
+        _uiState.update { state ->
+            val updated = state.richElementsByPage.toMutableMap()
+            updated[pageId] = PageRichElements()
+            state.copy(richElementsByPage = updated, statusMessage = "Cleared current page")
+        }
+        viewModelScope.launch(Dispatchers.IO) { repository.clearPageAnnotations(pageId) }
     }
 
     fun saveTable(table: TableItem) {

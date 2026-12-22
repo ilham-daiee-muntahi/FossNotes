@@ -19,31 +19,27 @@ import kotlin.math.ceil
 /**
  * Hardware-accelerated API 29+ RenderNode display-list cache per page.
  * Renders paper template + extended margins + optional PDF page bitmap + rich elements + committed ink.
+ *
+ * Keyed strictly by `pageId` so zoom transitions replace a page's node in-place instead of
+ * duplicating keys and overflowing the LRU mid-frame (which previously caused blackouts when zooming out).
  */
 class RenderNodePageCache(
-    private val maxEntries: Int = 12,
+    private val maxEntries: Int = 32,
 ) {
-    private data class CacheKey(
-        val pageId: String,
-        val layerMask: Long,
-        val darkInvert: Boolean,
-        val zoomBucket: Float,
-    )
-
     private class CachedEntry(
         val node: RenderNode,
         val cachedZoom: Float,
         val contentVersion: Long,
+        val layerMask: Long,
+        val darkInvert: Boolean,
+        val pdfBitmapIdentity: Int,
     )
 
-    private val lru = object : LinkedHashMap<CacheKey, CachedEntry>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, CachedEntry>?): Boolean {
-            if (size > maxEntries) {
-                eldest?.value?.node?.discardDisplayList()
-                return true
-            }
-            return false
-        }
+    // Never call node.discardDisplayList() inside removeEldestEntry during onDraw(), because HWUI's
+    // RenderThread may still reference nodes queued earlier in the same frame. Let GC finalize evicted nodes.
+    private val lru = object : LinkedHashMap<String, CachedEntry>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEntry>?): Boolean =
+            size > maxEntries
     }
 
     private val strokeCache = HashMap<String, CachedStrokeRenderables>()
@@ -57,6 +53,7 @@ class RenderNodePageCache(
     private var pageVersions = HashMap<String, Long>()
     private val matrixScratch = Matrix()
     private val canvasRenderer: CanvasStrokeRenderer by lazy { CanvasStrokeRenderer.create() }
+    private val bitmapFilterPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val marginGuidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x3378909C
         style = Paint.Style.STROKE
@@ -66,14 +63,7 @@ class RenderNodePageCache(
 
     fun invalidatePage(pageId: String) {
         pageVersions[pageId] = (pageVersions[pageId] ?: 0L) + 1L
-        val iter = lru.entries.iterator()
-        while (iter.hasNext()) {
-            val e = iter.next()
-            if (e.key.pageId == pageId) {
-                e.value.node.discardDisplayList()
-                iter.remove()
-            }
-        }
+        lru.remove(pageId)
     }
 
     fun invalidateStroke(strokeId: String) {
@@ -104,14 +94,17 @@ class RenderNodePageCache(
         screenOffsetY: Float,
         currentZoom: Float,
         darkInvert: Boolean,
+        bypassRenderNodeCache: Boolean = false,
     ) {
         val (pageW, pageH) = page.resolvedSizeWithMargins()
-        if (!canvas.isHardwareAccelerated) {
+        val safePdfBmp = pdfPageBitmap?.takeIf { !it.isRecycled }
+
+        if (!canvas.isHardwareAccelerated || bypassRenderNodeCache) {
             canvas.save()
             canvas.translate(screenOffsetX, screenOffsetY)
             canvas.scale(currentZoom, currentZoom)
             drawPageDirect(
-                canvas, pageW, pageH, page, strokes, richElements, pdfPageBitmap,
+                canvas, pageW, pageH, page, strokes, richElements, safePdfBmp,
                 visibleLayerIds, layerOrder, darkInvert,
             )
             canvas.restore()
@@ -120,10 +113,18 @@ class RenderNodePageCache(
 
         val bucket = quantizeZoom(currentZoom)
         val version = pageVersions[page.id] ?: 0L
-        val key = CacheKey(page.id, layerVisibilityMask, darkInvert, bucket)
-        var entry = lru[key]
-        if (entry == null || entry.contentVersion != version) {
-            entry?.node?.discardDisplayList()
+        val pdfIdentity = if (safePdfBmp != null) System.identityHashCode(safePdfBmp) else 0
+        var entry = lru[page.id]
+
+        val needsRecord = entry == null ||
+            !entry.node.hasDisplayList() ||
+            entry.contentVersion != version ||
+            entry.layerMask != layerVisibilityMask ||
+            entry.darkInvert != darkInvert ||
+            entry.pdfBitmapIdentity != pdfIdentity ||
+            entry.cachedZoom != bucket
+
+        if (needsRecord) {
             val node = RenderNode("FossNotesPage_${page.id}")
             val recW = ceil(pageW * bucket).toInt().coerceAtLeast(1)
             val recH = ceil(pageH * bucket).toInt().coerceAtLeast(1)
@@ -132,19 +133,26 @@ class RenderNodePageCache(
             try {
                 rc.scale(bucket, bucket)
                 drawPageDirect(
-                    rc, pageW, pageH, page, strokes, richElements, pdfPageBitmap,
+                    rc, pageW, pageH, page, strokes, richElements, safePdfBmp,
                     visibleLayerIds, layerOrder, darkInvert,
                 )
             } finally {
                 node.endRecording()
             }
-            entry = CachedEntry(node = node, cachedZoom = bucket, contentVersion = version)
-            lru[key] = entry
+            entry = CachedEntry(
+                node = node,
+                cachedZoom = bucket,
+                contentVersion = version,
+                layerMask = layerVisibilityMask,
+                darkInvert = darkInvert,
+                pdfBitmapIdentity = pdfIdentity,
+            )
+            lru[page.id] = entry
         }
 
         canvas.save()
         canvas.translate(screenOffsetX, screenOffsetY)
-        val scaleRatio = currentZoom / entry.cachedZoom
+        val scaleRatio = currentZoom / entry!!.cachedZoom
         canvas.scale(scaleRatio, scaleRatio)
         canvas.drawRenderNode(entry.node)
         canvas.restore()
@@ -174,7 +182,7 @@ class RenderNodePageCache(
                     page.marginLeftPx + baseW,
                     page.marginTopPx + baseH,
                 )
-                canvas.drawBitmap(pdfPageBitmap, null, dest, Paint(Paint.FILTER_BITMAP_FLAG))
+                canvas.drawBitmap(pdfPageBitmap, null, dest, bitmapFilterPaint)
             }
             if (page.hasExtendedMargins()) {
                 canvas.drawRect(
@@ -195,7 +203,7 @@ class RenderNodePageCache(
         layerOrder.forEachIndexed { idx, id -> orderMap[id] = idx }
 
         val grouped = strokes
-            .filter { visibleLayerIds.isEmpty() || it.layerId in visibleLayerIds }
+            .filter { visibleLayerIds.isEmpty() || it.layerId.isEmpty() || it.layerId in visibleLayerIds }
             .sortedWith(compareBy({ orderMap[it.layerId] ?: Int.MAX_VALUE }, { it.creationTimeMs }))
 
         for (raw in grouped) {
@@ -221,7 +229,8 @@ class RenderNodePageCache(
     }
 
     private fun quantizeZoom(zoom: Float): Float = when {
-        zoom <= 0.7f -> 0.5f
+        zoom <= 0.45f -> 0.35f
+        zoom <= 0.85f -> 0.65f
         zoom <= 1.5f -> 1.0f
         zoom <= 3.0f -> 2.0f
         else -> 3.0f

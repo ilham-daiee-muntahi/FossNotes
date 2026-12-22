@@ -3,14 +3,17 @@ package com.fossnotes.engine.ink
 import com.fossnotes.core.model.Point2D
 import com.fossnotes.core.model.RawStrokeData
 import com.fossnotes.core.model.Rect2D
+import com.fossnotes.core.model.ShapeItem
 import com.fossnotes.core.model.StrokeMask
 import com.fossnotes.core.model.StrokeSamplePoint
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
- * Pure Kotlin non-destructive pixel/stroke eraser geometry engine.
+ * Pure Kotlin non-destructive pixel/stroke/selection eraser geometry engine.
  * Appends normalized arc-length [StrokeMask] intervals instead of deleting raw samples.
  */
 object StrokeMaskEngine {
@@ -70,7 +73,8 @@ object StrokeMaskEngine {
 
     /**
      * Tests eraser capsule `(p0, p1, radius)` against a stroke in world space.
-     * Returns merged updated masks if hit, or `null` if unchanged.
+     * Computes exact hit sub-intervals along each segment (with stroke cap clearance so rounded caps
+     * never bridge across an erased cut) and returns merged updated masks, or `null` if unchanged.
      */
     fun eraseWithCapsule(
         stroke: RawStrokeData,
@@ -80,8 +84,9 @@ object StrokeMaskEngine {
     ): List<StrokeMask>? {
         val pts = stroke.points
         if (pts.isEmpty()) return null
-        val scaleMag = max(stroke.transform.scaleXMagnitude, stroke.transform.scaleYMagnitude)
-        val effectiveRadius = radius + stroke.brushSize * 0.5f * scaleMag
+        val scaleMag = max(stroke.transform.scaleXMagnitude, stroke.transform.scaleYMagnitude).coerceAtLeast(1e-3f)
+        val strokeHalfWidth = stroke.brushSize * 0.5f * scaleMag
+        val effectiveRadius = radius + strokeHalfWidth
         val capsuleBounds = Rect2D(
             left = min(p0.x, p1.x) - effectiveRadius,
             top = min(p0.y, p1.y) - effectiveRadius,
@@ -93,7 +98,8 @@ object StrokeMaskEngine {
         val worldPts = pts.map { stroke.transform.mapPoint(it.x, it.y) }
         if (worldPts.size == 1) {
             return if (pointToSegmentDistance(worldPts[0], p0, p1) <= effectiveRadius) {
-                listOf(StrokeMask(0f, 1f))
+                val merged = listOf(StrokeMask(0f, 1f))
+                if (merged == mergeMasks(stroke.masks)) null else merged
             } else {
                 null
             }
@@ -110,32 +116,93 @@ object StrokeMaskEngine {
         }
         if (totalLen <= 1e-4f) {
             return if (pointToSegmentDistance(worldPts[0], p0, p1) <= effectiveRadius) {
-                listOf(StrokeMask(0f, 1f))
+                val merged = listOf(StrokeMask(0f, 1f))
+                if (merged == mergeMasks(stroke.masks)) null else merged
             } else {
                 null
             }
         }
 
+        // Pad erased arc intervals slightly so round end-caps of Jetpack Ink don't visually cover the erased gap.
+        val capPadDist = min(strokeHalfWidth * 0.6f, radius * 0.5f)
         val newMasks = ArrayList<StrokeMask>()
         for (i in 0 until worldPts.size - 1) {
             val a = worldPts[i]
             val b = worldPts[i + 1]
             if (segmentToSegmentDistance(a, b, p0, p1) <= effectiveRadius) {
                 val segLen = acc[i + 1] - acc[i]
-                if (segLen <= 1e-5f) {
-                    val t = (acc[i] / totalLen).coerceIn(0f, 1f)
-                    newMasks.add(StrokeMask.clamped(t, t))
+                if (segLen <= 1e-4f) {
+                    val d0 = (acc[i] - effectiveRadius).coerceIn(0f, totalLen)
+                    val d1 = (acc[i] + effectiveRadius).coerceIn(0f, totalLen)
+                    newMasks.add(StrokeMask.clamped(d0 / totalLen, d1 / totalLen))
                 } else {
-                    val tStart = (acc[i] / totalLen).coerceIn(0f, 1f)
-                    val tEnd = (acc[i + 1] / totalLen).coerceIn(0f, 1f)
-                    newMasks.add(StrokeMask.clamped(tStart, tEnd))
+                    // Find precise sub-interval [u0, u1] on segment (a -> b) within effectiveRadius of capsule (p0 -> p1)
+                    val (u0, u1) = segmentCapsuleHitRange(a, b, p0, p1, effectiveRadius)
+                    val dStart = (acc[i] + u0 * segLen - capPadDist).coerceIn(0f, totalLen)
+                    val dEnd = (acc[i] + u1 * segLen + capPadDist).coerceIn(0f, totalLen)
+                    if (dEnd > dStart + 1e-5f) {
+                        newMasks.add(StrokeMask.clamped(dStart / totalLen, dEnd / totalLen))
+                    }
                 }
             }
         }
 
         if (newMasks.isEmpty()) return null
-        val merged = mergeMasks(stroke.masks + newMasks)
-        return if (merged == mergeMasks(stroke.masks)) null else merged
+        val prevMerged = mergeMasks(stroke.masks)
+        val merged = mergeMasks(prevMerged + newMasks)
+        return if (merged == prevMerged) null else merged
+    }
+
+    /**
+     * Computes normalized [uStart, uEnd] in [0, 1] along segment `a -> b` that falls within `radius`
+     * of capsule `p0 -> p1`. Accurate for both short dense segments and long sparse segments (like ruler lines).
+     */
+    private fun segmentCapsuleHitRange(
+        a: Point2D,
+        b: Point2D,
+        p0: Point2D,
+        p1: Point2D,
+        radius: Float,
+    ): Pair<Float, Float> {
+        val segLen = hypot((b.x - a.x).toDouble(), (b.y - a.y).toDouble()).toFloat()
+        if (segLen <= radius * 0.8f) return 0f to 1f
+
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val lenSq = dx * dx + dy * dy
+        if (lenSq <= 1e-6f) return 0f to 1f
+
+        // Project p0, p1, and intersection point onto segment a -> b
+        var minU = 1f
+        var maxU = 0f
+
+        fun includePointHit(center: Point2D) {
+            val proj = ((center.x - a.x) * dx + (center.y - a.y) * dy) / lenSq
+            val closestX = a.x + proj.coerceIn(0f, 1f) * dx
+            val closestY = a.y + proj.coerceIn(0f, 1f) * dy
+            val perpSq = (center.x - closestX) * (center.x - closestX) + (center.y - closestY) * (center.y - closestY)
+            val rSq = radius * radius
+            if (perpSq <= rSq) {
+                val chordHalfU = sqrt((rSq - perpSq).coerceAtLeast(0f)) / segLen
+                minU = min(minU, (proj - chordHalfU).coerceIn(0f, 1f))
+                maxU = max(maxU, (proj + chordHalfU).coerceIn(0f, 1f))
+            }
+        }
+
+        includePointHit(p0)
+        includePointHit(p1)
+
+        // Check mid-capsule samples for long fast eraser swipes crossing a long segment
+        val capsuleLen = hypot((p1.x - p0.x).toDouble(), (p1.y - p0.y).toDouble()).toFloat()
+        if (capsuleLen > radius * 0.5f) {
+            val steps = (capsuleLen / max(radius * 0.5f, 4f)).toInt().coerceIn(2, 24)
+            for (s in 1 until steps) {
+                val frac = s.toFloat() / steps
+                includePointHit(Point2D(p0.x + (p1.x - p0.x) * frac, p0.y + (p1.y - p0.y) * frac))
+            }
+        }
+
+        return if (minU <= maxU) minU to maxU else 0f to 1f
     }
 
     fun hitTestWholeStroke(
@@ -145,9 +212,17 @@ object StrokeMaskEngine {
         radius: Float,
     ): Boolean {
         if (isFullyErased(stroke.masks)) return false
-        val subStrokes = extractVisibleSubStrokes(stroke)
-        val scaleMag = max(stroke.transform.scaleXMagnitude, stroke.transform.scaleYMagnitude)
+        val scaleMag = max(stroke.transform.scaleXMagnitude, stroke.transform.scaleYMagnitude).coerceAtLeast(1e-3f)
         val effectiveRadius = radius + stroke.brushSize * 0.5f * scaleMag
+        val capsuleBounds = Rect2D(
+            left = min(p0.x, p1.x) - effectiveRadius,
+            top = min(p0.y, p1.y) - effectiveRadius,
+            right = max(p0.x, p1.x) + effectiveRadius,
+            bottom = max(p0.y, p1.y) + effectiveRadius,
+        )
+        if (!stroke.computeWorldBounds().intersects(capsuleBounds)) return false
+
+        val subStrokes = extractVisibleSubStrokes(stroke)
         for (sub in subStrokes) {
             if (sub.isEmpty()) continue
             val worldPts = sub.map { stroke.transform.mapPoint(it.x, it.y) }
@@ -162,6 +237,141 @@ object StrokeMaskEngine {
             }
         }
         return false
+    }
+
+    /**
+     * Selection/Area Eraser hit test: returns true if any visible sample or segment intersects [rect].
+     */
+    fun hitTestRect(stroke: RawStrokeData, rect: Rect2D): Boolean {
+        if (isFullyErased(stroke.masks)) return false
+        if (!stroke.computeWorldBounds().intersects(rect)) return false
+        val subStrokes = extractVisibleSubStrokes(stroke)
+        val tl = Point2D(rect.left, rect.top)
+        val tr = Point2D(rect.right, rect.top)
+        val br = Point2D(rect.right, rect.bottom)
+        val bl = Point2D(rect.left, rect.bottom)
+        for (sub in subStrokes) {
+            val worldPts = sub.map { stroke.transform.mapPoint(it.x, it.y) }
+            for (pt in worldPts) {
+                if (rect.contains(pt.x, pt.y)) return true
+            }
+            for (i in 0 until worldPts.size - 1) {
+                val a = worldPts[i]
+                val b = worldPts[i + 1]
+                if (segmentsIntersect(a, b, tl, tr) ||
+                    segmentsIntersect(a, b, tr, br) ||
+                    segmentsIntersect(a, b, br, bl) ||
+                    segmentsIntersect(a, b, bl, tl)
+                ) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /**
+     * Tests whether an eraser capsule hits a vector [ShapeItem] (either its perimeter or filled body).
+     */
+    fun hitTestShape(shape: ShapeItem, p0: Point2D, p1: Point2D, radius: Float): Boolean {
+        val left = min(shape.startX, shape.endX)
+        val right = max(shape.startX, shape.endX)
+        val top = min(shape.startY, shape.endY)
+        val bottom = max(shape.startY, shape.endY)
+        val pad = radius + shape.strokeWidth * 0.5f
+        val expanded = Rect2D(left - pad, top - pad, right + pad, bottom + pad)
+        val capsuleBounds = Rect2D(
+            min(p0.x, p1.x) - pad,
+            min(p0.y, p1.y) - pad,
+            max(p0.x, p1.x) + pad,
+            max(p0.y, p1.y) + pad,
+        )
+        if (!expanded.intersects(capsuleBounds)) return false
+
+        // Filled shapes & study tape hit anywhere inside bounding rect
+        val hasFill = (shape.fillColorArgb ushr 24) > 0 || shape.kind.name == "STUDY_TAPE"
+        if (hasFill) {
+            if (expanded.contains(p0.x, p0.y) || expanded.contains(p1.x, p1.y)) return true
+        }
+        // Check diagonal (lines/arrows) and bounding box edges
+        val sPt = Point2D(shape.startX, shape.startY)
+        val ePt = Point2D(shape.endX, shape.endY)
+        if (segmentToSegmentDistance(sPt, ePt, p0, p1) <= pad) return true
+        val tl = Point2D(left, top)
+        val tr = Point2D(right, top)
+        val br = Point2D(right, bottom)
+        val bl = Point2D(left, bottom)
+        return segmentToSegmentDistance(tl, tr, p0, p1) <= pad ||
+            segmentToSegmentDistance(tr, br, p0, p1) <= pad ||
+            segmentToSegmentDistance(br, bl, p0, p1) <= pad ||
+            segmentToSegmentDistance(bl, tl, p0, p1) <= pad
+    }
+
+    fun isShapeInRect(shape: ShapeItem, rect: Rect2D): Boolean {
+        val bounds = Rect2D(
+            min(shape.startX, shape.endX),
+            min(shape.startY, shape.endY),
+            max(shape.startX, shape.endX),
+            max(shape.startY, shape.endY),
+        )
+        return bounds.intersects(rect)
+    }
+
+    /**
+     * Detects a back-and-forth scribble gesture ("Scribble to Erase") by counting sharp direction
+     * reversals along the stroke's dominant axis while staying compact in aspect/density.
+     */
+    fun isScribbleEraseGesture(points: List<Point2D>, minReversals: Int = 3): Boolean {
+        if (points.size < 10) return false
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        var totalPathLen = 0f
+        for (i in points.indices) {
+            val p = points[i]
+            if (p.x < minX) minX = p.x
+            if (p.y < minY) minY = p.y
+            if (p.x > maxX) maxX = p.x
+            if (p.y > maxY) maxY = p.y
+            if (i > 0) {
+                totalPathLen += hypot(
+                    (p.x - points[i - 1].x).toDouble(),
+                    (p.y - points[i - 1].y).toDouble(),
+                ).toFloat()
+            }
+        }
+        val boxW = (maxX - minX).coerceAtLeast(1f)
+        val boxH = (maxY - minY).coerceAtLeast(1f)
+        val diag = hypot(boxW.toDouble(), boxH.toDouble()).toFloat()
+        if (diag < 20f || totalPathLen < diag * 2.4f) return false
+
+        // Count significant direction reversals along X and Y independently
+        val minStep = max(diag * 0.08f, 6f)
+        var revX = 0
+        var lastDirX = 0
+        var anchorX = points[0].x
+        var revY = 0
+        var lastDirY = 0
+        var anchorY = points[0].y
+
+        for (i in 1 until points.size) {
+            val dx = points[i].x - anchorX
+            if (abs(dx) >= minStep) {
+                val dir = if (dx > 0f) 1 else -1
+                if (lastDirX != 0 && dir != lastDirX) revX++
+                lastDirX = dir
+                anchorX = points[i].x
+            }
+            val dy = points[i].y - anchorY
+            if (abs(dy) >= minStep) {
+                val dir = if (dy > 0f) 1 else -1
+                if (lastDirY != 0 && dir != lastDirY) revY++
+                lastDirY = dir
+                anchorY = points[i].y
+            }
+        }
+        return max(revX, revY) >= minReversals
     }
 
     fun extractVisibleSubStrokes(stroke: RawStrokeData): List<List<StrokeSamplePoint>> {

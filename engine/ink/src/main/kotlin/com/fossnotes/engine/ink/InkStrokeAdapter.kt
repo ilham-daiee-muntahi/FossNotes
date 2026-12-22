@@ -9,6 +9,7 @@ import com.fossnotes.core.model.RawStrokeData
 import com.fossnotes.core.model.StrokeSamplePoint
 import com.fossnotes.core.model.StrokeToolType
 import java.util.UUID
+import kotlin.math.abs
 
 /**
  * Android JNI adapter translating between Jetpack Ink [Stroke] objects and pure Kotlin
@@ -72,45 +73,94 @@ object InkStrokeAdapter {
             epsilon = raw.brushEpsilon,
         )
         val inkTool = raw.toolType.toInk()
+        val unitLengthCm = if (raw.strokeUnitLengthCm.isFinite() && raw.strokeUnitLengthCm > 0f) {
+            raw.strokeUnitLengthCm
+        } else {
+            StrokeInput.NO_STROKE_UNIT_LENGTH
+        }
         val result = ArrayList<Stroke>(subPolylines.size)
         for (poly in subPolylines) {
             if (poly.isEmpty()) continue
-            val batch = MutableStrokeInputBatch()
-            var lastTime = -1L
-            for (pt in poly) {
-                val safeTime = if (pt.elapsedTimeMs < lastTime) lastTime else pt.elapsedTimeMs
-                lastTime = safeTime
-                val safePressure = if (pt.pressure < 0f || !pt.pressure.isFinite()) {
-                    StrokeInput.NO_PRESSURE
-                } else {
-                    pt.pressure.coerceIn(0f, 1f)
-                }
-                val safeTilt = if (pt.tiltRadians < 0f || !pt.tiltRadians.isFinite()) {
-                    StrokeInput.NO_TILT
-                } else {
-                    pt.tiltRadians.coerceIn(0f, (Math.PI * 0.5).toFloat())
-                }
-                val twoPi = (Math.PI * 2.0).toFloat()
-                val safeOrientation = if (pt.orientationRadians < 0f || !pt.orientationRadians.isFinite()) {
-                    StrokeInput.NO_ORIENTATION
-                } else {
-                    ((pt.orientationRadians % twoPi) + twoPi) % twoPi
-                }
+            val built = buildSingleStroke(poly, brush, inkTool, unitLengthCm)
+            if (built != null) result.add(built)
+        }
+        return result
+    }
+
+    private fun buildSingleStroke(
+        poly: List<StrokeSamplePoint>,
+        brush: androidx.ink.brush.Brush,
+        inkTool: InputToolType,
+        unitLengthCm: Float,
+    ): Stroke? {
+        val baseTime = poly.first().elapsedTimeMs
+        val batch = MutableStrokeInputBatch()
+        var lastTime = -1L
+        var lastX = Float.NaN
+        var lastY = Float.NaN
+
+        for (pt in poly) {
+            if (!pt.x.isFinite() || !pt.y.isFinite()) continue
+            val rawRelTime = (pt.elapsedTimeMs - baseTime).coerceAtLeast(0L)
+            // Skip exact duplicate (x, y, t) points which Jetpack Ink rejects on split sub-strokes
+            if (lastTime >= 0L && abs(pt.x - lastX) < 1e-4f && abs(pt.y - lastY) < 1e-4f && rawRelTime <= lastTime) {
+                continue
+            }
+            val safeTime = if (lastTime < 0L) 0L else maxOf(rawRelTime, lastTime)
+            val safePressure = if (pt.pressure < 0f || !pt.pressure.isFinite()) {
+                StrokeInput.NO_PRESSURE
+            } else {
+                pt.pressure.coerceIn(0f, 1f)
+            }
+            val safeTilt = if (pt.tiltRadians < 0f || !pt.tiltRadians.isFinite()) {
+                StrokeInput.NO_TILT
+            } else {
+                pt.tiltRadians.coerceIn(0f, (Math.PI * 0.5).toFloat())
+            }
+            val twoPi = (Math.PI * 2.0).toFloat()
+            val safeOrientation = if (pt.orientationRadians < 0f || !pt.orientationRadians.isFinite()) {
+                StrokeInput.NO_ORIENTATION
+            } else {
+                ((pt.orientationRadians % twoPi) + twoPi) % twoPi
+            }
+            val added = runCatching {
                 batch.add(
                     type = inkTool,
                     x = pt.x,
                     y = pt.y,
                     elapsedTimeMillis = safeTime,
+                    strokeUnitLengthCm = unitLengthCm,
                     pressure = safePressure,
                     tiltRadians = safeTilt,
                     orientationRadians = safeOrientation,
                 )
-            }
-            if (!batch.isEmpty()) {
-                result.add(Stroke(brush = brush, inputs = batch))
+            }.isSuccess
+            if (added) {
+                lastTime = safeTime
+                lastX = pt.x
+                lastY = pt.y
             }
         }
-        return result
+        if (batch.isEmpty()) return null
+        return runCatching { Stroke(brush = brush, inputs = batch) }.getOrNull()
+            ?: runCatching {
+                // Fallback without tilt/orientation if mixed attributes caused validation failure
+                val fallback = MutableStrokeInputBatch()
+                var t = 0L
+                for (pt in poly) {
+                    if (!pt.x.isFinite() || !pt.y.isFinite()) continue
+                    runCatching {
+                        fallback.add(
+                            type = InputToolType.UNKNOWN,
+                            x = pt.x,
+                            y = pt.y,
+                            elapsedTimeMillis = t,
+                        )
+                    }
+                    t += 4L
+                }
+                if (fallback.isEmpty()) null else Stroke(brush = brush, inputs = fallback)
+            }.getOrNull()
     }
 
     private fun InputToolType.toModel(): StrokeToolType = when (this) {

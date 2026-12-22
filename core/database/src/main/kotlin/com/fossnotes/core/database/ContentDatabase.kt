@@ -132,6 +132,7 @@ data class TextBoxEntity(
     val backgroundColorArgb: Int,
     val createdAt: Long,
     val modifiedAt: Long,
+    val isLocked: Boolean = false,
 )
 
 @Entity(tableName = "images", indices = [Index(value = ["page_id"])])
@@ -167,6 +168,7 @@ data class ShapeEntity(
     val isDashed: Boolean,
     val tapeRevealed: Boolean,
     val createdAt: Long,
+    val lineStyle: String = "SOLID",
 )
 
 @Entity(tableName = "tables", indices = [Index(value = ["page_id"])])
@@ -184,6 +186,9 @@ data class TableEntity(
     val headerColorArgb: Int,
     val borderColorArgb: Int,
     val createdAt: Long,
+    val textColorArgb: Int = 0xFF1A1C1E.toInt(),
+    val fontSizeSp: Float = 14f,
+    val isLocked: Boolean = false,
 )
 
 @Entity(tableName = "quote_markups", indices = [Index(value = ["page_id"])])
@@ -517,7 +522,7 @@ interface DocumentSummaryDao {
         AudioStrokeSyncEntity::class,
         DocumentSummaryEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class ContentDatabase : RoomDatabase() {

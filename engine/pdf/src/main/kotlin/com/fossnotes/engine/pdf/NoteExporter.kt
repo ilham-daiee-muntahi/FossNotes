@@ -447,6 +447,45 @@ object NoteExporter {
                     cs.closePath()
                     cs.stroke()
                 }
+                ShapeKind.DOUBLE_ARROW -> {
+                    cs.moveTo(sx, sy)
+                    cs.lineTo(ex, ey)
+                    cs.stroke()
+                    val headLen = maxOf(8f, shape.strokeWidth * scale * 4.2f)
+                    val a1 = kotlin.math.atan2((ey - sy).toDouble(), (ex - sx).toDouble())
+                    cs.moveTo(ex, ey)
+                    cs.lineTo(ex - (headLen * cos(a1 - 0.52)).toFloat(), ey - (headLen * sin(a1 - 0.52)).toFloat())
+                    cs.moveTo(ex, ey)
+                    cs.lineTo(ex - (headLen * cos(a1 + 0.52)).toFloat(), ey - (headLen * sin(a1 + 0.52)).toFloat())
+                    val a2 = kotlin.math.atan2((sy - ey).toDouble(), (sx - ex).toDouble())
+                    cs.moveTo(sx, sy)
+                    cs.lineTo(sx - (headLen * cos(a2 - 0.52)).toFloat(), sy - (headLen * sin(a2 - 0.52)).toFloat())
+                    cs.moveTo(sx, sy)
+                    cs.lineTo(sx - (headLen * cos(a2 + 0.52)).toFloat(), sy - (headLen * sin(a2 + 0.52)).toFloat())
+                    cs.stroke()
+                }
+                ShapeKind.DIAMOND -> {
+                    val cx = (sx + ex) * 0.5f
+                    val cy = (sy + ey) * 0.5f
+                    cs.moveTo(cx, maxOf(sy, ey))
+                    cs.lineTo(maxOf(sx, ex), cy)
+                    cs.lineTo(cx, minOf(sy, ey))
+                    cs.lineTo(minOf(sx, ex), cy)
+                    cs.closePath()
+                    cs.stroke()
+                }
+                ShapeKind.CURVED_LINE, ShapeKind.PLUS, ShapeKind.PENTAGON, ShapeKind.TRAPEZOID,
+                ShapeKind.CLOUD, ShapeKind.STAR, ShapeKind.HEART,
+                ShapeKind.CUBE_3D, ShapeKind.CYLINDER_3D, ShapeKind.CONE_3D,
+                ShapeKind.HEMISPHERE_TOP_3D, ShapeKind.HEMISPHERE_BOTTOM_3D,
+                -> {
+                    val rx = minOf(sx, ex)
+                    val ry = minOf(sy, ey)
+                    val rw = kotlin.math.abs(ex - sx)
+                    val rh = kotlin.math.abs(ey - sy)
+                    cs.addRect(rx, ry, rw, rh)
+                    cs.stroke()
+                }
             }
         }
 

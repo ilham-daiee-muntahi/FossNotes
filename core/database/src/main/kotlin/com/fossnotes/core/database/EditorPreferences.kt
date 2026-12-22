@@ -12,7 +12,11 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.fossnotes.core.model.AddPageMode
 import com.fossnotes.core.model.AppDisplayTheme
 import com.fossnotes.core.model.EraserMode
+import com.fossnotes.core.model.HighlighterTipStyle
+import com.fossnotes.core.model.LassoMode
 import com.fossnotes.core.model.PageNumberPosition
+import com.fossnotes.core.model.PencilMode
+import com.fossnotes.core.model.StrokeLineStyle
 import com.fossnotes.core.model.TextSelectionMode
 import com.fossnotes.core.model.ToolbarItemId
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -26,11 +30,38 @@ private val Context.editorDataStore: DataStore<Preferences> by preferencesDataSt
 data class EditorSettings(
     val stylusOnlyMode: Boolean = false,
     val darkCanvasInversion: Boolean = false,
-    val eraserMode: EraserMode = EraserMode.PIXEL,
+    // Eraser settings
+    val eraserMode: EraserMode = EraserMode.STROKE,
     val eraseHighlighterOnly: Boolean = false,
-    val eraserRadiusPx: Float = 24f,
+    val eraseTapeOnly: Boolean = false,
+    val eraserRadiusPx: Float = 28f,
+    val holdToErase: Boolean = false,
+    val holdToEraseSensitivity: Float = 0.5f,
+    val scribbleToErase: Boolean = false,
+    // Writing / Drawing / Highlighting settings
+    val strokeLineStyle: StrokeLineStyle = StrokeLineStyle.SOLID,
+    val fountainPressureSensitivity: Float = 1.0f,
+    val fountainInkFlow: Float = 0.6f,
+    val strokeStability: Float = 0.5f,
+    val calligraphyNibAngleDeg: Float = -35f,
+    val calligraphyNibWidthRatio: Float = 0.10f,
+    val pencilMode: PencilMode = PencilMode.PENCIL,
+    val highlighterTipStyle: HighlighterTipStyle = HighlighterTipStyle.FLAT,
+    val highlighterStraightLine: Boolean = false,
+    val autoShapeRecognition: Boolean = false,
+    // Lasso settings
+    val lassoMode: LassoMode = LassoMode.FREE,
+    val lassoIncludeShapes: Boolean = true,
+    val lassoIncludeTextBoxes: Boolean = true,
+    val lassoIncludeImages: Boolean = true,
+    // Shape settings
+    val shapeLineStyle: StrokeLineStyle = StrokeLineStyle.SOLID,
+    val shapeFillEnabled: Boolean = false,
+    val shapeStrokeWidth: Float = 2.5f,
+    // Favorite tools set (names of ToolKind)
+    val favoriteToolNames: Set<String> = emptySet(),
+    // Gesture & Page settings
     val undoGestureEnabled: Boolean = true,
-    // Page settings
     val addPageMode: AddPageMode = AddPageMode.SWIPE_UP,
     val pageNumberPosition: PageNumberPosition = PageNumberPosition.NORMAL,
     val textSelectionMode: TextSelectionMode = TextSelectionMode.FINGER_ONLY,
@@ -68,7 +99,33 @@ class EditorPreferences @Inject constructor(
         val DARK_INVERSION = booleanPreferencesKey("dark_canvas_inversion")
         val ERASER_MODE = stringPreferencesKey("eraser_mode")
         val ERASE_HIGHLIGHTER_ONLY = booleanPreferencesKey("erase_highlighter_only")
+        val ERASE_TAPE_ONLY = booleanPreferencesKey("erase_tape_only")
         val ERASER_RADIUS_PX = floatPreferencesKey("eraser_radius_px")
+        val HOLD_TO_ERASE = booleanPreferencesKey("hold_to_erase")
+        val HOLD_TO_ERASE_SENSITIVITY = floatPreferencesKey("hold_to_erase_sensitivity")
+        val SCRIBBLE_TO_ERASE = booleanPreferencesKey("scribble_to_erase")
+
+        val STROKE_LINE_STYLE = stringPreferencesKey("stroke_line_style")
+        val FOUNTAIN_PRESSURE = floatPreferencesKey("fountain_pressure_sensitivity")
+        val FOUNTAIN_INK_FLOW = floatPreferencesKey("fountain_ink_flow")
+        val STROKE_STABILITY = floatPreferencesKey("stroke_stability")
+        val CALLIGRAPHY_NIB_ANGLE = floatPreferencesKey("calligraphy_nib_angle")
+        val CALLIGRAPHY_NIB_WIDTH = floatPreferencesKey("calligraphy_nib_width")
+        val PENCIL_MODE = stringPreferencesKey("pencil_mode")
+        val HIGHLIGHTER_TIP = stringPreferencesKey("highlighter_tip_style")
+        val HIGHLIGHTER_STRAIGHT_LINE = booleanPreferencesKey("highlighter_straight_line")
+        val AUTO_SHAPE_RECOGNITION = booleanPreferencesKey("auto_shape_recognition")
+
+        val LASSO_MODE = stringPreferencesKey("lasso_mode")
+        val LASSO_INC_SHAPES = booleanPreferencesKey("lasso_inc_shapes")
+        val LASSO_INC_TEXT = booleanPreferencesKey("lasso_inc_text")
+        val LASSO_INC_IMAGES = booleanPreferencesKey("lasso_inc_images")
+
+        val SHAPE_LINE_STYLE = stringPreferencesKey("shape_line_style")
+        val SHAPE_FILL_ENABLED = booleanPreferencesKey("shape_fill_enabled")
+        val SHAPE_STROKE_WIDTH = floatPreferencesKey("shape_stroke_width")
+        val FAVORITE_TOOLS = stringPreferencesKey("favorite_tools")
+
         val UNDO_GESTURE = booleanPreferencesKey("undo_gesture_enabled")
 
         val ADD_PAGE_MODE = stringPreferencesKey("add_page_mode")
@@ -107,13 +164,47 @@ class EditorPreferences @Inject constructor(
             rawToolbar.split(",").mapNotNull { runCatching { ToolbarItemId.valueOf(it) }.getOrNull() }
                 .ifEmpty { ToolbarItemId.DEFAULT_ORDER }
         }
+        val favTools = prefs[Keys.FAVORITE_TOOLS]
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            ?: emptySet()
+
         EditorSettings(
             stylusOnlyMode = prefs[Keys.STYLUS_ONLY] ?: false,
             darkCanvasInversion = prefs[Keys.DARK_INVERSION] ?: false,
             eraserMode = prefs[Keys.ERASER_MODE]?.let { runCatching { EraserMode.valueOf(it) }.getOrNull() }
-                ?: EraserMode.PIXEL,
+                ?: EraserMode.STROKE,
             eraseHighlighterOnly = prefs[Keys.ERASE_HIGHLIGHTER_ONLY] ?: false,
-            eraserRadiusPx = prefs[Keys.ERASER_RADIUS_PX] ?: 24f,
+            eraseTapeOnly = prefs[Keys.ERASE_TAPE_ONLY] ?: false,
+            eraserRadiusPx = prefs[Keys.ERASER_RADIUS_PX] ?: 28f,
+            holdToErase = prefs[Keys.HOLD_TO_ERASE] ?: false,
+            holdToEraseSensitivity = prefs[Keys.HOLD_TO_ERASE_SENSITIVITY] ?: 0.5f,
+            scribbleToErase = prefs[Keys.SCRIBBLE_TO_ERASE] ?: false,
+            strokeLineStyle = prefs[Keys.STROKE_LINE_STYLE]?.let { runCatching { StrokeLineStyle.valueOf(it) }.getOrNull() }
+                ?: StrokeLineStyle.SOLID,
+            fountainPressureSensitivity = prefs[Keys.FOUNTAIN_PRESSURE] ?: 1.0f,
+            fountainInkFlow = prefs[Keys.FOUNTAIN_INK_FLOW] ?: 0.6f,
+            strokeStability = prefs[Keys.STROKE_STABILITY] ?: 0.5f,
+            calligraphyNibAngleDeg = prefs[Keys.CALLIGRAPHY_NIB_ANGLE] ?: -35f,
+            calligraphyNibWidthRatio = prefs[Keys.CALLIGRAPHY_NIB_WIDTH] ?: 0.10f,
+            pencilMode = prefs[Keys.PENCIL_MODE]?.let { runCatching { PencilMode.valueOf(it) }.getOrNull() }
+                ?: PencilMode.PENCIL,
+            highlighterTipStyle = prefs[Keys.HIGHLIGHTER_TIP]?.let { runCatching { HighlighterTipStyle.valueOf(it) }.getOrNull() }
+                ?: HighlighterTipStyle.FLAT,
+            highlighterStraightLine = prefs[Keys.HIGHLIGHTER_STRAIGHT_LINE] ?: false,
+            autoShapeRecognition = prefs[Keys.AUTO_SHAPE_RECOGNITION] ?: false,
+            lassoMode = prefs[Keys.LASSO_MODE]?.let { runCatching { LassoMode.valueOf(it) }.getOrNull() }
+                ?: LassoMode.FREE,
+            lassoIncludeShapes = prefs[Keys.LASSO_INC_SHAPES] ?: true,
+            lassoIncludeTextBoxes = prefs[Keys.LASSO_INC_TEXT] ?: true,
+            lassoIncludeImages = prefs[Keys.LASSO_INC_IMAGES] ?: true,
+            shapeLineStyle = prefs[Keys.SHAPE_LINE_STYLE]?.let { runCatching { StrokeLineStyle.valueOf(it) }.getOrNull() }
+                ?: StrokeLineStyle.SOLID,
+            shapeFillEnabled = prefs[Keys.SHAPE_FILL_ENABLED] ?: false,
+            shapeStrokeWidth = prefs[Keys.SHAPE_STROKE_WIDTH] ?: 2.5f,
+            favoriteToolNames = favTools,
             undoGestureEnabled = prefs[Keys.UNDO_GESTURE] ?: true,
             addPageMode = prefs[Keys.ADD_PAGE_MODE]?.let { runCatching { AddPageMode.valueOf(it) }.getOrNull() }
                 ?: AddPageMode.SWIPE_UP,
@@ -169,8 +260,105 @@ class EditorPreferences @Inject constructor(
         context.editorDataStore.edit { it[Keys.ERASE_HIGHLIGHTER_ONLY] = enabled }
     }
 
+    suspend fun setEraseTapeOnly(enabled: Boolean) {
+        context.editorDataStore.edit { it[Keys.ERASE_TAPE_ONLY] = enabled }
+    }
+
     suspend fun setEraserRadius(radiusPx: Float) {
         context.editorDataStore.edit { it[Keys.ERASER_RADIUS_PX] = radiusPx.coerceIn(8f, 96f) }
+    }
+
+    suspend fun setHoldToErase(enabled: Boolean) {
+        context.editorDataStore.edit { it[Keys.HOLD_TO_ERASE] = enabled }
+    }
+
+    suspend fun setHoldToEraseSensitivity(value: Float) {
+        context.editorDataStore.edit { it[Keys.HOLD_TO_ERASE_SENSITIVITY] = value.coerceIn(0f, 1f) }
+    }
+
+    suspend fun setScribbleToErase(enabled: Boolean) {
+        context.editorDataStore.edit { it[Keys.SCRIBBLE_TO_ERASE] = enabled }
+    }
+
+    suspend fun setStrokeLineStyle(style: StrokeLineStyle) {
+        context.editorDataStore.edit { it[Keys.STROKE_LINE_STYLE] = style.name }
+    }
+
+    suspend fun setFountainPressureSensitivity(value: Float) {
+        context.editorDataStore.edit { it[Keys.FOUNTAIN_PRESSURE] = value.coerceIn(0f, 1f) }
+    }
+
+    suspend fun setFountainInkFlow(value: Float) {
+        context.editorDataStore.edit { it[Keys.FOUNTAIN_INK_FLOW] = value.coerceIn(0f, 1f) }
+    }
+
+    suspend fun setStrokeStability(value: Float) {
+        context.editorDataStore.edit { it[Keys.STROKE_STABILITY] = value.coerceIn(0f, 1f) }
+    }
+
+    suspend fun setCalligraphyNibAngle(deg: Float) {
+        context.editorDataStore.edit { it[Keys.CALLIGRAPHY_NIB_ANGLE] = deg.coerceIn(-90f, 90f) }
+    }
+
+    suspend fun setCalligraphyNibWidthRatio(ratio: Float) {
+        context.editorDataStore.edit { it[Keys.CALLIGRAPHY_NIB_WIDTH] = ratio.coerceIn(0.05f, 1f) }
+    }
+
+    suspend fun setPencilMode(mode: PencilMode) {
+        context.editorDataStore.edit { it[Keys.PENCIL_MODE] = mode.name }
+    }
+
+    suspend fun setHighlighterTipStyle(style: HighlighterTipStyle) {
+        context.editorDataStore.edit { it[Keys.HIGHLIGHTER_TIP] = style.name }
+    }
+
+    suspend fun setHighlighterStraightLine(enabled: Boolean) {
+        context.editorDataStore.edit { it[Keys.HIGHLIGHTER_STRAIGHT_LINE] = enabled }
+    }
+
+    suspend fun setAutoShapeRecognition(enabled: Boolean) {
+        context.editorDataStore.edit { it[Keys.AUTO_SHAPE_RECOGNITION] = enabled }
+    }
+
+    suspend fun setLassoMode(mode: LassoMode) {
+        context.editorDataStore.edit { it[Keys.LASSO_MODE] = mode.name }
+    }
+
+    suspend fun setLassoIncludeShapes(enabled: Boolean) {
+        context.editorDataStore.edit { it[Keys.LASSO_INC_SHAPES] = enabled }
+    }
+
+    suspend fun setLassoIncludeTextBoxes(enabled: Boolean) {
+        context.editorDataStore.edit { it[Keys.LASSO_INC_TEXT] = enabled }
+    }
+
+    suspend fun setLassoIncludeImages(enabled: Boolean) {
+        context.editorDataStore.edit { it[Keys.LASSO_INC_IMAGES] = enabled }
+    }
+
+    suspend fun setShapeLineStyle(style: StrokeLineStyle) {
+        context.editorDataStore.edit { it[Keys.SHAPE_LINE_STYLE] = style.name }
+    }
+
+    suspend fun setShapeFillEnabled(enabled: Boolean) {
+        context.editorDataStore.edit { it[Keys.SHAPE_FILL_ENABLED] = enabled }
+    }
+
+    suspend fun setShapeStrokeWidth(width: Float) {
+        context.editorDataStore.edit { it[Keys.SHAPE_STROKE_WIDTH] = width.coerceIn(1f, 24f) }
+    }
+
+    suspend fun toggleFavoriteTool(toolName: String) {
+        context.editorDataStore.edit { prefs ->
+            val current = prefs[Keys.FAVORITE_TOOLS]
+                ?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toMutableSet()
+                ?: mutableSetOf()
+            if (toolName in current) current.remove(toolName) else current.add(toolName)
+            prefs[Keys.FAVORITE_TOOLS] = current.joinToString(",")
+        }
     }
 
     suspend fun setUndoGestureEnabled(enabled: Boolean) {

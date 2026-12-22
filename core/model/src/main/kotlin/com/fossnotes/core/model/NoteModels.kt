@@ -5,8 +5,9 @@ import kotlin.math.roundToInt
 
 @Serializable
 enum class ToolKind(val displayName: String, val isInkTool: Boolean) {
-    FOUNTAIN("Fountain", true),
-    BALLPOINT("Ballpoint", true),
+    FOUNTAIN("Fountain Pen", true),
+    CALLIGRAPHY("Calligraphy Pen", true),
+    BALLPOINT("Ballpoint Pen", true),
     PENCIL("Pencil", true),
     HIGHLIGHTER("Highlighter", true),
     DASHED("Dashed", true),
@@ -14,7 +15,7 @@ enum class ToolKind(val displayName: String, val isInkTool: Boolean) {
     LASSO("Lasso", false),
     HAND("Pan", false),
     TEXT_BOX("Text Box", false),
-    SHAPE("Shape", false),
+    SHAPE("Lines & Shapes", false),
     STUDY_TAPE("Tape", false),
     SNIP_LINK("Snip & Link", false),
     CIRCLE_ASK("Circle to Ask", false),
@@ -25,6 +26,33 @@ enum class ToolKind(val displayName: String, val isInkTool: Boolean) {
 enum class EraserMode(val displayName: String) {
     PIXEL("Pixel"),
     STROKE("Stroke"),
+    SELECTION("Selection"),
+}
+
+@Serializable
+enum class StrokeLineStyle(val displayName: String) {
+    SOLID("Solid"),
+    DASHED("Dashed"),
+    DOTTED("Dotted"),
+}
+
+@Serializable
+enum class PencilMode(val displayName: String) {
+    PENCIL("Pencil"),
+    RAINBOW("Rainbow"),
+}
+
+@Serializable
+enum class HighlighterTipStyle(val displayName: String) {
+    FLAT("Flat-tip"),
+    ROUND("Round-tip"),
+}
+
+@Serializable
+enum class LassoMode(val displayName: String) {
+    FREE("Free"),
+    RECT("Rect"),
+    SNIP("Snip"),
 }
 
 @Serializable
@@ -216,8 +244,10 @@ data class RawStrokeData(
 
     companion object {
         const val BRUSH_FOUNTAIN = "fossnotes-fountain-v1"
+        const val BRUSH_CALLIGRAPHY = "fossnotes-calligraphy-v1"
         const val BRUSH_BALLPOINT = "fossnotes-ballpoint-v1"
         const val BRUSH_PENCIL = "fossnotes-pencil-v1"
+        const val BRUSH_RAINBOW_PENCIL = "fossnotes-rainbow-pencil-v1"
         const val BRUSH_HIGHLIGHTER = "fossnotes-highlighter-v1"
         const val BRUSH_DASHED = "fossnotes-dashed-v1"
     }
