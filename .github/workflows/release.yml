@@ -72,12 +72,22 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ steps.stage_debug.outputs.tag }}"
-          TITLE="${{ github.event.inputs.title || format('FossNotes {0}', steps.stage_debug.outputs.tag) }}"
+          PRERELEASE_FLAG=""
+          DEFAULT_TITLE="FossNotes ${TAG}"
+          if [[ "${TAG}" == *-beta* || "${TAG}" == *-alpha* || "${TAG}" == *-rc* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+            DEFAULT_TITLE="FossNotes ${TAG} (Beta)"
+          fi
+          TITLE="${{ github.event.inputs.title }}"
+          if [[ -z "${TITLE}" ]]; then
+            TITLE="${DEFAULT_TITLE}"
+          fi
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" dist/*.apk --clobber
           else
             gh release create "${TAG}" dist/*.apk \
               --target "${{ github.sha }}" \
               --title "${TITLE}" \
+              ${PRERELEASE_FLAG} \
               --generate-notes
           fi
