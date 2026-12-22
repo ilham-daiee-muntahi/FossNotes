@@ -909,13 +909,21 @@ fun BookshelfScreen(
                         }
                     }
                 } else if (state.isGridMode) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 136.dp),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f),
+                    androidx.compose.foundation.layout.BoxWithConstraints(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
                     ) {
+                        val gridCells = if (maxWidth < 600.dp) {
+                            GridCells.Fixed(2)
+                        } else {
+                            GridCells.Adaptive(minSize = 156.dp)
+                        }
+                        LazyVerticalGrid(
+                            columns = gridCells,
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
                         items(folders, key = { "f_${it.id}" }) { folder ->
                             FolderCard(
                                 folder = folder,
@@ -947,6 +955,7 @@ fun BookshelfScreen(
                                 onDeleteForever = { viewModel.deleteNoteForever(note.id) },
                             )
                         }
+                    }
                     }
                 } else {
                     LazyColumn(

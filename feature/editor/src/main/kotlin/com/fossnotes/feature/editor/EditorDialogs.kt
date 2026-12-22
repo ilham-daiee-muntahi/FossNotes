@@ -1109,6 +1109,29 @@ fun PageOverviewSheet(
                         }
                     }
 
+                    OverviewTab.ANNOTATIONS -> {
+                        val allQuotes = state.pages.flatMapIndexed { idx, p ->
+                            state.richElementsByPage[p.id]?.quotes.orEmpty().map { idx to it }
+                        }
+                        if (allQuotes.isEmpty()) {
+                            Text("No annotations or comments yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            allQuotes.forEach { (idx, q) ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    tonalElevation = 1.dp,
+                                    modifier = Modifier.fillMaxWidth().clickable { onJumpPage(idx); onDismiss() },
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text("Page ${idx + 1} · ${q.kind.displayName}", fontWeight = FontWeight.Medium)
+                                        if (q.quotedText.isNotBlank()) Text(q.quotedText, style = MaterialTheme.typography.bodySmall)
+                                        if (q.noteComment.isNotBlank()) Text(q.noteComment, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     OverviewTab.AUDIO -> {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = onToggleRecordAudio) {

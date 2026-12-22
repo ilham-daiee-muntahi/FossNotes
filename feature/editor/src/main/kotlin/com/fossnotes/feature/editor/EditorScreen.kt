@@ -573,6 +573,19 @@ fun EditorScreen(
                                                 newHoldToErase = state.settings.holdToErase,
                                                 newHoldToEraseSensitivity = state.settings.holdToEraseSensitivity,
                                                 newScribbleToErase = state.settings.scribbleToErase,
+                                                newStrokeLineStyle = state.settings.strokeLineStyle,
+                                                newStrokeStability = state.settings.strokeStability,
+                                                newPencilMode = state.settings.pencilMode,
+                                                newHighlighterTipStyle = state.settings.highlighterTipStyle,
+                                                newHighlighterStraightLine = state.settings.highlighterStraightLine,
+                                                newAutoShapeRecognition = state.settings.autoShapeRecognition,
+                                                newLassoMode = state.settings.lassoMode,
+                                                newLassoIncludeShapes = state.settings.lassoIncludeShapes,
+                                                newLassoIncludeTextBoxes = state.settings.lassoIncludeTextBoxes,
+                                                newLassoIncludeImages = state.settings.lassoIncludeImages,
+                                                newShapeLineStyle = state.settings.shapeLineStyle,
+                                                newShapeFillEnabled = state.settings.shapeFillEnabled,
+                                                newShapeStrokeWidth = state.settings.shapeStrokeWidth,
                                             )
                                             view.setEditorOptions(
                                                 darkInversion = state.settings.darkCanvasInversion,
@@ -606,27 +619,79 @@ fun EditorScreen(
                     }
                 }
 
-                // Floating Bottom-Left Collapsible Pen Box Dock (matches Screenshots 3 & 4)
+                // Contextual on-canvas tool hints (Section 6 & Section 8)
+                val canvasHint = when (state.activeTool) {
+                    ToolKind.TEXT_BOX -> "Tap to insert text"
+                    ToolKind.SHAPE -> "Long-press with one finger to select"
+                    else -> null
+                }
+                if (canvasHint != null && !state.focusMode && !state.readingMode) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surfacePopover.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, colors.pillBorder),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 12.dp),
+                    ) {
+                        Text(
+                            text = canvasHint,
+                            fontSize = 12.sp,
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+
+                // Floating Left-Side Collapsible Vertical Tool Dock & Popovers (Sections 2–6)
                 if (!state.focusMode && !state.readingMode && !state.isLoading && state.noteMeta != null) {
+                    val popoverCallbacks = remember(viewModel, canvasRef, state.currentPage) {
+                        ToolPopoverCallbacks(
+                            onSelectColor = viewModel::updateActivePresetColor,
+                            onSelectWidth = viewModel::updateActivePresetWidth,
+                            onSetStrokeLineStyle = viewModel::setStrokeLineStyle,
+                            onSetFountainPressure = viewModel::setFountainPressureSensitivity,
+                            onSetFountainInkFlow = viewModel::setFountainInkFlow,
+                            onSetStrokeStability = viewModel::setStrokeStability,
+                            onSetCalligraphyNibAngle = viewModel::setCalligraphyNibAngle,
+                            onSetCalligraphyNibWidth = viewModel::setCalligraphyNibWidth,
+                            onSetPencilMode = viewModel::setPencilMode,
+                            onSetHighlighterTipStyle = viewModel::setHighlighterTipStyle,
+                            onToggleHighlighterStraightLine = viewModel::toggleHighlighterStraightLine,
+                            onToggleAutoShapeRecognition = viewModel::toggleAutoShapeRecognition,
+                            onSetEraserMode = viewModel::setEraserMode,
+                            onSetEraserRadius = viewModel::setEraserRadius,
+                            onToggleEraseHighlighterOnly = viewModel::toggleEraseHighlighterOnly,
+                            onToggleEraseTapeOnly = viewModel::toggleEraseTapeOnly,
+                            onToggleHoldToErase = viewModel::toggleHoldToErase,
+                            onSetHoldToEraseSensitivity = viewModel::setHoldToEraseSensitivity,
+                            onToggleScribbleToErase = viewModel::toggleScribbleToErase,
+                            onClearCurrentPage = {
+                                val pageId = viewModel.uiState.value.currentPage?.id ?: return@ToolPopoverCallbacks
+                                canvasRef?.clearPageStrokes(pageId)
+                                viewModel.clearPageRichElements(pageId)
+                            },
+                            onSetLassoMode = viewModel::setLassoMode,
+                            onToggleLassoIncludeShapes = viewModel::toggleLassoIncludeShapes,
+                            onToggleLassoIncludeTextBoxes = viewModel::toggleLassoIncludeTextBoxes,
+                            onToggleLassoIncludeImages = viewModel::toggleLassoIncludeImages,
+                            onSelectShapeKind = viewModel::selectShapeKind,
+                            onSetShapeLineStyle = viewModel::setShapeLineStyle,
+                            onToggleShapeFillEnabled = viewModel::toggleShapeFillEnabled,
+                            onSetShapeStrokeWidth = viewModel::setShapeStrokeWidth,
+                            onToggleFavoriteTool = viewModel::toggleFavoriteTool,
+                        )
+                    }
                     CollapsiblePenBoxDock(
                         state = state,
                         expanded = penDockExpanded,
                         onExpandedChange = { penDockExpanded = it },
                         onSelectTool = viewModel::selectTool,
-                        onSelectColor = viewModel::updateActivePresetColor,
-                        onSelectWidth = viewModel::updateActivePresetWidth,
-                        onSelectWidthIndex = viewModel::selectActivePresetWidthIndex,
-                        onCycleWidthIndex = viewModel::cycleActivePresetWidthIndex,
-                        onSetEraserMode = viewModel::setEraserMode,
-                        onToggleEraseHighlighterOnly = viewModel::toggleEraseHighlighterOnly,
-                        onSetEraserRadius = viewModel::setEraserRadius,
-                        onSelectShapeKind = viewModel::selectShapeKind,
-                        onSelectAnnotationStyle = viewModel::selectAnnotationStyle,
-                        onOpenWordLookup = { showWordStudyDialog = true },
-                        onOpenFullPenSheet = { showPenBoxSheet = true },
+                        popoverCallbacks = popoverCallbacks,
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(start = 16.dp, bottom = 14.dp)
+                            .padding(start = 12.dp, bottom = 18.dp)
                             .navigationBarsPadding(),
                     )
                 }
@@ -761,43 +826,35 @@ fun EditorScreen(
                     }
                 }
 
-                // Auto-fading Page Counter Pill (respects PageNumberPosition; hidden when idle)
-                if (state.content?.unboundedNote == false && state.settings.pageNumberPosition != PageNumberPosition.HIDDEN) {
-                    val align = if (state.settings.pageNumberPosition == PageNumberPosition.REVERSED) {
-                        Alignment.BottomStart
-                    } else {
-                        Alignment.BottomEnd
-                    }
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showPageBadge,
-                        enter = fadeIn(),
-                        exit = fadeOut(),
+                // Right-Edge Docked Floating Page Number Indicator Badge (Section 2)
+                if (state.content?.unboundedNote == false &&
+                    state.pages.isNotEmpty() &&
+                    state.settings.pageNumberPosition != PageNumberPosition.HIDDEN
+                ) {
+                    val isLeft = state.settings.pageNumberPosition == PageNumberPosition.REVERSED
+                    Surface(
+                        shape = if (isLeft) {
+                            RoundedCornerShape(topEnd = 14.dp, bottomEnd = 14.dp)
+                        } else {
+                            RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp)
+                        },
+                        color = colors.surfaceBar.copy(alpha = 0.90f),
+                        border = BorderStroke(1.dp, colors.pillBorder),
+                        shadowElevation = 4.dp,
                         modifier = Modifier
-                            .align(align)
-                            .navigationBarsPadding()
-                            .padding(
-                                start = if (align == Alignment.BottomStart) 76.dp else 16.dp,
-                                end = 16.dp,
-                                bottom = 16.dp,
-                            ),
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = colors.surfacePopover.copy(alpha = 0.94f),
-                            border = BorderStroke(1.dp, colors.pillBorder),
-                            shadowElevation = 4.dp,
-                            modifier = Modifier.clickable {
+                            .align(if (isLeft) Alignment.CenterStart else Alignment.CenterEnd)
+                            .clickable {
                                 overviewInitialTab = OverviewTab.PAGES
                                 showOverviewSheet = true
                             },
-                        ) {
-                            Text(
-                                text = "${state.currentPageIndex + 1} / ${state.pages.size}",
-                                fontSize = 12.sp,
-                                color = colors.textPrimary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
-                        }
+                    ) {
+                        Text(
+                            text = if (showPageBadge) "${state.currentPageIndex + 1}/${state.pages.size}" else "${state.currentPageIndex + 1}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textPrimary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
                     }
                 }
 

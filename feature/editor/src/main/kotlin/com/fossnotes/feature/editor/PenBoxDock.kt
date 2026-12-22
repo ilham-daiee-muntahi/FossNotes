@@ -2,25 +2,21 @@ package com.fossnotes.feature.editor
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -29,12 +25,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -55,87 +51,79 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.fossnotes.core.designsystem.ColorSwatchPicker
-import com.fossnotes.core.designsystem.InkColorPalette
-import com.fossnotes.core.designsystem.NoteinIcons
 import com.fossnotes.core.designsystem.NoteinTheme
-import com.fossnotes.core.designsystem.StrokeWidthSlider
-import com.fossnotes.core.model.EraserMode
 import com.fossnotes.core.model.PenPreset
-import com.fossnotes.core.model.QuoteMarkupKind
-import com.fossnotes.core.model.ShapeKind
 import com.fossnotes.core.model.ToolKind
+import java.util.Locale
 
 private val DockTools: List<ToolKind> = listOf(
     ToolKind.FOUNTAIN,
-    ToolKind.ANNOTATION,
+    ToolKind.CALLIGRAPHY,
     ToolKind.BALLPOINT,
     ToolKind.PENCIL,
     ToolKind.HIGHLIGHTER,
     ToolKind.ERASER,
     ToolKind.LASSO,
-    ToolKind.DASHED,
-    ToolKind.STUDY_TAPE,
     ToolKind.SHAPE,
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CollapsiblePenBoxDock(
     state: EditorUiState,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     onSelectTool: (ToolKind) -> Unit,
-    onSelectColor: (Int) -> Unit,
-    onSelectWidth: (Float) -> Unit,
-    onSelectWidthIndex: (Int) -> Unit,
-    onCycleWidthIndex: () -> Unit,
-    onSetEraserMode: (EraserMode) -> Unit,
-    onToggleEraseHighlighterOnly: () -> Unit,
-    onSetEraserRadius: (Float) -> Unit,
-    onSelectShapeKind: (ShapeKind) -> Unit,
-    onSelectAnnotationStyle: (QuoteMarkupKind, Int) -> Unit,
-    onOpenWordLookup: () -> Unit,
-    onOpenFullPenSheet: () -> Unit,
+    popoverCallbacks: ToolPopoverCallbacks,
     modifier: Modifier = Modifier,
 ) {
     val colors = NoteinTheme.colors
-    var showInlineConfig by remember { mutableStateOf(false) }
+    var showToolPopover by remember { mutableStateOf(false) }
 
     val activePreset: PenPreset? = state.activePreset
-    val indicatorColor = remember(state.activeTool, state.presets, state.activeAnnotationColorArgb) {
-        when (state.activeTool) {
-            ToolKind.ERASER -> Color(0xFFF2918B)
-            ToolKind.LASSO -> Color(0xFFD0D4DC)
-            ToolKind.STUDY_TAPE -> Color(0xFF8EB3F5)
-            ToolKind.SHAPE -> Color(0xFFD93829)
-            ToolKind.ANNOTATION -> Color(state.activeAnnotationColorArgb or 0xFF000000.toInt())
-            ToolKind.HIGHLIGHTER -> Color(
-                state.presets.firstOrNull { it.toolKind == ToolKind.HIGHLIGHTER }?.activeColorArgb ?: 0xFFF5BE18.toInt(),
-            )
-            else -> Color(
-                state.presets.firstOrNull { it.toolKind == state.activeTool }?.activeColorArgb ?: 0xFFF5BE18.toInt(),
-            )
-        }
-    }
-
     fun presetColorFor(tool: ToolKind, fallback: Int): Color {
         val argb = state.presets.firstOrNull { it.toolKind == tool }?.activeColorArgb ?: fallback
         return Color(argb)
     }
 
+    val indicatorColor = remember(state.activeTool, state.presets, state.settings.shapeFillEnabled) {
+        when (state.activeTool) {
+            ToolKind.ERASER -> Color(0xFFF2918B)
+            ToolKind.LASSO -> Color(0xFFD0D4DC)
+            ToolKind.SHAPE -> Color(
+                state.presets.firstOrNull { it.toolKind == ToolKind.FOUNTAIN }?.activeColorArgb ?: 0xFF3E7BFA.toInt(),
+            )
+            else -> Color(
+                state.presets.firstOrNull { it.toolKind == state.activeTool }?.activeColorArgb ?: 0xFFE5E7EB.toInt(),
+            )
+        }
+    }
+
+    val thicknessReadout = remember(state.activeTool, activePreset, state.settings.eraserRadiusPx, state.settings.shapeStrokeWidth, state.settings.lassoMode) {
+        when (state.activeTool) {
+            ToolKind.FOUNTAIN -> String.format(Locale.US, "%.1f", ((activePreset?.activeWidth ?: 4f) / 8f).coerceIn(0.1f, 10f))
+            ToolKind.CALLIGRAPHY -> String.format(Locale.US, "%.1f", ((activePreset?.activeWidth ?: 8f) / 5.3f).coerceIn(0.2f, 10f))
+            ToolKind.BALLPOINT, ToolKind.PENCIL -> String.format(Locale.US, "%.1f", ((activePreset?.activeWidth ?: 2.4f) / 12f).coerceIn(0.1f, 6f))
+            ToolKind.HIGHLIGHTER -> String.format(Locale.US, "%.1f", ((activePreset?.activeWidth ?: 16f) / 16f).coerceIn(0.5f, 4f))
+            ToolKind.ERASER -> "${(((state.settings.eraserRadiusPx - 10f) / 10f + 1f).toInt()).coerceIn(1, 6)}"
+            ToolKind.SHAPE -> String.format(Locale.US, "%.1f", (state.settings.shapeStrokeWidth / 12f).coerceIn(0.1f, 5f))
+            ToolKind.LASSO -> state.settings.lassoMode.displayName.take(4)
+            else -> String.format(Locale.US, "%.1f", ((activePreset?.activeWidth ?: 4f) / 8f).coerceIn(0.1f, 10f))
+        }
+    }
+
     Box(modifier = modifier) {
         if (!expanded) {
-            // Collapsed floating circle pill (matches Screenshot 3 bottom-left)
+            // Minimized floating circular pen button at bottom-left
             Surface(
                 onClick = { onExpandedChange(true) },
                 shape = CircleShape,
                 color = colors.surfaceBar,
                 border = BorderStroke(1.dp, colors.pillBorder),
-                shadowElevation = 6.dp,
+                shadowElevation = 8.dp,
                 modifier = Modifier.size(48.dp),
             ) {
                 Box(
@@ -148,312 +136,153 @@ fun CollapsiblePenBoxDock(
                             .height(42.dp)
                             .offset(y = 5.dp),
                     ) {
-                        val toolToShow = if (state.activeTool in DockTools) state.activeTool else ToolKind.HIGHLIGHTER
+                        val toolToShow = if (state.activeTool in DockTools) state.activeTool else ToolKind.FOUNTAIN
                         drawIllustratedTool(
                             tool = toolToShow,
                             accent = when (toolToShow) {
                                 ToolKind.HIGHLIGHTER -> presetColorFor(ToolKind.HIGHLIGHTER, 0xFFF5BE18.toInt())
                                 ToolKind.BALLPOINT -> presetColorFor(ToolKind.BALLPOINT, 0xFF4C6EF5.toInt())
-                                ToolKind.PENCIL -> presetColorFor(ToolKind.PENCIL, 0xFF5D4037.toInt())
-                                ToolKind.DASHED -> presetColorFor(ToolKind.DASHED, 0xFF8E54E9.toInt())
-                                ToolKind.ANNOTATION -> Color(state.activeAnnotationColorArgb or 0xFF000000.toInt())
-                                else -> presetColorFor(toolToShow, 0xFF1A1C1E.toInt())
+                                ToolKind.PENCIL -> presetColorFor(ToolKind.PENCIL, 0xFF8D6E63.toInt())
+                                ToolKind.CALLIGRAPHY -> presetColorFor(ToolKind.CALLIGRAPHY, 0xFF3E7BFA.toInt())
+                                else -> presetColorFor(toolToShow, 0xFFE5E7EB.toInt())
                             },
                         )
                     }
                 }
             }
         } else {
-            Column(horizontalAlignment = Alignment.Start) {
-                // Inline config popover above the expanded dock
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Vertical Left Tool Rail (8 visual tools + thickness readout + color dot + collapse button)
                 AnimatedVisibility(
-                    visible = showInlineConfig,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                    visible = expanded,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.surfacePopover,
+                        shape = RoundedCornerShape(26.dp),
+                        color = colors.surfaceBar,
                         border = BorderStroke(1.dp, colors.pillBorder),
-                        shadowElevation = 8.dp,
-                        modifier = Modifier
-                            .padding(bottom = 8.dp)
-                            .width(310.dp),
+                        shadowElevation = 10.dp,
+                        modifier = Modifier.width(54.dp),
                     ) {
                         Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            when {
-                                state.activeTool == ToolKind.ERASER -> {
-                                    Text("Eraser", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        EraserMode.entries.forEach { mode ->
-                                            FilterChip(
-                                                selected = state.settings.eraserMode == mode,
-                                                onClick = { onSetEraserMode(mode) },
-                                                label = { Text(mode.displayName) },
-                                            )
-                                        }
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text("Erase Highlighter Only", fontSize = 13.sp, color = colors.textPrimary)
-                                        Switch(
-                                            checked = state.settings.eraseHighlighterOnly,
-                                            onCheckedChange = { onToggleEraseHighlighterOnly() },
-                                        )
-                                    }
-                                    StrokeWidthSlider(
-                                        label = "Eraser Radius",
-                                        value = state.settings.eraserRadiusPx,
-                                        range = 8f..80f,
-                                        onValueChange = onSetEraserRadius,
-                                    )
+                            DockTools.forEach { tool ->
+                                val selected = state.activeTool == tool
+                                val slideRight by animateDpAsState(
+                                    targetValue = if (selected) 5.dp else 0.dp,
+                                    label = "rail_tool_slide",
+                                )
+                                val accent = when (tool) {
+                                    ToolKind.FOUNTAIN -> presetColorFor(ToolKind.FOUNTAIN, 0xFFE5E7EB.toInt())
+                                    ToolKind.CALLIGRAPHY -> presetColorFor(ToolKind.CALLIGRAPHY, 0xFF3E7BFA.toInt())
+                                    ToolKind.BALLPOINT -> presetColorFor(ToolKind.BALLPOINT, 0xFF4C6EF5.toInt())
+                                    ToolKind.PENCIL -> presetColorFor(ToolKind.PENCIL, 0xFF8D6E63.toInt())
+                                    ToolKind.HIGHLIGHTER -> presetColorFor(ToolKind.HIGHLIGHTER, 0xFFF5BE18.toInt())
+                                    ToolKind.ERASER -> Color(0xFFF2918B)
+                                    ToolKind.LASSO -> Color(0xFFD0D4DC)
+                                    ToolKind.SHAPE -> Color(0xFFD93829)
+                                    else -> colors.accentBlue
                                 }
-
-                                state.activeTool == ToolKind.SHAPE -> {
-                                    Text("Shape Style", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        ShapeKind.entries.filter { it != ShapeKind.STUDY_TAPE }.forEach { kind ->
-                                            FilterChip(
-                                                selected = state.activeShapeKind == kind,
-                                                onClick = { onSelectShapeKind(kind) },
-                                                label = { Text(kind.displayName) },
-                                            )
-                                        }
-                                    }
-                                }
-
-                                state.activeTool == ToolKind.ANNOTATION -> {
-                                    Text("Annotation Style", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        QuoteMarkupKind.entries.forEach { kind ->
-                                            FilterChip(
-                                                selected = state.activeAnnotationKind == kind,
-                                                onClick = { onSelectAnnotationStyle(kind, state.activeAnnotationColorArgb) },
-                                                label = { Text(kind.displayName) },
-                                            )
-                                        }
-                                    }
-                                    ColorSwatchPicker(
-                                        colors = InkColorPalette.HIGHLIGHTER_COLORS,
-                                        selectedColorArgb = state.activeAnnotationColorArgb,
-                                        onSelect = { c -> onSelectAnnotationStyle(state.activeAnnotationKind, c) },
-                                    )
-                                    Button(onClick = { showInlineConfig = false; onOpenWordLookup() }) {
-                                        Text("Word Lookup & Translate")
-                                    }
-                                }
-
-                                else -> {
-                                    val palette = if (state.activeTool == ToolKind.HIGHLIGHTER) {
-                                        InkColorPalette.HIGHLIGHTER_COLORS
-                                    } else {
-                                        InkColorPalette.PEN_COLORS
-                                    }
-                                    Text(
-                                        text = state.activeTool.displayName,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.textPrimary,
-                                    )
-                                    ColorSwatchPicker(
-                                        colors = palette,
-                                        selectedColorArgb = activePreset?.activeColorArgb ?: palette.first(),
-                                        onSelect = onSelectColor,
-                                    )
-                                    // 5 numbered width preset buttons (1..5)
-                                    val widthCount = activePreset?.widths?.size ?: 5
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        for (i in 0 until widthCount) {
-                                            val sel = (activePreset?.widthIndex ?: 0) == i
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(34.dp)
-                                                    .clip(CircleShape)
-                                                    .background(if (sel) colors.drawerSelectedItemBg else Color(0xFF323236))
-                                                    .border(
-                                                        width = if (sel) 1.5.dp else 0.dp,
-                                                        color = if (sel) colors.accentBlue else Color.Transparent,
-                                                        shape = CircleShape,
-                                                    )
-                                                    .clickable { onSelectWidthIndex(i) },
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Text(
-                                                    text = "${i + 1}",
-                                                    fontSize = 13.sp,
-                                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                                    color = colors.textPrimary,
-                                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 46.dp, height = 38.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) colors.drawerSelectedItemBg else Color.Transparent)
+                                        .clickable {
+                                            if (selected) {
+                                                showToolPopover = !showToolPopover
+                                            } else {
+                                                onSelectTool(tool)
+                                                showToolPopover = true
                                             }
+                                        },
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    Canvas(
+                                        modifier = Modifier
+                                            .offset(x = slideRight)
+                                            .width(40.dp)
+                                            .height(26.dp),
+                                    ) {
+                                        rotate(degrees = 90f, pivot = Offset(size.width * 0.5f, size.height * 0.5f)) {
+                                            drawIllustratedTool(tool = tool, accent = accent)
                                         }
                                     }
-                                    StrokeWidthSlider(
-                                        label = "Stroke Width",
-                                        value = activePreset?.activeWidth ?: 4f,
-                                        range = if (state.activeTool == ToolKind.HIGHLIGHTER) 8f..48f else 1.5f..24f,
-                                        onValueChange = onSelectWidth,
-                                    )
                                 }
+                            }
+
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                                color = colors.popoverDivider,
+                            )
+
+                            // Active thickness readout (e.g. 0.5, 1.5, 0.2)
+                            Text(
+                                text = thicknessReadout,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { showToolPopover = !showToolPopover }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+
+                            // Active color dot
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(indicatorColor)
+                                    .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape)
+                                    .clickable { showToolPopover = !showToolPopover },
+                            )
+
+                            Spacer(Modifier.height(2.dp))
+
+                            // Collapse button back to circular pen button
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(if (colors.isDark) Color(0xFF333338) else Color(0xFFE5E8EE))
+                                    .clickable {
+                                        showToolPopover = false
+                                        onExpandedChange(false)
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ChevronLeft,
+                                    contentDescription = "Collapse tool dock",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                         }
                     }
                 }
 
-                // Expanded dock wrapper with centered top collapse grab handle
+                // Dedicated Tool Settings Popover beside the vertical rail
                 AnimatedVisibility(
-                    visible = expanded,
-                    enter = fadeIn() + expandHorizontally(),
-                    exit = fadeOut() + shrinkHorizontally(),
+                    visible = showToolPopover,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        // Top collapse handle (matches Screenshot 4)
-                        Box(
-                            modifier = Modifier
-                                .width(64.dp)
-                                .height(14.dp)
-                                .clickable {
-                                    showInlineConfig = false
-                                    onExpandedChange(false)
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(44.dp)
-                                    .height(5.dp)
-                                    .clip(CircleShape)
-                                    .background(if (colors.isDark) Color(0xFF3E3E42) else Color(0xFFC5C7CE)),
-                            )
-                        }
-
-                        // Main floating horizontal capsule dock
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.surfaceBar,
-                            border = BorderStroke(1.dp, colors.pillBorder),
-                            shadowElevation = 8.dp,
-                            modifier = Modifier.height(66.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .horizontalScroll(rememberScrollState())
-                                    .height(66.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                // Left cap button: PenStyleAdd
-                                Box(
-                                    modifier = Modifier
-                                        .padding(start = 12.dp, end = 4.dp)
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .clickable { onOpenFullPenSheet() },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = NoteinIcons.PenStyleAdd,
-                                        contentDescription = "Pen Box Settings",
-                                        tint = colors.iconPrimary,
-                                        modifier = Modifier.size(23.dp),
-                                    )
-                                }
-
-                                // 10 illustrated vertical tool stems
-                                DockTools.forEach { tool ->
-                                    val selected = state.activeTool == tool
-                                    val lift by animateDpAsState(
-                                        targetValue = if (selected) (-9).dp else 0.dp,
-                                        label = "pen_lift",
-                                    )
-                                    val accent = when (tool) {
-                                        ToolKind.FOUNTAIN -> presetColorFor(ToolKind.FOUNTAIN, 0xFF1A1C1E.toInt())
-                                        ToolKind.ANNOTATION -> Color(state.activeAnnotationColorArgb or 0xFF000000.toInt())
-                                        ToolKind.BALLPOINT -> presetColorFor(ToolKind.BALLPOINT, 0xFF4C6EF5.toInt())
-                                        ToolKind.PENCIL -> presetColorFor(ToolKind.PENCIL, 0xFF5D4037.toInt())
-                                        ToolKind.HIGHLIGHTER -> presetColorFor(ToolKind.HIGHLIGHTER, 0xFFF5BE18.toInt())
-                                        ToolKind.ERASER -> Color(0xFFF2918B)
-                                        ToolKind.LASSO -> Color(0xFFB5BBC6)
-                                        ToolKind.DASHED -> presetColorFor(ToolKind.DASHED, 0xFF8E54E9.toInt())
-                                        ToolKind.STUDY_TAPE -> Color(0xFF8EB3F5)
-                                        ToolKind.SHAPE -> Color(0xFFD93829)
-                                        else -> Color(0xFF81A6FF)
-                                    }
-
-                                    Box(
-                                        modifier = Modifier
-                                            .width(36.dp)
-                                            .height(66.dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .clickable {
-                                                if (selected) {
-                                                    showInlineConfig = !showInlineConfig
-                                                } else {
-                                                    showInlineConfig = false
-                                                    onSelectTool(tool)
-                                                }
-                                            },
-                                        contentAlignment = Alignment.BottomCenter,
-                                    ) {
-                                        Canvas(
-                                            modifier = Modifier
-                                                .width(26.dp)
-                                                .height(62.dp)
-                                                .offset(y = lift + 12.dp),
-                                        ) {
-                                            drawIllustratedTool(tool = tool, accent = accent)
-                                        }
-                                    }
-                                }
-
-                                // Right cap: diagonal color nib circle + width index number ("1")
-                                Column(
-                                    modifier = Modifier.padding(start = 8.dp, end = 16.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(26.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFF1C1C1E))
-                                            .border(1.dp, Color(0xFF424246), CircleShape)
-                                            .clickable { showInlineConfig = !showInlineConfig },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Canvas(modifier = Modifier.size(16.dp)) {
-                                            drawLine(
-                                                color = indicatorColor,
-                                                start = Offset(2.5f, size.height - 2.5f),
-                                                end = Offset(size.width - 2.5f, 2.5f),
-                                                strokeWidth = 5.5f,
-                                                cap = StrokeCap.Round,
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        text = "${(activePreset?.widthIndex ?: 0) + 1}",
-                                        fontSize = 15.sp,
-                                        lineHeight = 16.sp,
-                                        fontWeight = FontWeight.Normal,
-                                        color = colors.textPrimary,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable { onCycleWidthIndex() }
-                                            .padding(horizontal = 6.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    ToolSettingsPopover(
+                        state = state,
+                        callbacks = popoverCallbacks,
+                    )
                 }
             }
         }
@@ -503,7 +332,7 @@ private fun DrawScope.drawIllustratedTool(tool: ToolKind, accent: Color) {
             )
         }
 
-        ToolKind.ANNOTATION -> {
+        ToolKind.CALLIGRAPHY, ToolKind.ANNOTATION -> {
             // Broad split calligraphy/markup nib
             val nib = Path().apply {
                 moveTo(cx - w * 0.09f, 0f)

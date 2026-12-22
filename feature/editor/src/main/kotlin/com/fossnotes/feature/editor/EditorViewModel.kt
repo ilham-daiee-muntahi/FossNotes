@@ -15,7 +15,9 @@ import com.fossnotes.core.model.DocumentSummary
 import com.fossnotes.core.model.DualLinkItem
 import com.fossnotes.core.model.EraserMode
 import com.fossnotes.core.model.ExportOptions
+import com.fossnotes.core.model.HighlighterTipStyle
 import com.fossnotes.core.model.ImageItem
+import com.fossnotes.core.model.LassoMode
 import com.fossnotes.core.model.NoteContent
 import com.fossnotes.core.model.NoteMeta
 import com.fossnotes.core.model.OutlineEntry
@@ -24,12 +26,14 @@ import com.fossnotes.core.model.PageModel
 import com.fossnotes.core.model.PageRichElements
 import com.fossnotes.core.model.PaperTheme
 import com.fossnotes.core.model.PenPreset
+import com.fossnotes.core.model.PencilMode
 import com.fossnotes.core.model.QuoteMarkupItem
 import com.fossnotes.core.model.QuoteMarkupKind
 import com.fossnotes.core.model.RawStrokeData
 import com.fossnotes.core.model.Rect2D
 import com.fossnotes.core.model.ShapeItem
 import com.fossnotes.core.model.ShapeKind
+import com.fossnotes.core.model.StrokeLineStyle
 import com.fossnotes.core.model.TableItem
 import com.fossnotes.core.model.TextBoxItem
 import com.fossnotes.core.model.ToolKind
@@ -59,6 +63,7 @@ import javax.inject.Inject
 enum class OverviewTab(val label: String) {
     PAGES("Pages"),
     OUTLINES("Outlines"),
+    ANNOTATIONS("Annotations"),
     AUDIO("Audio"),
     BOOKMARKS("Bookmarks"),
 }
@@ -129,6 +134,10 @@ data class EditorUiState(
     val isRecordingAudio: Boolean = false,
     val playingAudioId: String? = null,
     val audioPlaybackSpeed: Float = 1.0f,
+    // Recognize Page (OCR) modal
+    val ocrModalVisible: Boolean = false,
+    val ocrModalLoading: Boolean = false,
+    val ocrModalText: String = "",
     // Feedback
     val statusMessage: String? = null,
     val pdfBitmapRefreshTick: Int = 0,
@@ -339,11 +348,39 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) { repository.savePenPreset(preset.copy(widthIndex = next)) }
     }
 
+    fun showStatusMessage(msg: String) = _uiState.update { it.copy(statusMessage = msg) }
+    fun dismissOcrModal() = _uiState.update { it.copy(ocrModalVisible = false, ocrModalLoading = false) }
+
     fun toggleDarkInversion() = viewModelScope.launch { preferences.setDarkCanvasInversion(!_uiState.value.settings.darkCanvasInversion) }
     fun toggleStylusOnly() = viewModelScope.launch { preferences.setStylusOnly(!_uiState.value.settings.stylusOnlyMode) }
     fun setEraserMode(mode: EraserMode) = viewModelScope.launch { preferences.setEraserMode(mode) }
     fun toggleEraseHighlighterOnly() = viewModelScope.launch { preferences.setEraseHighlighterOnly(!_uiState.value.settings.eraseHighlighterOnly) }
+    fun toggleEraseTapeOnly() = viewModelScope.launch { preferences.setEraseTapeOnly(!_uiState.value.settings.eraseTapeOnly) }
     fun setEraserRadius(radius: Float) = viewModelScope.launch { preferences.setEraserRadius(radius) }
+    fun toggleHoldToErase() = viewModelScope.launch { preferences.setHoldToErase(!_uiState.value.settings.holdToErase) }
+    fun setHoldToEraseSensitivity(v: Float) = viewModelScope.launch { preferences.setHoldToEraseSensitivity(v) }
+    fun toggleScribbleToErase() = viewModelScope.launch { preferences.setScribbleToErase(!_uiState.value.settings.scribbleToErase) }
+
+    fun setStrokeLineStyle(style: StrokeLineStyle) = viewModelScope.launch { preferences.setStrokeLineStyle(style) }
+    fun setFountainPressureSensitivity(v: Float) = viewModelScope.launch { preferences.setFountainPressureSensitivity(v) }
+    fun setFountainInkFlow(v: Float) = viewModelScope.launch { preferences.setFountainInkFlow(v) }
+    fun setStrokeStability(v: Float) = viewModelScope.launch { preferences.setStrokeStability(v) }
+    fun setCalligraphyNibAngle(deg: Float) = viewModelScope.launch { preferences.setCalligraphyNibAngle(deg) }
+    fun setCalligraphyNibWidth(ratio: Float) = viewModelScope.launch { preferences.setCalligraphyNibWidthRatio(ratio) }
+    fun setPencilMode(mode: PencilMode) = viewModelScope.launch { preferences.setPencilMode(mode) }
+    fun setHighlighterTipStyle(style: HighlighterTipStyle) = viewModelScope.launch { preferences.setHighlighterTipStyle(style) }
+    fun toggleHighlighterStraightLine() = viewModelScope.launch { preferences.setHighlighterStraightLine(!_uiState.value.settings.highlighterStraightLine) }
+    fun toggleAutoShapeRecognition() = viewModelScope.launch { preferences.setAutoShapeRecognition(!_uiState.value.settings.autoShapeRecognition) }
+
+    fun setLassoMode(mode: LassoMode) = viewModelScope.launch { preferences.setLassoMode(mode) }
+    fun toggleLassoIncludeShapes() = viewModelScope.launch { preferences.setLassoIncludeShapes(!_uiState.value.settings.lassoIncludeShapes) }
+    fun toggleLassoIncludeTextBoxes() = viewModelScope.launch { preferences.setLassoIncludeTextBoxes(!_uiState.value.settings.lassoIncludeTextBoxes) }
+    fun toggleLassoIncludeImages() = viewModelScope.launch { preferences.setLassoIncludeImages(!_uiState.value.settings.lassoIncludeImages) }
+
+    fun setShapeLineStyle(style: StrokeLineStyle) = viewModelScope.launch { preferences.setShapeLineStyle(style) }
+    fun toggleShapeFillEnabled() = viewModelScope.launch { preferences.setShapeFillEnabled(!_uiState.value.settings.shapeFillEnabled) }
+    fun setShapeStrokeWidth(w: Float) = viewModelScope.launch { preferences.setShapeStrokeWidth(w) }
+    fun toggleFavoriteTool(tool: ToolKind) = viewModelScope.launch { preferences.toggleFavoriteTool(tool.name) }
 
     fun renameNote(title: String) {
         val meta = _uiState.value.noteMeta ?: return
