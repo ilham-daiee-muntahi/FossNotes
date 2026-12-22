@@ -34,6 +34,7 @@ enum class PaperStyle(val displayName: String) {
     CORNELL("Cornell"),
     TWO_COLUMN("2-Column"),
     MUSIC_STAFF("Music"),
+    PLANNER("Planner"),
 }
 
 @Serializable

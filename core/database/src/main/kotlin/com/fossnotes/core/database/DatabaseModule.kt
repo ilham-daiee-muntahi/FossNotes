@@ -19,7 +19,8 @@ object DatabaseModule {
     fun provideLibraryDatabase(@ApplicationContext context: Context): LibraryDatabase =
         Room.databaseBuilder(context, LibraryDatabase::class.java, "fossnotes_library.db")
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-            .fallbackToDestructiveMigration()
+            .addMigrations(LibraryDatabase.MIGRATION_2_3)
+            .fallbackToDestructiveMigrationFrom(1)
             .build()
 
     @Provides
@@ -27,7 +28,8 @@ object DatabaseModule {
     fun provideContentDatabase(@ApplicationContext context: Context): ContentDatabase =
         Room.databaseBuilder(context, ContentDatabase::class.java, "fossnotes_content.db")
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-            .fallbackToDestructiveMigration()
+            .addMigrations(ContentDatabase.MIGRATION_3_4)
+            .fallbackToDestructiveMigrationFrom(1, 2)
             .build()
 
     @Provides
@@ -41,6 +43,12 @@ object DatabaseModule {
 
     @Provides
     fun providePenPresetDao(db: LibraryDatabase): PenPresetDao = db.penPresetDao()
+
+    @Provides
+    fun provideCustomStickerDao(db: LibraryDatabase): CustomStickerDao = db.customStickerDao()
+
+    @Provides
+    fun provideFavoriteBrushDao(db: LibraryDatabase): FavoriteBrushDao = db.favoriteBrushDao()
 
     @Provides
     fun provideNoteContentDao(db: ContentDatabase): NoteContentDao = db.noteContentDao()

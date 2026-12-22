@@ -20,6 +20,13 @@ enum class ToolKind(val displayName: String, val isInkTool: Boolean) {
     SNIP_LINK("Snip & Link", false),
     CIRCLE_ASK("Circle to Ask", false),
     ANNOTATION("Annotate", false),
+    LASER("Laser Pointer", false),
+}
+
+@Serializable
+enum class LaserMode(val displayName: String) {
+    TRAIL("Trail"),
+    SPOTLIGHT("Spotlight"),
 }
 
 @Serializable
@@ -62,6 +69,17 @@ enum class StrokeToolType {
     TOUCH,
     MOUSE,
 }
+
+@Serializable
+data class FavoriteBrushPreset(
+    val id: String,
+    val toolKind: ToolKind,
+    val colorArgb: Int,
+    val strokeWidth: Float,
+    val lineStyle: StrokeLineStyle = StrokeLineStyle.SOLID,
+    val label: String = "",
+    val createdAt: Long = 0L,
+)
 
 @Serializable
 data class Folder(
@@ -128,6 +146,10 @@ data class PageModel(
     val marginTopPx: Float = 0f,
     val marginRightPx: Float = 0f,
     val marginBottomPx: Float = 0f,
+    val sourcePdfPath: String = "",
+    val isInTrashBin: Boolean = false,
+    val trashedAt: Long = 0L,
+    val deletedFromIndex: Int = -1,
 ) {
     fun resolvedSize(): Pair<Float, Float> = paperSpec.resolvedSize(orientation, rotation)
 
@@ -138,6 +160,9 @@ data class PageModel(
 
     fun hasExtendedMargins(): Boolean =
         marginLeftPx > 0f || marginTopPx > 0f || marginRightPx > 0f || marginBottomPx > 0f
+
+    fun resolvedPdfPath(fallbackNotePdfPath: String): String =
+        sourcePdfPath.ifBlank { fallbackNotePdfPath }
 }
 
 @Serializable
@@ -218,7 +243,8 @@ data class RawStrokeData(
     val masks: List<StrokeMask> = emptyList(),
     val behaviorParams: Map<String, Float> = emptyMap(),
 ) {
-    fun isHighlighter(): Boolean = brushFamilyId == BRUSH_HIGHLIGHTER
+    fun isHighlighter(): Boolean =
+        brushFamilyId == BRUSH_HIGHLIGHTER || brushFamilyId == BRUSH_HIGHLIGHTER_ROUND
 
     fun computeLocalBounds(): Rect2D {
         if (points.isEmpty()) return Rect2D.EMPTY
@@ -249,6 +275,7 @@ data class RawStrokeData(
         const val BRUSH_PENCIL = "fossnotes-pencil-v1"
         const val BRUSH_RAINBOW_PENCIL = "fossnotes-rainbow-pencil-v1"
         const val BRUSH_HIGHLIGHTER = "fossnotes-highlighter-v1"
+        const val BRUSH_HIGHLIGHTER_ROUND = "fossnotes-highlighter-round-v1"
         const val BRUSH_DASHED = "fossnotes-dashed-v1"
     }
 }

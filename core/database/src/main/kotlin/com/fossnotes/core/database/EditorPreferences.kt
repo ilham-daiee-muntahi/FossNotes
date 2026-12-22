@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -13,6 +14,7 @@ import com.fossnotes.core.model.AddPageMode
 import com.fossnotes.core.model.AppDisplayTheme
 import com.fossnotes.core.model.EraserMode
 import com.fossnotes.core.model.HighlighterTipStyle
+import com.fossnotes.core.model.LaserMode
 import com.fossnotes.core.model.LassoMode
 import com.fossnotes.core.model.PageNumberPosition
 import com.fossnotes.core.model.PencilMode
@@ -58,6 +60,15 @@ data class EditorSettings(
     val shapeLineStyle: StrokeLineStyle = StrokeLineStyle.SOLID,
     val shapeFillEnabled: Boolean = false,
     val shapeStrokeWidth: Float = 2.5f,
+    // Laser Pointer settings
+    val laserMode: LaserMode = LaserMode.TRAIL,
+    val laserColorArgb: Int = 0xFFFF1744.toInt(),
+    val laserFadeSeconds: Float = 2.0f,
+    // Audio & Ink-Sync settings
+    val audioPlaybackSpeed: Float = 1.0f,
+    val audioInkSyncEnabled: Boolean = true,
+    // Custom saved color swatches (ARGB ints)
+    val customPaletteColors: List<Int> = emptyList(),
     // Favorite tools set (names of ToolKind)
     val favoriteToolNames: Set<String> = emptySet(),
     // Gesture & Page settings
@@ -124,6 +135,12 @@ class EditorPreferences @Inject constructor(
         val SHAPE_LINE_STYLE = stringPreferencesKey("shape_line_style")
         val SHAPE_FILL_ENABLED = booleanPreferencesKey("shape_fill_enabled")
         val SHAPE_STROKE_WIDTH = floatPreferencesKey("shape_stroke_width")
+        val LASER_MODE = stringPreferencesKey("laser_mode")
+        val LASER_COLOR_ARGB = intPreferencesKey("laser_color_argb")
+        val LASER_FADE_SECONDS = floatPreferencesKey("laser_fade_seconds")
+        val AUDIO_PLAYBACK_SPEED = floatPreferencesKey("audio_playback_speed")
+        val AUDIO_INK_SYNC_ENABLED = booleanPreferencesKey("audio_ink_sync_enabled")
+        val CUSTOM_PALETTE_COLORS = stringPreferencesKey("custom_palette_colors")
         val FAVORITE_TOOLS = stringPreferencesKey("favorite_tools")
 
         val UNDO_GESTURE = booleanPreferencesKey("undo_gesture_enabled")
@@ -170,6 +187,10 @@ class EditorPreferences @Inject constructor(
             ?.filter { it.isNotEmpty() }
             ?.toSet()
             ?: emptySet()
+        val customColors = prefs[Keys.CUSTOM_PALETTE_COLORS]
+            ?.split(",")
+            ?.mapNotNull { it.trim().toIntOrNull() }
+            .orEmpty()
 
         EditorSettings(
             stylusOnlyMode = prefs[Keys.STYLUS_ONLY] ?: false,
@@ -204,6 +225,13 @@ class EditorPreferences @Inject constructor(
                 ?: StrokeLineStyle.SOLID,
             shapeFillEnabled = prefs[Keys.SHAPE_FILL_ENABLED] ?: false,
             shapeStrokeWidth = prefs[Keys.SHAPE_STROKE_WIDTH] ?: 2.5f,
+            laserMode = prefs[Keys.LASER_MODE]?.let { runCatching { LaserMode.valueOf(it) }.getOrNull() }
+                ?: LaserMode.TRAIL,
+            laserColorArgb = prefs[Keys.LASER_COLOR_ARGB] ?: 0xFFFF1744.toInt(),
+            laserFadeSeconds = prefs[Keys.LASER_FADE_SECONDS] ?: 2.0f,
+            audioPlaybackSpeed = prefs[Keys.AUDIO_PLAYBACK_SPEED] ?: 1.0f,
+            audioInkSyncEnabled = prefs[Keys.AUDIO_INK_SYNC_ENABLED] ?: true,
+            customPaletteColors = customColors,
             favoriteToolNames = favTools,
             undoGestureEnabled = prefs[Keys.UNDO_GESTURE] ?: true,
             addPageMode = prefs[Keys.ADD_PAGE_MODE]?.let { runCatching { AddPageMode.valueOf(it) }.getOrNull() }
@@ -439,6 +467,38 @@ class EditorPreferences @Inject constructor(
             it[Keys.CLOUD_SYNC_ENABLED] = syncEnabled
             it[Keys.CLOUD_BACKUP_ENABLED] = backupEnabled
             it[Keys.CLOUD_DRIVE_ACCOUNT] = account.trim()
+        }
+    }
+
+    suspend fun setLaserMode(mode: LaserMode) {
+        context.editorDataStore.edit { it[Keys.LASER_MODE] = mode.name }
+    }
+
+    suspend fun setLaserColor(colorArgb: Int) {
+        context.editorDataStore.edit { it[Keys.LASER_COLOR_ARGB] = colorArgb }
+    }
+
+    suspend fun setLaserFadeSeconds(seconds: Float) {
+        context.editorDataStore.edit { it[Keys.LASER_FADE_SECONDS] = seconds.coerceIn(0.8f, 4.5f) }
+    }
+
+    suspend fun setAudioPlaybackSpeed(speed: Float) {
+        context.editorDataStore.edit { it[Keys.AUDIO_PLAYBACK_SPEED] = speed.coerceIn(0.5f, 2.5f) }
+    }
+
+    suspend fun setAudioInkSyncEnabled(enabled: Boolean) {
+        context.editorDataStore.edit { it[Keys.AUDIO_INK_SYNC_ENABLED] = enabled }
+    }
+
+    suspend fun addCustomPaletteColor(colorArgb: Int) {
+        context.editorDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_PALETTE_COLORS]
+                ?.split(",")
+                ?.mapNotNull { it.trim().toIntOrNull() }
+                ?.filter { it != colorArgb }
+                .orEmpty()
+            val updated = (listOf(colorArgb) + current).take(12)
+            prefs[Keys.CUSTOM_PALETTE_COLORS] = updated.joinToString(",")
         }
     }
 

@@ -140,7 +140,7 @@ class LibraryViewModel @Inject constructor(
             LibrarySection.LABELS -> if (key.labelId != null) {
                 repository.observeNotesByLabel(key.labelId)
             } else {
-                repository.observeAllActiveNotes()
+                repository.observeAllLabeledNotes()
             }
         }
     }

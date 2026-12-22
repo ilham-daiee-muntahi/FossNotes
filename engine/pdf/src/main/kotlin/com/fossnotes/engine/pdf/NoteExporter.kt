@@ -3,7 +3,14 @@ package com.fossnotes.engine.pdf
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix as AndroidMatrix
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import com.fossnotes.core.model.ExportFormat
 import com.fossnotes.core.model.ExportOptions
 import com.fossnotes.core.model.ExportScope
@@ -13,6 +20,8 @@ import com.fossnotes.core.model.PaperStyle
 import com.fossnotes.core.model.QuoteMarkupKind
 import com.fossnotes.core.model.RawStrokeData
 import com.fossnotes.core.model.ShapeKind
+import com.fossnotes.core.model.StrokeLineStyle
+import com.fossnotes.core.model.TextAlignment
 import com.fossnotes.core.model.WatermarkConfig
 import com.fossnotes.engine.ink.StrokeMaskEngine
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -21,6 +30,7 @@ import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline
@@ -30,6 +40,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -53,9 +66,11 @@ object ExportScopeResolver {
 
 /**
  * Multi-format exporter supporting:
- * - Standard vector PDF (paper template, PDF background, vector strokes/shapes/tables/text/quotes/images, outlines, margins, watermark)
- * - Flattened PDF (rasterized high-DPI bitmap pages)
- * - JPEG (single image or ZIP archive)
+ * - Standard vector PDF (all paper templates, per-page rotated PDF backgrounds, full 2D/3D shapes,
+ *   vector strokes with full ARGB alpha + dash/dot + 1pt dots, images with rotation/flip/opacity/stickers,
+ *   word-wrapped & Unicode-safe text boxes, styled tables, outlines, margins, watermarks)
+ * - Flattened PDF (high-DPI rasterized pages + outlines + watermark)
+ * - PNG / JPEG (single image or ZIP archive + watermark)
  * - Native `.fossnote` archive
  */
 object NoteExporter {
@@ -98,12 +113,19 @@ object NoteExporter {
                 exportFlattenedPdf(context, payload, selectedPages, options, outputFile, pageBitmapProvider)
             }
 
+            ExportFormat.PNG -> {
+                exportImages(selectedPages, options, outputFile, pageBitmapProvider, Bitmap.CompressFormat.PNG, "png", 100)
+            }
+
             ExportFormat.JPEG -> {
-                exportJpeg(context, payload, selectedPages, options, outputFile, pageBitmapProvider)
+                exportImages(selectedPages, options, outputFile, pageBitmapProvider, Bitmap.CompressFormat.JPEG, "jpg", 92)
             }
         }
         return outputFile
     }
+
+    private fun isLayerVisible(layerId: String, visibleLayers: Set<String>): Boolean =
+        visibleLayers.isEmpty() || layerId.isBlank() || layerId in visibleLayers
 
     private fun exportStandardVectorPdf(
         context: Context,
@@ -114,7 +136,6 @@ object NoteExporter {
     ) {
         PdfDocumentEngine.ensureInitialized(context)
         val visibleLayers = payload.layers.filter { it.visible }.mapTo(HashSet()) { it.id }
-        val sourcePdfFile = payload.meta.pdfFilePath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
 
         PDDocument().use { doc ->
             val pdfPagesById = LinkedHashMap<String, PDPage>()
@@ -127,7 +148,6 @@ object NoteExporter {
                 val totalW = baseW + ml + mr
                 val totalH = baseH + mt + mb
 
-                // Convert FossNotes page coordinates (~150dpi px) to PDF points (72dpi) via 0.48 scale
                 val scale = 0.48f
                 val pdfW = totalW * scale
                 val pdfH = totalH * scale
@@ -138,13 +158,17 @@ object NoteExporter {
                 PDPageContentStream(doc, pdPage).use { cs ->
                     if (options.withBackground) {
                         drawPaperBackgroundPdf(cs, page, pdfW, pdfH, ml * scale, mt * scale, baseW * scale, baseH * scale, scale)
+                        val pdfPath = page.resolvedPdfPath(payload.meta.pdfFilePath)
+                        val sourcePdfFile = pdfPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
                         if (sourcePdfFile != null && page.pdfPageIndex >= 0) {
-                            val pdfBmp = PdfDocumentEngine.renderPdfPageBitmap(sourcePdfFile, page.pdfPageIndex, 1400)
-                            if (pdfBmp != null) {
-                                val pdImg = JPEGFactory.createFromImage(doc, pdfBmp, 0.90f)
+                            val rawPdfBmp = PdfDocumentEngine.renderPdfPageBitmap(sourcePdfFile, page.pdfPageIndex, 1400)
+                            if (rawPdfBmp != null) {
+                                val finalBmp = rotateBitmapIfNeeded(rawPdfBmp, page.rotation.degrees)
+                                val pdImg = JPEGFactory.createFromImage(doc, finalBmp, 0.90f)
                                 val drawY = pdfH - (mt + baseH) * scale
                                 cs.drawImage(pdImg, ml * scale, drawY, baseW * scale, baseH * scale)
-                                pdfBmp.recycle()
+                                if (finalBmp !== rawPdfBmp) finalBmp.recycle()
+                                rawPdfBmp.recycle()
                             }
                         }
                     }
@@ -156,7 +180,7 @@ object NoteExporter {
                         drawRichElementsPdf(doc, cs, rich, visibleLayers, pdfH, elOffsetX, elOffsetY, scale)
 
                         val strokes = payload.strokesByPage[page.id].orEmpty()
-                            .filter { visibleLayers.isEmpty() || it.layerId in visibleLayers }
+                            .filter { isLayerVisible(it.layerId, visibleLayers) }
                         drawStrokesVectorPdf(cs, strokes, pdfH, elOffsetX, elOffsetY, scale)
                     }
 
@@ -166,18 +190,7 @@ object NoteExporter {
                 }
             }
 
-            if (options.withOutline && payload.outlines.isNotEmpty()) {
-                val outlineRoot = PDDocumentOutline()
-                doc.documentCatalog.documentOutline = outlineRoot
-                for (entry in payload.outlines) {
-                    val targetPdPage = pdfPagesById[entry.pageId] ?: continue
-                    val item = PDOutlineItem().apply {
-                        title = entry.title
-                        destination = PDPageFitDestination().apply { page = targetPdPage }
-                    }
-                    outlineRoot.addLast(item)
-                }
-            }
+            attachPdfOutlines(doc, payload, pdfPagesById, options.withOutline)
             doc.save(outputFile)
         }
     }
@@ -192,6 +205,7 @@ object NoteExporter {
     ) {
         PdfDocumentEngine.ensureInitialized(context)
         PDDocument().use { doc ->
+            val pdfPagesById = LinkedHashMap<String, PDPage>()
             for (page in selectedPages) {
                 val bmp = pageBitmapProvider?.invoke(
                     page,
@@ -204,6 +218,7 @@ object NoteExporter {
                 val pdfH = h * 0.48f
                 val pdPage = PDPage(PDRectangle(pdfW, pdfH))
                 doc.addPage(pdPage)
+                pdfPagesById[page.id] = pdPage
                 PDPageContentStream(doc, pdPage).use { cs ->
                     if (bmp != null) {
                         val pdImg = JPEGFactory.createFromImage(doc, bmp, 0.92f)
@@ -215,46 +230,107 @@ object NoteExporter {
                     }
                 }
             }
+            attachPdfOutlines(doc, payload, pdfPagesById, options.withOutline)
             doc.save(outputFile)
         }
     }
 
-    private fun exportJpeg(
-        context: Context,
+    private fun attachPdfOutlines(
+        doc: PDDocument,
         payload: FossNotesArchivePayload,
+        pdfPagesById: Map<String, PDPage>,
+        withOutline: Boolean,
+    ) {
+        if (!withOutline || payload.outlines.isEmpty()) return
+        val outlineRoot = PDDocumentOutline()
+        doc.documentCatalog.documentOutline = outlineRoot
+        for (entry in payload.outlines) {
+            val targetPdPage = pdfPagesById[entry.pageId] ?: continue
+            val item = PDOutlineItem().apply {
+                title = entry.title
+                destination = PDPageFitDestination().apply { page = targetPdPage }
+            }
+            outlineRoot.addLast(item)
+        }
+    }
+
+    private fun exportImages(
         selectedPages: List<PageModel>,
         options: ExportOptions,
         outputFile: File,
         pageBitmapProvider: ((PageModel, Boolean, Boolean, Boolean) -> Bitmap?)?,
+        format: Bitmap.CompressFormat,
+        ext: String,
+        quality: Int,
     ) {
-        if (selectedPages.size <= 1) {
-            val page = selectedPages.firstOrNull() ?: return
-            val bmp = pageBitmapProvider?.invoke(
+        fun renderWithWatermark(page: PageModel): Bitmap {
+            val raw = pageBitmapProvider?.invoke(
                 page,
                 options.withBackground,
                 options.withElements,
                 options.includeExtendedMargins,
             ) ?: Bitmap.createBitmap(1240, 1754, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+            if (options.watermark.enabled && options.watermark.text.isNotBlank()) {
+                val mutable = if (raw.isMutable) raw else raw.copy(Bitmap.Config.ARGB_8888, true).also { raw.recycle() }
+                drawBitmapWatermark(mutable, options.watermark)
+                return mutable
+            }
+            return raw
+        }
+
+        if (selectedPages.size <= 1) {
+            val page = selectedPages.firstOrNull() ?: return
+            val bmp = renderWithWatermark(page)
             FileOutputStream(outputFile).use { fos ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                bmp.compress(format, quality, fos)
             }
             bmp.recycle()
         } else {
             ZipOutputStream(FileOutputStream(outputFile)).use { zos ->
                 selectedPages.forEachIndexed { idx, page ->
-                    val bmp = pageBitmapProvider?.invoke(
-                        page,
-                        options.withBackground,
-                        options.withElements,
-                        options.includeExtendedMargins,
-                    ) ?: Bitmap.createBitmap(1240, 1754, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
-                    zos.putNextEntry(ZipEntry("page_${idx + 1}.jpg"))
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 90, zos)
+                    val bmp = renderWithWatermark(page)
+                    zos.putNextEntry(ZipEntry("page_${idx + 1}.$ext"))
+                    bmp.compress(format, quality, zos)
                     zos.closeEntry()
                     bmp.recycle()
                 }
             }
         }
+    }
+
+    private fun drawBitmapWatermark(bitmap: Bitmap, watermark: WatermarkConfig) {
+        val canvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb((watermark.opacity.coerceIn(0.05f, 0.8f) * 255).toInt(), 120, 120, 120)
+            textSize = if (watermark.tiled) bitmap.width * 0.042f else bitmap.width * 0.075f
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+        val positions = if (watermark.tiled) {
+            listOf(
+                bitmap.width * 0.25f to bitmap.height * 0.22f,
+                bitmap.width * 0.72f to bitmap.height * 0.22f,
+                bitmap.width * 0.25f to bitmap.height * 0.52f,
+                bitmap.width * 0.72f to bitmap.height * 0.52f,
+                bitmap.width * 0.25f to bitmap.height * 0.82f,
+                bitmap.width * 0.72f to bitmap.height * 0.82f,
+            )
+        } else {
+            listOf(bitmap.width * 0.5f to bitmap.height * 0.5f)
+        }
+        for ((x, y) in positions) {
+            canvas.save()
+            canvas.rotate(watermark.rotationDeg, x, y)
+            canvas.drawText(watermark.text, x, y, paint)
+            canvas.restore()
+        }
+    }
+
+    private fun rotateBitmapIfNeeded(bmp: Bitmap, rotationDeg: Int): Bitmap {
+        val norm = ((rotationDeg % 360) + 360) % 360
+        if (norm == 0) return bmp
+        val m = AndroidMatrix().apply { postRotate(norm.toFloat()) }
+        return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
     }
 
     private fun drawPaperBackgroundPdf(
@@ -274,19 +350,29 @@ object NoteExporter {
         cs.fill()
 
         val lc = page.paperTheme.lineColorArgb
+        val ac = page.paperTheme.accentColorArgb
         cs.setStrokingColor(Color.red(lc), Color.green(lc), Color.blue(lc))
-        cs.setLineWidth(0.5f)
+        cs.setNonStrokingColor(Color.red(lc), Color.green(lc), Color.blue(lc))
+        cs.setLineWidth(0.55f)
         val spacing = (page.paperTheme.spacingPx * scale).coerceAtLeast(10f)
+
         when (page.paperTheme.style) {
-            PaperStyle.RULED, PaperStyle.CORNELL -> {
-                var y = offsetY + spacing * 2f
-                while (y < offsetY + contentH - spacing) {
+            PaperStyle.BLANK -> Unit
+            PaperStyle.RULED -> {
+                var y = offsetY + spacing * 2.5f
+                while (y < offsetY + contentH - spacing * 0.5f) {
                     val py = pdfH - y
                     cs.moveTo(offsetX, py)
                     cs.lineTo(offsetX + contentW, py)
                     cs.stroke()
                     y += spacing
                 }
+                cs.setStrokingColor(Color.red(ac), Color.green(ac), Color.blue(ac))
+                cs.setLineWidth(0.85f)
+                val mx = offsetX + spacing * 2.0f
+                cs.moveTo(mx, pdfH - offsetY)
+                cs.lineTo(mx, pdfH - (offsetY + contentH))
+                cs.stroke()
             }
             PaperStyle.SQUARE_GRID -> {
                 var y = offsetY + spacing
@@ -305,7 +391,108 @@ object NoteExporter {
                     x += spacing
                 }
             }
-            else -> Unit
+            PaperStyle.DOT_GRID -> {
+                val r = 1.1f
+                var y = offsetY + spacing
+                while (y < offsetY + contentH) {
+                    val py = pdfH - y
+                    var x = offsetX + spacing
+                    while (x < offsetX + contentW) {
+                        cs.addRect(x - r, py - r, r * 2f, r * 2f)
+                        cs.fill()
+                        x += spacing
+                    }
+                    y += spacing
+                }
+            }
+            PaperStyle.CORNELL -> {
+                val headerY = offsetY + contentH * 0.11f
+                val footerY = offsetY + contentH * 0.84f
+                val cueX = offsetX + contentW * 0.28f
+                var y = headerY + spacing
+                while (y < footerY) {
+                    val py = pdfH - y
+                    cs.moveTo(offsetX, py)
+                    cs.lineTo(offsetX + contentW, py)
+                    cs.stroke()
+                    y += spacing
+                }
+                cs.setStrokingColor(Color.red(ac), Color.green(ac), Color.blue(ac))
+                cs.setLineWidth(0.9f)
+                cs.moveTo(offsetX, pdfH - headerY); cs.lineTo(offsetX + contentW, pdfH - headerY); cs.stroke()
+                cs.moveTo(offsetX, pdfH - footerY); cs.lineTo(offsetX + contentW, pdfH - footerY); cs.stroke()
+                cs.moveTo(cueX, pdfH - headerY); cs.lineTo(cueX, pdfH - footerY); cs.stroke()
+            }
+            PaperStyle.TWO_COLUMN -> {
+                var y = offsetY + spacing * 2.0f
+                while (y < offsetY + contentH - spacing) {
+                    val py = pdfH - y
+                    cs.moveTo(offsetX, py)
+                    cs.lineTo(offsetX + contentW, py)
+                    cs.stroke()
+                    y += spacing
+                }
+                cs.setStrokingColor(Color.red(ac), Color.green(ac), Color.blue(ac))
+                cs.setLineWidth(0.9f)
+                val midX = offsetX + contentW * 0.5f
+                cs.moveTo(midX, pdfH - offsetY)
+                cs.lineTo(midX, pdfH - (offsetY + contentH))
+                cs.stroke()
+            }
+            PaperStyle.MUSIC_STAFF -> {
+                val lineGap = (spacing * 0.28f).coerceAtLeast(4.5f)
+                val groupGap = lineGap * 5f + spacing * 0.9f
+                var startY = offsetY + spacing * 2f
+                val padX = spacing * 1.2f
+                while (startY + lineGap * 4f < offsetY + contentH - spacing) {
+                    for (i in 0..4) {
+                        val py = pdfH - (startY + i * lineGap)
+                        cs.moveTo(offsetX + padX, py)
+                        cs.lineTo(offsetX + contentW - padX, py)
+                        cs.stroke()
+                    }
+                    startY += groupGap
+                }
+            }
+            PaperStyle.PLANNER -> {
+                val pad = spacing * 0.9f
+                val headerBottom = offsetY + contentH * 0.12f
+                val midX = offsetX + contentW * 0.56f
+                val notesTop = offsetY + contentH * 0.72f
+                var y = headerBottom + spacing
+                while (y < notesTop - spacing * 0.4f) {
+                    val py = pdfH - y
+                    cs.moveTo(offsetX + pad, py)
+                    cs.lineTo(midX - pad * 0.4f, py)
+                    cs.stroke()
+                    val bx = midX + pad * 0.4f
+                    val boxSize = (spacing * 0.36f).coerceIn(6f, 12f)
+                    cs.addRect(bx, py, boxSize, boxSize)
+                    cs.stroke()
+                    cs.moveTo(bx + boxSize + 5f, py)
+                    cs.lineTo(offsetX + contentW - pad, py)
+                    cs.stroke()
+                    y += spacing
+                }
+                var ny = notesTop + spacing
+                while (ny < offsetY + contentH - pad) {
+                    val py = pdfH - ny
+                    cs.moveTo(offsetX + pad, py)
+                    cs.lineTo(offsetX + contentW - pad, py)
+                    cs.stroke()
+                    ny += spacing
+                }
+                cs.setStrokingColor(Color.red(ac), Color.green(ac), Color.blue(ac))
+                cs.setLineWidth(0.9f)
+                cs.addRect(offsetX + pad, pdfH - headerBottom, contentW - pad * 2f, headerBottom - offsetY - pad)
+                cs.stroke()
+                cs.moveTo(midX, pdfH - (headerBottom + pad * 0.4f))
+                cs.lineTo(midX, pdfH - (notesTop - pad * 0.4f))
+                cs.stroke()
+                cs.moveTo(offsetX + pad, pdfH - notesTop)
+                cs.lineTo(offsetX + contentW - pad, pdfH - notesTop)
+                cs.stroke()
+            }
         }
     }
 
@@ -323,7 +510,8 @@ object NoteExporter {
         for (q in rich.quotes) {
             cs.saveGraphicsState()
             if (q.kind == QuoteMarkupKind.HIGHLIGHT) {
-                val gs = PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = 0.35f }
+                val alpha = (Color.alpha(q.colorArgb) / 255f).coerceIn(0.15f, 0.7f)
+                val gs = PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = alpha }
                 cs.setGraphicsStateParameters(gs)
                 cs.setNonStrokingColor(Color.red(q.colorArgb), Color.green(q.colorArgb), Color.blue(q.colorArgb))
                 for (r in q.rects) {
@@ -353,151 +541,88 @@ object NoteExporter {
             cs.restoreGraphicsState()
         }
 
-        // Images
+        // Images & Stickers
         for (img in rich.images) {
-            if (visibleLayers.isNotEmpty() && img.layerId !in visibleLayers) continue
-            if (img.filePath.isNotBlank()) {
-                val f = File(img.filePath)
-                if (f.exists()) {
-                    val bmp = runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
-                    if (bmp != null) {
-                        val pdImg = JPEGFactory.createFromImage(doc, bmp, 0.88f)
-                        val x = (img.x + offsetX) * scale
-                        val y = pdfH - (img.y + img.height + offsetY) * scale
-                        cs.drawImage(pdImg, x, y, img.width * scale, img.height * scale)
-                        bmp.recycle()
+            if (!isLayerVisible(img.layerId, visibleLayers)) continue
+            val rawBmp: Bitmap? = when {
+                img.filePath.isNotBlank() && File(img.filePath).exists() ->
+                    runCatching { BitmapFactory.decodeFile(img.filePath) }.getOrNull()
+                img.isSticker && img.stickerEmoji.isNotBlank() ->
+                    renderEmojiBitmap(img.stickerEmoji, (img.width.coerceIn(64f, 512f)).toInt())
+                else -> null
+            }
+            if (rawBmp != null) {
+                val transformedBmp = if (img.flipHorizontal || img.flipVertical) {
+                    val m = AndroidMatrix().apply {
+                        postScale(if (img.flipHorizontal) -1f else 1f, if (img.flipVertical) -1f else 1f)
                     }
+                    Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, m, true)
+                } else {
+                    rawBmp
                 }
+                val pdImg = if (transformedBmp.hasAlpha()) {
+                    LosslessFactory.createFromImage(doc, transformedBmp)
+                } else {
+                    JPEGFactory.createFromImage(doc, transformedBmp, 0.90f)
+                }
+                val x = (img.x + offsetX) * scale
+                val y = pdfH - (img.y + img.height + offsetY) * scale
+                val w = img.width * scale
+                val h = img.height * scale
+
+                cs.saveGraphicsState()
+                if (img.opacity < 0.99f) {
+                    cs.setGraphicsStateParameters(
+                        PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = img.opacity.coerceIn(0.05f, 1f) },
+                    )
+                }
+                if (abs(img.rotationDeg) > 0.05f) {
+                    val cx = x + w * 0.5f
+                    val cy = y + h * 0.5f
+                    val rad = Math.toRadians((-img.rotationDeg).toDouble())
+                    cs.transform(Matrix.getTranslateInstance(cx, cy))
+                    cs.transform(Matrix.getRotateInstance(rad, 0f, 0f))
+                    cs.drawImage(pdImg, -w * 0.5f, -h * 0.5f, w, h)
+                } else {
+                    cs.drawImage(pdImg, x, y, w, h)
+                }
+                cs.restoreGraphicsState()
+                if (transformedBmp !== rawBmp) transformedBmp.recycle()
+                rawBmp.recycle()
             }
         }
 
-        // Shapes
+        // Shapes (full 19 ShapeKind support + fills + dash/dot + 3D hidden lines)
         for (shape in rich.shapes) {
-            if (visibleLayers.isNotEmpty() && shape.layerId !in visibleLayers) continue
-            val sx = (shape.startX + offsetX) * scale
-            val sy = pdfH - (shape.startY + offsetY) * scale
-            val ex = (shape.endX + offsetX) * scale
-            val ey = pdfH - (shape.endY + offsetY) * scale
-            cs.setStrokingColor(Color.red(shape.strokeColorArgb), Color.green(shape.strokeColorArgb), Color.blue(shape.strokeColorArgb))
-            cs.setLineWidth((shape.strokeWidth * scale).coerceAtLeast(0.75f))
-            when (shape.kind) {
-                ShapeKind.LINE -> {
-                    cs.moveTo(sx, sy)
-                    cs.lineTo(ex, ey)
-                    cs.stroke()
-                }
-                ShapeKind.ARROW -> {
-                    cs.moveTo(sx, sy)
-                    cs.lineTo(ex, ey)
-                    cs.stroke()
-                    val angle = kotlin.math.atan2((ey - sy).toDouble(), (ex - sx).toDouble())
-                    val headLen = maxOf(8f, shape.strokeWidth * scale * 4.2f)
-                    val ax1 = ex - (headLen * cos(angle - 0.52)).toFloat()
-                    val ay1 = ey - (headLen * sin(angle - 0.52)).toFloat()
-                    val ax2 = ex - (headLen * cos(angle + 0.52)).toFloat()
-                    val ay2 = ey - (headLen * sin(angle + 0.52)).toFloat()
-                    cs.moveTo(ex, ey)
-                    cs.lineTo(ax1, ay1)
-                    cs.moveTo(ex, ey)
-                    cs.lineTo(ax2, ay2)
-                    cs.stroke()
-                }
-                ShapeKind.RECTANGLE, ShapeKind.STUDY_TAPE -> {
-                    val rx = minOf(sx, ex)
-                    val ry = minOf(sy, ey)
-                    val rw = kotlin.math.abs(ex - sx)
-                    val rh = kotlin.math.abs(ey - sy)
-                    if (Color.alpha(shape.fillColorArgb) > 0 && !shape.tapeRevealed) {
-                        cs.setNonStrokingColor(Color.red(shape.fillColorArgb), Color.green(shape.fillColorArgb), Color.blue(shape.fillColorArgb))
-                        cs.addRect(rx, ry, rw, rh)
-                        cs.fill()
-                    }
-                    cs.addRect(rx, ry, rw, rh)
-                    cs.stroke()
-                }
-                ShapeKind.ELLIPSE -> {
-                    val cx = (sx + ex) * 0.5f
-                    val cy = (sy + ey) * 0.5f
-                    val rx = kotlin.math.abs(ex - sx) * 0.5f
-                    val ry = kotlin.math.abs(ey - sy) * 0.5f
-                    val k = 0.5522848f
-                    val ox = rx * k
-                    val oy = ry * k
-                    fun traceEllipse() {
-                        cs.moveTo(cx + rx, cy)
-                        cs.curveTo(cx + rx, cy + oy, cx + ox, cy + ry, cx, cy + ry)
-                        cs.curveTo(cx - ox, cy + ry, cx - rx, cy + oy, cx - rx, cy)
-                        cs.curveTo(cx - rx, cy - oy, cx - ox, cy - ry, cx, cy - ry)
-                        cs.curveTo(cx + ox, cy - ry, cx + rx, cy - oy, cx + rx, cy)
-                        cs.closePath()
-                    }
-                    if (Color.alpha(shape.fillColorArgb) > 0) {
-                        cs.setNonStrokingColor(Color.red(shape.fillColorArgb), Color.green(shape.fillColorArgb), Color.blue(shape.fillColorArgb))
-                        traceEllipse()
-                        cs.fill()
-                    }
-                    traceEllipse()
-                    cs.stroke()
-                }
-                ShapeKind.TRIANGLE -> {
-                    val topX = (sx + ex) * 0.5f
-                    cs.moveTo(topX, maxOf(sy, ey))
-                    cs.lineTo(minOf(sx, ex), minOf(sy, ey))
-                    cs.lineTo(maxOf(sx, ex), minOf(sy, ey))
-                    cs.closePath()
-                    cs.stroke()
-                }
-                ShapeKind.DOUBLE_ARROW -> {
-                    cs.moveTo(sx, sy)
-                    cs.lineTo(ex, ey)
-                    cs.stroke()
-                    val headLen = maxOf(8f, shape.strokeWidth * scale * 4.2f)
-                    val a1 = kotlin.math.atan2((ey - sy).toDouble(), (ex - sx).toDouble())
-                    cs.moveTo(ex, ey)
-                    cs.lineTo(ex - (headLen * cos(a1 - 0.52)).toFloat(), ey - (headLen * sin(a1 - 0.52)).toFloat())
-                    cs.moveTo(ex, ey)
-                    cs.lineTo(ex - (headLen * cos(a1 + 0.52)).toFloat(), ey - (headLen * sin(a1 + 0.52)).toFloat())
-                    val a2 = kotlin.math.atan2((sy - ey).toDouble(), (sx - ex).toDouble())
-                    cs.moveTo(sx, sy)
-                    cs.lineTo(sx - (headLen * cos(a2 - 0.52)).toFloat(), sy - (headLen * sin(a2 - 0.52)).toFloat())
-                    cs.moveTo(sx, sy)
-                    cs.lineTo(sx - (headLen * cos(a2 + 0.52)).toFloat(), sy - (headLen * sin(a2 + 0.52)).toFloat())
-                    cs.stroke()
-                }
-                ShapeKind.DIAMOND -> {
-                    val cx = (sx + ex) * 0.5f
-                    val cy = (sy + ey) * 0.5f
-                    cs.moveTo(cx, maxOf(sy, ey))
-                    cs.lineTo(maxOf(sx, ex), cy)
-                    cs.lineTo(cx, minOf(sy, ey))
-                    cs.lineTo(minOf(sx, ex), cy)
-                    cs.closePath()
-                    cs.stroke()
-                }
-                ShapeKind.CURVED_LINE, ShapeKind.PLUS, ShapeKind.PENTAGON, ShapeKind.TRAPEZOID,
-                ShapeKind.CLOUD, ShapeKind.STAR, ShapeKind.HEART,
-                ShapeKind.CUBE_3D, ShapeKind.CYLINDER_3D, ShapeKind.CONE_3D,
-                ShapeKind.HEMISPHERE_TOP_3D, ShapeKind.HEMISPHERE_BOTTOM_3D,
-                -> {
-                    val rx = minOf(sx, ex)
-                    val ry = minOf(sy, ey)
-                    val rw = kotlin.math.abs(ex - sx)
-                    val rh = kotlin.math.abs(ey - sy)
-                    cs.addRect(rx, ry, rw, rh)
-                    cs.stroke()
-                }
-            }
+            if (!isLayerVisible(shape.layerId, visibleLayers)) continue
+            drawShapePdf(cs, shape, pdfH, offsetX, offsetY, scale)
         }
 
         // Tables
         for (table in rich.tables) {
-            if (visibleLayers.isNotEmpty() && table.layerId !in visibleLayers) continue
+            if (!isLayerVisible(table.layerId, visibleLayers)) continue
             val tx = (table.x + offsetX) * scale
             val tyTop = pdfH - (table.y + offsetY) * scale
             val tw = table.width * scale
             val th = table.height * scale
             val rowH = th / table.rows.coerceAtLeast(1)
             val colW = tw / table.cols.coerceAtLeast(1)
+
+            // Header row background
+            if (Color.alpha(table.headerColorArgb) > 0 && table.rows > 0) {
+                cs.saveGraphicsState()
+                val alpha = (Color.alpha(table.headerColorArgb) / 255f).coerceIn(0.05f, 1f)
+                cs.setGraphicsStateParameters(PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = alpha })
+                cs.setNonStrokingColor(
+                    Color.red(table.headerColorArgb),
+                    Color.green(table.headerColorArgb),
+                    Color.blue(table.headerColorArgb),
+                )
+                cs.addRect(tx, tyTop - rowH, tw, rowH)
+                cs.fill()
+                cs.restoreGraphicsState()
+            }
+
             cs.setStrokingColor(Color.red(table.borderColorArgb), Color.green(table.borderColorArgb), Color.blue(table.borderColorArgb))
             cs.setLineWidth(0.75f)
             for (r in 0..table.rows) {
@@ -512,29 +637,277 @@ object NoteExporter {
                 cs.lineTo(x, tyTop - th)
                 cs.stroke()
             }
+            val cellFont = (table.fontSizeSp * scale * 0.95f).coerceIn(7f, 22f)
             for (r in 0 until table.rows) {
                 for (c in 0 until table.cols) {
                     val cellText = table.cells.getOrNull(r)?.getOrNull(c).orEmpty()
                     if (cellText.isNotEmpty()) {
-                        drawSafePdfText(cs, cellText, tx + c * colW + 4f, tyTop - (r + 1) * rowH + 6f, 9f, 0xFF1A1C1E.toInt(), false)
+                        drawSafePdfText(
+                            cs = cs,
+                            text = cellText,
+                            x = tx + c * colW + 4f,
+                            y = tyTop - (r + 1) * rowH + (rowH - cellFont) * 0.38f,
+                            size = cellFont,
+                            colorArgb = table.textColorArgb,
+                            bold = r == 0,
+                        )
                     }
                 }
             }
         }
 
-        // Text boxes
+        // Text boxes (with background fill, word-wrapping, alignment, & Unicode bitmap fallback)
         for (tb in rich.textBoxes) {
-            if (visibleLayers.isNotEmpty() && tb.layerId !in visibleLayers) continue
+            if (!isLayerVisible(tb.layerId, visibleLayers)) continue
             val x = (tb.x + offsetX) * scale
+            val w = tb.width * scale
+            val h = tb.height * scale
+            val bottomY = pdfH - (tb.y + tb.height + offsetY) * scale
             val topY = pdfH - (tb.y + offsetY) * scale
-            val fontSize = (tb.fontSizeSp * scale * 1.15f).coerceIn(7f, 48f)
-            val lines = tb.text.lines()
-            var cursorY = topY - fontSize
-            for (line in lines) {
-                drawSafePdfText(cs, line, x + 4f, cursorY, fontSize, tb.textColorArgb, tb.isBold)
-                cursorY -= fontSize * tb.lineSpacingMult
+
+            if (Color.alpha(tb.backgroundColorArgb) > 0) {
+                cs.saveGraphicsState()
+                val alpha = (Color.alpha(tb.backgroundColorArgb) / 255f).coerceIn(0.05f, 1f)
+                cs.setGraphicsStateParameters(PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = alpha })
+                cs.setNonStrokingColor(
+                    Color.red(tb.backgroundColorArgb),
+                    Color.green(tb.backgroundColorArgb),
+                    Color.blue(tb.backgroundColorArgb),
+                )
+                cs.addRect(x, bottomY, w, h)
+                cs.fill()
+                cs.restoreGraphicsState()
+            }
+
+            if (tb.text.isBlank()) continue
+            val hasNonAscii = tb.text.any { it.code !in 32..126 && it != '\n' && it != '\r' && it != '\t' }
+            if (hasNonAscii) {
+                // Rasterize Unicode text cleanly via Android StaticLayout so non-Latin scripts/emoji never drop
+                val bmp = renderTextBoxUnicodeBitmap(tb)
+                if (bmp != null) {
+                    val pdImg = LosslessFactory.createFromImage(doc, bmp)
+                    cs.drawImage(pdImg, x, bottomY, w, h)
+                    bmp.recycle()
+                }
+            } else {
+                val fontSize = (tb.fontSizeSp * scale * 1.15f).coerceIn(7f, 48f)
+                val maxChars = ((w - 8f) / (fontSize * 0.56f)).toInt().coerceAtLeast(8)
+                val wrapped = wrapAsciiLines(tb.text, maxChars)
+                var cursorY = topY - fontSize - 3f
+                for (line in wrapped) {
+                    if (cursorY < bottomY) break
+                    val estLineW = line.length * fontSize * 0.52f
+                    val drawX = when (tb.alignment) {
+                        TextAlignment.START -> x + 4f
+                        TextAlignment.CENTER -> x + ((w - estLineW) * 0.5f).coerceAtLeast(4f)
+                        TextAlignment.END -> x + (w - estLineW - 4f).coerceAtLeast(4f)
+                    }
+                    drawSafePdfText(cs, line, drawX, cursorY, fontSize, tb.textColorArgb, tb.isBold, tb.isItalic)
+                    cursorY -= fontSize * tb.lineSpacingMult
+                }
             }
         }
+    }
+
+    private fun drawShapePdf(
+        cs: PDPageContentStream,
+        shape: com.fossnotes.core.model.ShapeItem,
+        pdfH: Float,
+        offsetX: Float,
+        offsetY: Float,
+        scale: Float,
+    ) {
+        val sx = (shape.startX + offsetX) * scale
+        val sy = pdfH - (shape.startY + offsetY) * scale
+        val ex = (shape.endX + offsetX) * scale
+        val ey = pdfH - (shape.endY + offsetY) * scale
+        val rx = minOf(sx, ex)
+        val ry = minOf(sy, ey)
+        val rw = abs(ex - sx)
+        val rh = abs(ey - sy)
+        val cx = rx + rw * 0.5f
+        val cy = ry + rh * 0.5f
+
+        cs.saveGraphicsState()
+        val strokeAlpha = (Color.alpha(shape.strokeColorArgb) / 255f).coerceIn(0.05f, 1f)
+        val fillAlpha = (Color.alpha(shape.fillColorArgb) / 255f).coerceIn(0f, 1f)
+        val gs = PDExtendedGraphicsState().apply {
+            strokingAlphaConstant = strokeAlpha
+            if (fillAlpha > 0f) nonStrokingAlphaConstant = fillAlpha
+        }
+        cs.setGraphicsStateParameters(gs)
+        cs.setStrokingColor(Color.red(shape.strokeColorArgb), Color.green(shape.strokeColorArgb), Color.blue(shape.strokeColorArgb))
+        if (fillAlpha > 0f) {
+            cs.setNonStrokingColor(Color.red(shape.fillColorArgb), Color.green(shape.fillColorArgb), Color.blue(shape.fillColorArgb))
+        }
+        val lineW = (shape.strokeWidth * scale).coerceAtLeast(0.75f)
+        cs.setLineWidth(lineW)
+        when (shape.lineStyle) {
+            StrokeLineStyle.DASHED -> cs.setLineDashPattern(floatArrayOf(lineW * 4f, lineW * 3f), 0f)
+            StrokeLineStyle.DOTTED -> cs.setLineDashPattern(floatArrayOf(lineW * 1.2f, lineW * 2.4f), 0f)
+            StrokeLineStyle.SOLID -> if (shape.isDashed) cs.setLineDashPattern(floatArrayOf(lineW * 4f, lineW * 3f), 0f)
+        }
+
+        fun traceEllipsePath(ecX: Float, ecY: Float, erX: Float, erY: Float) {
+            val k = 0.5522848f
+            val ox = erX * k
+            val oy = erY * k
+            cs.moveTo(ecX + erX, ecY)
+            cs.curveTo(ecX + erX, ecY + oy, ecX + ox, ecY + erY, ecX, ecY + erY)
+            cs.curveTo(ecX - ox, ecY + erY, ecX - erX, ecY + oy, ecX - erX, ecY)
+            cs.curveTo(ecX - erX, ecY - oy, ecX - ox, ecY - erY, ecX, ecY - erY)
+            cs.curveTo(ecX + ox, ecY - erY, ecX + erX, ecY - oy, ecX + erX, ecY)
+            cs.closePath()
+        }
+
+        fun fillAndStroke(trace: () -> Unit) {
+            if (fillAlpha > 0f) {
+                trace()
+                cs.fill()
+            }
+            trace()
+            cs.stroke()
+        }
+
+        when (shape.kind) {
+            ShapeKind.LINE -> {
+                cs.moveTo(sx, sy); cs.lineTo(ex, ey); cs.stroke()
+            }
+            ShapeKind.ARROW -> {
+                cs.moveTo(sx, sy); cs.lineTo(ex, ey); cs.stroke()
+                drawArrowHeadPdf(cs, sx, sy, ex, ey, maxOf(8f, lineW * 4.2f))
+            }
+            ShapeKind.DOUBLE_ARROW -> {
+                cs.moveTo(sx, sy); cs.lineTo(ex, ey); cs.stroke()
+                val headLen = maxOf(8f, lineW * 4.2f)
+                drawArrowHeadPdf(cs, sx, sy, ex, ey, headLen)
+                drawArrowHeadPdf(cs, ex, ey, sx, sy, headLen)
+            }
+            ShapeKind.CURVED_LINE -> {
+                val ctrlX = cx
+                val ctrlY = maxOf(sy, ey) + maxOf(12f, rh * 0.4f)
+                cs.moveTo(sx, sy)
+                cs.curveTo((sx + 2 * ctrlX) / 3f, (sy + 2 * ctrlY) / 3f, (ex + 2 * ctrlX) / 3f, (ey + 2 * ctrlY) / 3f, ex, ey)
+                cs.stroke()
+            }
+            ShapeKind.RECTANGLE, ShapeKind.STUDY_TAPE -> {
+                if (fillAlpha > 0f && !shape.tapeRevealed) {
+                    cs.addRect(rx, ry, rw, rh); cs.fill()
+                }
+                cs.addRect(rx, ry, rw, rh); cs.stroke()
+            }
+            ShapeKind.ELLIPSE -> fillAndStroke { traceEllipsePath(cx, cy, rw * 0.5f, rh * 0.5f) }
+            ShapeKind.TRIANGLE -> fillAndStroke {
+                cs.moveTo(cx, ry + rh); cs.lineTo(rx, ry); cs.lineTo(rx + rw, ry); cs.closePath()
+            }
+            ShapeKind.DIAMOND -> fillAndStroke {
+                cs.moveTo(cx, ry + rh); cs.lineTo(rx + rw, cy); cs.lineTo(cx, ry); cs.lineTo(rx, cy); cs.closePath()
+            }
+            ShapeKind.PLUS -> {
+                cs.moveTo(cx, ry); cs.lineTo(cx, ry + rh)
+                cs.moveTo(rx, cy); cs.lineTo(rx + rw, cy)
+                cs.stroke()
+            }
+            ShapeKind.PENTAGON -> fillAndStroke {
+                for (i in 0 until 5) {
+                    val ang = Math.toRadians(90.0 + i * 72.0)
+                    val px = cx + (rw * 0.5f * cos(ang)).toFloat()
+                    val py = cy + (rh * 0.5f * sin(ang)).toFloat()
+                    if (i == 0) cs.moveTo(px, py) else cs.lineTo(px, py)
+                }
+                cs.closePath()
+            }
+            ShapeKind.TRAPEZOID -> fillAndStroke {
+                val inset = rw * 0.2f
+                cs.moveTo(rx + inset, ry + rh)
+                cs.lineTo(rx + rw - inset, ry + rh)
+                cs.lineTo(rx + rw, ry)
+                cs.lineTo(rx, ry)
+                cs.closePath()
+            }
+            ShapeKind.STAR -> fillAndStroke {
+                for (i in 0 until 10) {
+                    val rad = if (i % 2 == 0) 0.5f else 0.21f
+                    val ang = Math.toRadians(90.0 + i * 36.0)
+                    val px = cx + (rw * rad * cos(ang)).toFloat()
+                    val py = cy + (rh * rad * sin(ang)).toFloat()
+                    if (i == 0) cs.moveTo(px, py) else cs.lineTo(px, py)
+                }
+                cs.closePath()
+            }
+            ShapeKind.HEART -> fillAndStroke {
+                val topY = ry + rh
+                cs.moveTo(cx, ry)
+                cs.curveTo(rx - rw * 0.1f, ry + rh * 0.35f, rx, topY + rh * 0.05f, cx, ry + rh * 0.72f)
+                cs.curveTo(rx + rw, topY + rh * 0.05f, rx + rw * 1.1f, ry + rh * 0.35f, cx, ry)
+                cs.closePath()
+            }
+            ShapeKind.CLOUD -> fillAndStroke {
+                val lobes = listOf(
+                    Triple(rx + rw * 0.28f, cy, rw * 0.24f),
+                    Triple(rx + rw * 0.50f, ry + rh * 0.62f, rw * 0.28f),
+                    Triple(rx + rw * 0.72f, cy, rw * 0.24f),
+                )
+                lobes.forEach { (lx, ly, lr) -> traceEllipsePath(lx, ly, lr, minOf(lr, rh * 0.36f)) }
+            }
+            ShapeKind.CUBE_3D -> {
+                val dx = rw * 0.26f
+                val dy = rh * 0.22f
+                val fw = rw - dx
+                val fh = rh - dy
+                // Front face
+                cs.addRect(rx, ry, fw, fh); cs.stroke()
+                // Visible top & right edges
+                cs.moveTo(rx, ry + fh); cs.lineTo(rx + dx, ry + rh); cs.lineTo(rx + rw, ry + rh); cs.lineTo(rx + rw, ry + dy); cs.lineTo(rx + fw, ry)
+                cs.moveTo(rx + fw, ry + fh); cs.lineTo(rx + rw, ry + rh)
+                cs.stroke()
+                // Hidden back edges dashed
+                cs.setLineDashPattern(floatArrayOf(3f, 3f), 0f)
+                cs.moveTo(rx + dx, ry + rh); cs.lineTo(rx + dx, ry + dy); cs.lineTo(rx + rw, ry + dy)
+                cs.moveTo(rx + dx, ry + dy); cs.lineTo(rx, ry)
+                cs.stroke()
+            }
+            ShapeKind.CYLINDER_3D -> {
+                val erY = (rh * 0.14f).coerceAtLeast(3f)
+                val erX = rw * 0.5f
+                traceEllipsePath(cx, ry + rh - erY, erX, erY); cs.stroke()
+                cs.moveTo(rx, ry + rh - erY); cs.lineTo(rx, ry + erY)
+                cs.moveTo(rx + rw, ry + rh - erY); cs.lineTo(rx + rw, ry + erY)
+                cs.stroke()
+                traceEllipsePath(cx, ry + erY, erX, erY); cs.stroke()
+            }
+            ShapeKind.CONE_3D -> {
+                val erY = (rh * 0.14f).coerceAtLeast(3f)
+                val erX = rw * 0.5f
+                cs.moveTo(cx, ry + rh); cs.lineTo(rx, ry + erY)
+                cs.moveTo(cx, ry + rh); cs.lineTo(rx + rw, ry + erY)
+                cs.stroke()
+                traceEllipsePath(cx, ry + erY, erX, erY); cs.stroke()
+            }
+            ShapeKind.HEMISPHERE_TOP_3D, ShapeKind.HEMISPHERE_BOTTOM_3D -> {
+                val erX = rw * 0.5f
+                val erY = (rh * 0.22f).coerceAtLeast(3f)
+                val baseY = if (shape.kind == ShapeKind.HEMISPHERE_TOP_3D) ry + erY else ry + rh - erY
+                traceEllipsePath(cx, baseY, erX, erY); cs.stroke()
+                val k = 0.5522848f
+                val domeH = rh - erY
+                val dir = if (shape.kind == ShapeKind.HEMISPHERE_TOP_3D) 1f else -1f
+                cs.moveTo(rx, baseY)
+                cs.curveTo(rx, baseY + dir * domeH * k, cx - erX * k, baseY + dir * domeH, cx, baseY + dir * domeH)
+                cs.curveTo(cx + erX * k, baseY + dir * domeH, rx + rw, baseY + dir * domeH * k, rx + rw, baseY)
+                cs.stroke()
+            }
+        }
+        cs.restoreGraphicsState()
+    }
+
+    private fun drawArrowHeadPdf(cs: PDPageContentStream, sx: Float, sy: Float, ex: Float, ey: Float, headLen: Float) {
+        val angle = atan2((ey - sy).toDouble(), (ex - sx).toDouble())
+        cs.moveTo(ex, ey)
+        cs.lineTo(ex - (headLen * cos(angle - 0.52)).toFloat(), ey - (headLen * sin(angle - 0.52)).toFloat())
+        cs.moveTo(ex, ey)
+        cs.lineTo(ex - (headLen * cos(angle + 0.52)).toFloat(), ey - (headLen * sin(angle + 0.52)).toFloat())
+        cs.stroke()
     }
 
     private fun drawStrokesVectorPdf(
@@ -549,22 +922,37 @@ object NoteExporter {
             val segments = StrokeMaskEngine.extractVisibleSubStrokes(stroke)
             if (segments.isEmpty()) continue
             val isHl = stroke.isHighlighter()
+            val rawAlpha = Color.alpha(stroke.brushColorArgb) / 255f
+            val effectiveAlpha = when {
+                isHl && rawAlpha >= 0.95f -> 0.38f
+                else -> rawAlpha.coerceIn(0.05f, 1f)
+            }
             cs.saveGraphicsState()
-            if (isHl) {
-                val gs = PDExtendedGraphicsState().apply { strokingAlphaConstant = 0.38f }
+            if (effectiveAlpha < 0.99f) {
+                val gs = PDExtendedGraphicsState().apply { strokingAlphaConstant = effectiveAlpha }
                 cs.setGraphicsStateParameters(gs)
             }
             cs.setStrokingColor(Color.red(stroke.brushColorArgb), Color.green(stroke.brushColorArgb), Color.blue(stroke.brushColorArgb))
-            cs.setLineWidth((stroke.brushSize * scale).coerceAtLeast(0.6f))
+            val widthPt = (stroke.brushSize * scale).coerceAtLeast(0.6f)
+            cs.setLineWidth(widthPt)
             cs.setLineCapStyle(1)
             cs.setLineJoinStyle(1)
+            if (stroke.brushFamilyId == RawStrokeData.BRUSH_DASHED) {
+                cs.setLineDashPattern(floatArrayOf(widthPt * 3.5f, widthPt * 2.5f), 0f)
+            }
             for (seg in segments) {
-                if (seg.size < 2) continue
+                if (seg.isEmpty()) continue
                 val p0 = stroke.transform.mapPoint(seg[0].x, seg[0].y)
-                cs.moveTo((p0.x + ml) * scale, pdfH - (p0.y + mt) * scale)
-                for (i in 1 until seg.size) {
-                    val pt = stroke.transform.mapPoint(seg[i].x, seg[i].y)
-                    cs.lineTo((pt.x + ml) * scale, pdfH - (pt.y + mt) * scale)
+                val x0 = (p0.x + ml) * scale
+                val y0 = pdfH - (p0.y + mt) * scale
+                cs.moveTo(x0, y0)
+                if (seg.size == 1) {
+                    cs.lineTo(x0 + 0.25f, y0)
+                } else {
+                    for (i in 1 until seg.size) {
+                        val pt = stroke.transform.mapPoint(seg[i].x, seg[i].y)
+                        cs.lineTo((pt.x + ml) * scale, pdfH - (pt.y + mt) * scale)
+                    }
                 }
                 cs.stroke()
             }
@@ -617,15 +1005,89 @@ object NoteExporter {
         size: Float,
         colorArgb: Int,
         bold: Boolean,
+        italic: Boolean = false,
     ) {
         val safe = sanitizePdfAscii(text)
         if (safe.isEmpty()) return
+        val font = when {
+            bold && italic -> PDType1Font.HELVETICA_BOLD_OBLIQUE
+            bold -> PDType1Font.HELVETICA_BOLD
+            italic -> PDType1Font.HELVETICA_OBLIQUE
+            else -> PDType1Font.HELVETICA
+        }
         cs.beginText()
         cs.setNonStrokingColor(Color.red(colorArgb), Color.green(colorArgb), Color.blue(colorArgb))
-        cs.setFont(if (bold) PDType1Font.HELVETICA_BOLD else PDType1Font.HELVETICA, size)
+        cs.setFont(font, size)
         cs.newLineAtOffset(x, y)
         cs.showText(safe)
         cs.endText()
+    }
+
+    private fun wrapAsciiLines(text: String, maxCharsPerLine: Int): List<String> {
+        val result = ArrayList<String>()
+        for (rawLine in text.lines()) {
+            if (rawLine.length <= maxCharsPerLine) {
+                result.add(rawLine)
+            } else {
+                var remaining = rawLine
+                while (remaining.length > maxCharsPerLine) {
+                    val cut = remaining.lastIndexOf(' ', maxCharsPerLine).takeIf { it > 0 } ?: maxCharsPerLine
+                    result.add(remaining.substring(0, cut).trimEnd())
+                    remaining = remaining.substring(cut).trimStart()
+                }
+                if (remaining.isNotEmpty()) result.add(remaining)
+            }
+        }
+        return result
+    }
+
+    private fun renderEmojiBitmap(emoji: String, sizePx: Int): Bitmap {
+        val safe = sizePx.coerceIn(64, 512)
+        val bmp = Bitmap.createBitmap(safe, safe, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = safe * 0.72f
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = paint.fontMetrics
+        val baseline = safe * 0.5f - (fm.ascent + fm.descent) * 0.5f
+        canvas.drawText(emoji, safe * 0.5f, baseline, paint)
+        return bmp
+    }
+
+    private fun renderTextBoxUnicodeBitmap(tb: com.fossnotes.core.model.TextBoxItem): Bitmap? {
+        val w = tb.width.toInt().coerceIn(64, 1600)
+        val h = tb.height.toInt().coerceIn(32, 1600)
+        return runCatching {
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            val style = when {
+                tb.isBold && tb.isItalic -> Typeface.BOLD_ITALIC
+                tb.isBold -> Typeface.BOLD
+                tb.isItalic -> Typeface.ITALIC
+                else -> Typeface.NORMAL
+            }
+            val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = tb.textColorArgb
+                textSize = (tb.fontSizeSp * 1.6f).coerceIn(14f, 120f)
+                typeface = Typeface.create(tb.fontFamily, style)
+                isUnderlineText = tb.isUnderline
+            }
+            val align = when (tb.alignment) {
+                TextAlignment.START -> Layout.Alignment.ALIGN_NORMAL
+                TextAlignment.CENTER -> Layout.Alignment.ALIGN_CENTER
+                TextAlignment.END -> Layout.Alignment.ALIGN_OPPOSITE
+            }
+            val layout = StaticLayout.Builder.obtain(tb.text, 0, tb.text.length, tp, (w - 16).coerceAtLeast(32))
+                .setAlignment(align)
+                .setLineSpacing(0f, tb.lineSpacingMult)
+                .build()
+            canvas.save()
+            canvas.translate(8f, 8f)
+            layout.draw(canvas)
+            canvas.restore()
+            bmp
+        }.getOrNull()
     }
 
     private fun sanitizePdfAscii(input: String): String =

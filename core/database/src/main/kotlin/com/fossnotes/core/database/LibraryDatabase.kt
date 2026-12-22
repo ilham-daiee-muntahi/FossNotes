@@ -9,6 +9,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "folders")
@@ -73,10 +75,32 @@ data class PenPresetEntity(
     val sortOrder: Int = 0,
 )
 
+@Entity(tableName = "custom_stickers")
+data class CustomStickerEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val filePath: String,
+    val createdAt: Long = 0L,
+)
+
+@Entity(tableName = "favorite_brushes")
+data class FavoriteBrushEntity(
+    @PrimaryKey val id: String,
+    val toolKind: String,
+    val colorArgb: Int,
+    val strokeWidth: Float,
+    val lineStyle: String = "SOLID",
+    val label: String = "",
+    val createdAt: Long = 0L,
+)
+
 @Dao
 interface FolderDao {
     @Query("SELECT * FROM folders WHERE isInTrashBin = 0 AND ((:parentId IS NULL AND parentId IS NULL) OR parentId = :parentId) ORDER BY sortKey ASC, title COLLATE NOCASE ASC")
     fun observeChildren(parentId: String?): Flow<List<FolderEntity>>
+
+    @Query("SELECT * FROM folders WHERE parentId = :parentId")
+    suspend fun getChildrenOnce(parentId: String): List<FolderEntity>
 
     @Query("SELECT * FROM folders WHERE isInTrashBin = 0 ORDER BY title COLLATE NOCASE ASC")
     fun observeAllActive(): Flow<List<FolderEntity>>
@@ -117,6 +141,9 @@ interface NoteMetaDao {
     @Query("SELECT * FROM note_metas WHERE isInTrashBin = 0 AND ((:parentFolderId IS NULL AND parentFolderId IS NULL) OR parentFolderId = :parentFolderId) ORDER BY modifiedAt DESC")
     fun observeInFolder(parentFolderId: String?): Flow<List<NoteMetaEntity>>
 
+    @Query("SELECT * FROM note_metas WHERE parentFolderId = :parentFolderId")
+    suspend fun getInFolderOnce(parentFolderId: String): List<NoteMetaEntity>
+
     @Query("SELECT * FROM note_metas WHERE isInTrashBin = 0 ORDER BY modifiedAt DESC")
     fun observeAllActive(): Flow<List<NoteMetaEntity>>
 
@@ -134,6 +161,13 @@ interface NoteMetaDao {
 
     @Query("SELECT * FROM note_metas WHERE isInTrashBin = 0 AND title LIKE '%' || :query || '%' ORDER BY modifiedAt DESC")
     fun searchByTitle(query: String): Flow<List<NoteMetaEntity>>
+
+    @Query(
+        "SELECT DISTINCT n.* FROM note_metas n " +
+            "INNER JOIN note_label_cross_ref r ON n.id = r.noteId " +
+            "WHERE n.isInTrashBin = 0 ORDER BY n.modifiedAt DESC",
+    )
+    fun observeAllLabeled(): Flow<List<NoteMetaEntity>>
 
     @Query(
         "SELECT n.* FROM note_metas n " +
@@ -239,6 +273,42 @@ interface PenPresetDao {
     suspend fun upsert(preset: PenPresetEntity)
 }
 
+@Dao
+interface CustomStickerDao {
+    @Query("SELECT * FROM custom_stickers ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<CustomStickerEntity>>
+
+    @Query("SELECT * FROM custom_stickers ORDER BY createdAt DESC")
+    suspend fun getAll(): List<CustomStickerEntity>
+
+    @Query("SELECT * FROM custom_stickers WHERE id = :id")
+    suspend fun getById(id: String): CustomStickerEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(sticker: CustomStickerEntity)
+
+    @Query("UPDATE custom_stickers SET name = :name WHERE id = :id")
+    suspend fun rename(id: String, name: String)
+
+    @Query("DELETE FROM custom_stickers WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface FavoriteBrushDao {
+    @Query("SELECT * FROM favorite_brushes ORDER BY createdAt ASC")
+    fun observeAll(): Flow<List<FavoriteBrushEntity>>
+
+    @Query("SELECT * FROM favorite_brushes ORDER BY createdAt ASC")
+    suspend fun getAll(): List<FavoriteBrushEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(brush: FavoriteBrushEntity)
+
+    @Query("DELETE FROM favorite_brushes WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
 @Database(
     entities = [
         FolderEntity::class,
@@ -246,8 +316,10 @@ interface PenPresetDao {
         LabelEntity::class,
         NoteLabelCrossRef::class,
         PenPresetEntity::class,
+        CustomStickerEntity::class,
+        FavoriteBrushEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class LibraryDatabase : RoomDatabase() {
@@ -255,4 +327,32 @@ abstract class LibraryDatabase : RoomDatabase() {
     abstract fun noteMetaDao(): NoteMetaDao
     abstract fun labelDao(): LabelDao
     abstract fun penPresetDao(): PenPresetDao
+    abstract fun customStickerDao(): CustomStickerDao
+    abstract fun favoriteBrushDao(): FavoriteBrushDao
+
+    companion object {
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `custom_stickers` (" +
+                        "`id` TEXT NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`filePath` TEXT NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`id`))",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `favorite_brushes` (" +
+                        "`id` TEXT NOT NULL, " +
+                        "`toolKind` TEXT NOT NULL, " +
+                        "`colorArgb` INTEGER NOT NULL, " +
+                        "`strokeWidth` REAL NOT NULL, " +
+                        "`lineStyle` TEXT NOT NULL, " +
+                        "`label` TEXT NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`id`))",
+                )
+            }
+        }
+    }
 }

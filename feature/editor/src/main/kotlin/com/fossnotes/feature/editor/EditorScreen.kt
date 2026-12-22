@@ -521,6 +521,7 @@ fun EditorScreen(
                                             viewModel.selectTool(ToolKind.CIRCLE_ASK)
                                         }
                                     }
+                                    ToolbarItemId.LASER_POINTER -> viewModel.selectTool(ToolKind.LASER)
                                     ToolbarItemId.HAND -> viewModel.selectTool(ToolKind.HAND)
                                 }
                             },
@@ -1649,6 +1650,7 @@ fun EditorScreen(
                             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", exportedFile)
                             val mime = when (exportedFile.extension.lowercase()) {
                                 "pdf" -> "application/pdf"
+                                "png" -> "image/png"
                                 "jpg", "jpeg" -> "image/jpeg"
                                 "zip" -> "application/zip"
                                 else -> "application/octet-stream"
@@ -1861,6 +1863,7 @@ private fun FloatingPillCoreToolbar(
                             ToolbarItemId.SNIP_BIDI_LINK -> state.activeTool == ToolKind.SNIP_LINK
                             ToolbarItemId.ANNOTATION -> state.activeTool == ToolKind.ANNOTATION
                             ToolbarItemId.CIRCLE_TO_ASK -> state.activeTool == ToolKind.CIRCLE_ASK
+                            ToolbarItemId.LASER_POINTER -> state.activeTool == ToolKind.LASER
                             ToolbarItemId.HAND -> state.activeTool == ToolKind.HAND
                             ToolbarItemId.INSERT_AUDIO -> state.isRecordingAudio
                             else -> false
@@ -1884,6 +1887,7 @@ private fun FloatingPillCoreToolbar(
                             ToolbarItemId.RECOGNIZE_PAGE -> NoteinIcons.ScanPage
                             ToolbarItemId.ANNOTATION -> Icons.Default.Highlight
                             ToolbarItemId.CIRCLE_TO_ASK -> NoteinIcons.AiSparkles
+                            ToolbarItemId.LASER_POINTER -> Icons.Default.Highlight
                             ToolbarItemId.HAND -> Icons.Default.PanTool
                         }
                         val tint = when {

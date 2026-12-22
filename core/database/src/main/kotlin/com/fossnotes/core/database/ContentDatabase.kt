@@ -10,6 +10,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "note_contents")
@@ -48,6 +50,10 @@ data class PageEntity(
     val marginTopPx: Float = 0f,
     val marginRightPx: Float = 0f,
     val marginBottomPx: Float = 0f,
+    val sourcePdfPath: String = "",
+    val isInTrashBin: Boolean = false,
+    val trashedAt: Long = 0L,
+    val deletedFromIndex: Int = -1,
 )
 
 @Entity(
@@ -133,6 +139,8 @@ data class TextBoxEntity(
     val createdAt: Long,
     val modifiedAt: Long,
     val isLocked: Boolean = false,
+    val attachmentFilePath: String = "",
+    val attachmentMimeType: String = "",
 )
 
 @Entity(tableName = "images", indices = [Index(value = ["page_id"])])
@@ -150,6 +158,12 @@ data class ImageEntity(
     val stickerEmoji: String,
     val isLocked: Boolean,
     val createdAt: Long,
+    val flipHorizontal: Boolean = false,
+    val flipVertical: Boolean = false,
+    val naturalWidth: Float = 0f,
+    val naturalHeight: Float = 0f,
+    val opacity: Float = 1f,
+    val lockAspectRatio: Boolean = true,
 )
 
 @Entity(tableName = "shapes", indices = [Index(value = ["page_id"])])
@@ -231,6 +245,7 @@ data class OutlineEntity(
     val title: String,
     val level: Int,
     val sortOrder: Int,
+    val isAiGenerated: Boolean = false,
 )
 
 @Entity(tableName = "audio_attachments", indices = [Index(value = ["note_id"])])
@@ -272,6 +287,18 @@ interface NoteContentDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(content: NoteContentEntity)
 
+    @Query("UPDATE note_contents SET savedPageIndex = :savedPageIndex, zoom = :zoom, offsetX = :offsetX, offsetY = :offsetY WHERE noteId = :noteId")
+    suspend fun updateViewport(noteId: String, savedPageIndex: Int, zoom: Float, offsetX: Float, offsetY: Float)
+
+    @Query("UPDATE note_contents SET activeLayerId = :activeLayerId, modifiedAt = :modifiedAt WHERE noteId = :noteId")
+    suspend fun updateActiveLayer(noteId: String, activeLayerId: String, modifiedAt: Long)
+
+    @Query("UPDATE note_contents SET orderedPageIdsJson = :orderedPageIdsJson, savedPageIndex = :savedPageIndex, modifiedAt = :modifiedAt WHERE noteId = :noteId")
+    suspend fun updateOrderedPageIds(noteId: String, orderedPageIdsJson: String, savedPageIndex: Int, modifiedAt: Long)
+
+    @Query("UPDATE note_contents SET orderedLayerIdsJson = :orderedLayerIdsJson, activeLayerId = :activeLayerId, modifiedAt = :modifiedAt WHERE noteId = :noteId")
+    suspend fun updateOrderedLayerIds(noteId: String, orderedLayerIdsJson: String, activeLayerId: String, modifiedAt: Long)
+
     @Query("DELETE FROM note_contents WHERE noteId = :noteId")
     suspend fun deleteByNoteId(noteId: String)
 }
@@ -281,6 +308,18 @@ interface PageDao {
     @Query("SELECT * FROM pages WHERE note_id = :noteId")
     suspend fun getByNoteId(noteId: String): List<PageEntity>
 
+    @Query("SELECT * FROM pages WHERE note_id = :noteId AND isInTrashBin = 1 ORDER BY trashedAt DESC")
+    fun observeTrashedByNoteId(noteId: String): Flow<List<PageEntity>>
+
+    @Query("SELECT * FROM pages WHERE note_id = :noteId AND isInTrashBin = 1 ORDER BY trashedAt DESC")
+    suspend fun getTrashedByNoteId(noteId: String): List<PageEntity>
+
+    @Query("SELECT * FROM pages WHERE isInTrashBin = 1 ORDER BY trashedAt DESC")
+    fun observeAllTrashed(): Flow<List<PageEntity>>
+
+    @Query("SELECT * FROM pages WHERE isInTrashBin = 1 ORDER BY trashedAt DESC")
+    suspend fun getAllTrashed(): List<PageEntity>
+
     @Query("SELECT * FROM pages WHERE id = :pageId")
     suspend fun getById(pageId: String): PageEntity?
 
@@ -289,6 +328,9 @@ interface PageDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(pages: List<PageEntity>)
+
+    @Query("UPDATE pages SET isInTrashBin = :inTrash, trashedAt = :trashedAt, deletedFromIndex = :deletedFromIndex, modifiedAt = :modifiedAt WHERE id = :pageId")
+    suspend fun setTrash(pageId: String, inTrash: Boolean, trashedAt: Long, deletedFromIndex: Int, modifiedAt: Long)
 
     @Query("DELETE FROM pages WHERE id = :pageId")
     suspend fun deleteById(pageId: String)
@@ -435,6 +477,9 @@ interface RichElementDao {
     @Query("DELETE FROM dual_links WHERE id = :id")
     suspend fun deleteDualLink(id: String)
 
+    @Query("DELETE FROM dual_links WHERE target_page_id = :pageId OR source_page_id = :pageId")
+    suspend fun deleteDualLinksByPage(pageId: String)
+
     @Query("DELETE FROM dual_links WHERE target_page_id = :pageId")
     suspend fun deleteDualLinksByTargetPage(pageId: String)
 
@@ -468,11 +513,23 @@ interface AudioDao {
     @Query("SELECT * FROM audio_attachments WHERE note_id = :noteId ORDER BY createdAt DESC")
     suspend fun getByNoteId(noteId: String): List<AudioAttachmentEntity>
 
+    @Query("SELECT * FROM audio_attachments WHERE page_id = :pageId")
+    suspend fun getByPageId(pageId: String): List<AudioAttachmentEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(audio: AudioAttachmentEntity)
 
+    @Query("UPDATE audio_attachments SET title = :title WHERE id = :id")
+    suspend fun updateTitle(id: String, title: String)
+
+    @Query("UPDATE audio_attachments SET durationMs = :durationMs WHERE id = :id")
+    suspend fun updateDuration(id: String, durationMs: Long)
+
     @Query("DELETE FROM audio_attachments WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM audio_attachments WHERE page_id = :pageId")
+    suspend fun deleteByPageId(pageId: String)
 
     @Query("DELETE FROM audio_attachments WHERE note_id = :noteId")
     suspend fun deleteByNoteId(noteId: String)
@@ -491,6 +548,9 @@ interface AudioDao {
 
     @Query("DELETE FROM audio_stroke_syncs WHERE audio_id IN (SELECT id FROM audio_attachments WHERE note_id = :noteId)")
     suspend fun deleteSyncsByNote(noteId: String)
+
+    @Query("DELETE FROM audio_stroke_syncs WHERE audio_id IN (SELECT id FROM audio_attachments WHERE page_id = :pageId)")
+    suspend fun deleteSyncsByPage(pageId: String)
 }
 
 @Dao
@@ -522,7 +582,7 @@ interface DocumentSummaryDao {
         AudioStrokeSyncEntity::class,
         DocumentSummaryEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class ContentDatabase : RoomDatabase() {
@@ -534,4 +594,27 @@ abstract class ContentDatabase : RoomDatabase() {
     abstract fun outlineDao(): OutlineDao
     abstract fun audioDao(): AudioDao
     abstract fun documentSummaryDao(): DocumentSummaryDao
+
+    companion object {
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `pages` ADD COLUMN `sourcePdfPath` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `pages` ADD COLUMN `isInTrashBin` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `pages` ADD COLUMN `trashedAt` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `pages` ADD COLUMN `deletedFromIndex` INTEGER NOT NULL DEFAULT -1")
+
+                db.execSQL("ALTER TABLE `text_boxes` ADD COLUMN `attachmentFilePath` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `text_boxes` ADD COLUMN `attachmentMimeType` TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE `images` ADD COLUMN `flipHorizontal` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `images` ADD COLUMN `flipVertical` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `images` ADD COLUMN `naturalWidth` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `images` ADD COLUMN `naturalHeight` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `images` ADD COLUMN `opacity` REAL NOT NULL DEFAULT 1.0")
+                db.execSQL("ALTER TABLE `images` ADD COLUMN `lockAspectRatio` INTEGER NOT NULL DEFAULT 1")
+
+                db.execSQL("ALTER TABLE `outlines` ADD COLUMN `isAiGenerated` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+    }
 }

@@ -38,6 +38,7 @@ enum class ToolbarItemId(val displayName: String) {
     CIRCLE_TO_ASK("Circle to Ask"),
     ERASER("Eraser"),
     LASSO("Lasso"),
+    LASER_POINTER("Laser Pointer"),
     HAND("Pan"),
     ;
 
@@ -47,9 +48,11 @@ enum class ToolbarItemId(val displayName: String) {
             TEXT_BOX,
             INSERT_IMAGE,
             INSERT_FILE,
+            INSERT_STICKER,
             TABLE,
             RECOGNIZE_PAGE,
             SCREENSHOT,
+            LASER_POINTER,
             RULER,
             INSERT_AUDIO,
             AUDIO_PLAYBACK,
@@ -87,6 +90,8 @@ data class TextBoxItem(
     val isLocked: Boolean = false,
     val createdAt: Long = 0L,
     val modifiedAt: Long = 0L,
+    val attachmentFilePath: String = "",
+    val attachmentMimeType: String = "",
 )
 
 @Serializable
@@ -103,6 +108,20 @@ data class ImageItem(
     val isSticker: Boolean = false,
     val stickerEmoji: String = "",
     val isLocked: Boolean = false,
+    val createdAt: Long = 0L,
+    val flipHorizontal: Boolean = false,
+    val flipVertical: Boolean = false,
+    val naturalWidth: Float = 0f,
+    val naturalHeight: Float = 0f,
+    val opacity: Float = 1f,
+    val lockAspectRatio: Boolean = true,
+)
+
+@Serializable
+data class CustomSticker(
+    val id: String,
+    val name: String,
+    val filePath: String,
     val createdAt: Long = 0L,
 )
 
@@ -217,6 +236,7 @@ data class OutlineEntry(
     val title: String,
     val level: Int = 0,
     val sortOrder: Int = 0,
+    val isAiGenerated: Boolean = false,
 )
 
 @Serializable
@@ -258,6 +278,7 @@ enum class ExportScope(val displayName: String) {
 enum class ExportFormat(val displayName: String, val extension: String) {
     STANDARD_PDF("Standard PDF", "pdf"),
     FLATTENED_PDF("Flattened PDF", "pdf"),
+    PNG("PNG Image", "png"),
     JPEG("JPEG", "jpg"),
     NATIVE_FOSSNOTES("Native (.fossnote)", "fossnote"),
 }
@@ -327,3 +348,61 @@ data class PageRichElements(
     val quotes: List<QuoteMarkupItem> = emptyList(),
     val dualLinks: List<DualLinkItem> = emptyList(),
 )
+
+/**
+ * In-app clipboard payload for Copy/Cut/Paste of canvas elements across pages and notes.
+ */
+sealed class CanvasClipboardPayload {
+    data class TextBoxPayload(val item: TextBoxItem) : CanvasClipboardPayload()
+    data class TablePayload(val item: TableItem) : CanvasClipboardPayload()
+    data class ImagePayload(val item: ImageItem) : CanvasClipboardPayload()
+    data class LassoGroupPayload(
+        val originBounds: Rect2D,
+        val strokes: List<RawStrokeData>,
+        val shapes: List<ShapeItem> = emptyList(),
+        val textBoxes: List<TextBoxItem> = emptyList(),
+        val images: List<ImageItem> = emptyList(),
+    ) : CanvasClipboardPayload()
+}
+
+object CanvasClipboardStore {
+    @Volatile
+    var current: CanvasClipboardPayload? = null
+
+    fun set(payload: CanvasClipboardPayload?) {
+        current = payload
+    }
+
+    fun hasContent(): Boolean = current != null
+}
+
+/**
+ * Deep snapshot of copied pages stored in memory so multi-page Copy/Paste works across notes.
+ */
+data class CopiedPageRecord(
+    val page: PageModel,
+    val strokesEncoded: List<Pair<String, ByteArray>>,
+    val strokeBounds: List<FloatArray>,
+    val strokeMeta: List<Triple<String, Long, String?>>,
+    val richElements: PageRichElements,
+)
+
+object PageClipboardStore {
+    @Volatile
+    var sourceNoteId: String? = null
+
+    @Volatile
+    var copiedPageIds: List<String> = emptyList()
+
+    fun setPages(noteId: String, pageIds: List<String>) {
+        sourceNoteId = noteId
+        copiedPageIds = pageIds
+    }
+
+    fun clear() {
+        sourceNoteId = null
+        copiedPageIds = emptyList()
+    }
+
+    fun hasPages(): Boolean = sourceNoteId != null && copiedPageIds.isNotEmpty()
+}

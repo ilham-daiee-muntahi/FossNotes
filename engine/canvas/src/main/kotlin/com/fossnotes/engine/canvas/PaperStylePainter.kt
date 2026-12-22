@@ -64,6 +64,7 @@ object PaperStylePainter {
             PaperStyle.CORNELL -> drawCornell(canvas, width, height, spacing, linePaint, accentPaint)
             PaperStyle.TWO_COLUMN -> drawTwoColumn(canvas, width, height, spacing, linePaint, accentPaint)
             PaperStyle.MUSIC_STAFF -> drawMusicStaff(canvas, width, height, spacing, linePaint)
+            PaperStyle.PLANNER -> drawPlanner(canvas, width, height, spacing, linePaint, accentPaint)
         }
     }
 
@@ -141,6 +142,42 @@ object PaperStylePainter {
                 canvas.drawLine(padX, y, width - padX, y, linePaint)
             }
             startY += groupGap
+        }
+    }
+
+    private fun drawPlanner(canvas: Canvas, width: Float, height: Float, spacing: Float, linePaint: Paint, accentPaint: Paint) {
+        val pad = spacing * 0.9f
+        val headerBottom = height * 0.12f
+        val midX = width * 0.56f
+        val notesTop = height * 0.72f
+
+        // Header banner line & divider
+        canvas.drawRect(pad, pad, width - pad, headerBottom, accentPaint)
+        canvas.drawLine(midX, headerBottom + pad * 0.4f, midX, notesTop - pad * 0.4f, accentPaint)
+        canvas.drawLine(pad, notesTop, width - pad, notesTop, accentPaint)
+
+        // Left column: time-block schedule lines
+        var y = headerBottom + spacing
+        while (y < notesTop - spacing * 0.4f) {
+            canvas.drawLine(pad, y, midX - pad * 0.4f, y, linePaint)
+            y += spacing
+        }
+
+        // Right column: task checklist with checkboxes
+        val boxSize = (spacing * 0.36f).coerceIn(14f, 24f)
+        var ty = headerBottom + spacing
+        while (ty < notesTop - spacing * 0.4f) {
+            val bx = midX + pad * 0.4f
+            canvas.drawRect(bx, ty - boxSize, bx + boxSize, ty, linePaint)
+            canvas.drawLine(bx + boxSize + 12f, ty, width - pad, ty, linePaint)
+            ty += spacing
+        }
+
+        // Bottom notes section
+        var ny = notesTop + spacing
+        while (ny < height - pad) {
+            canvas.drawLine(pad, ny, width - pad, ny, linePaint)
+            ny += spacing
         }
     }
 }

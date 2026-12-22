@@ -130,4 +130,32 @@ object PdfDocumentEngine {
             }
         }.getOrNull()
     }
+
+    fun renderPdfThumbnailsBatch(
+        pdfFile: File,
+        pageIndices: List<Int>,
+        targetWidthPx: Int = 240,
+    ): Map<Int, Bitmap> {
+        if (!pdfFile.exists() || pageIndices.isEmpty()) return emptyMap()
+        val result = LinkedHashMap<Int, Bitmap>(pageIndices.size)
+        runCatching {
+            ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    for (idx in pageIndices) {
+                        if (idx !in 0 until renderer.pageCount) continue
+                        renderer.openPage(idx).use { page ->
+                            val safeW = targetWidthPx.coerceIn(96, 600)
+                            val aspect = page.height.toFloat() / page.width.coerceAtLeast(1).toFloat()
+                            val safeH = (safeW * aspect).toInt().coerceIn(96, 900)
+                            val bmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+                            Canvas(bmp).drawColor(Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            result[idx] = bmp
+                        }
+                    }
+                }
+            }
+        }
+        return result
+    }
 }

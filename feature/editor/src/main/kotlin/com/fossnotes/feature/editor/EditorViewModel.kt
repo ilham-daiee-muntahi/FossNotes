@@ -1214,8 +1214,9 @@ class EditorViewModel @Inject constructor(
                     val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
                     val safeName = meta.title.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "fossnotes" }
                     val resolvedCount = ExportScopeResolver.resolvePageIndices(st.pages.size, st.currentPageIndex, options).size
-                    val multiJpeg = options.format == com.fossnotes.core.model.ExportFormat.JPEG && resolvedCount > 1
-                    val ext = if (multiJpeg) "zip" else options.format.extension
+                    val multiImage = (options.format == com.fossnotes.core.model.ExportFormat.JPEG ||
+                        options.format == com.fossnotes.core.model.ExportFormat.PNG) && resolvedCount > 1
+                    val ext = if (multiImage) "zip" else options.format.extension
                     val outFile = File(exportDir, "${safeName}_${System.currentTimeMillis()}.$ext")
                     val payload = FossNotesArchivePayload(
                         meta = meta,
