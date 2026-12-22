@@ -111,14 +111,19 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.unit.IntOffset
 import com.fossnotes.core.designsystem.ColorSwatchPicker
 import com.fossnotes.core.designsystem.InkColorPalette
 import com.fossnotes.core.designsystem.NoteinIcons
 import com.fossnotes.core.designsystem.NoteinTheme
 import com.fossnotes.core.designsystem.StrokeWidthSlider
 import com.fossnotes.core.model.AddPageMode
+import com.fossnotes.core.model.CanvasClipboardPayload
+import com.fossnotes.core.model.CanvasClipboardStore
 import com.fossnotes.core.model.DualLinkItem
 import com.fossnotes.core.model.EraserMode
+import com.fossnotes.core.model.ImageItem
 import com.fossnotes.core.model.PageNumberPosition
 import com.fossnotes.core.model.QuoteMarkupItem
 import com.fossnotes.core.model.QuoteMarkupKind
@@ -135,6 +140,42 @@ import com.fossnotes.engine.canvas.SelectedRichKind
 import kotlinx.coroutines.delay
 import java.io.File
 import java.util.UUID
+import kotlin.math.roundToInt
+
+private data class LongPressAnchor(
+    val pageId: String,
+    val pageX: Float,
+    val pageY: Float,
+    val screenX: Float,
+    val screenY: Float,
+)
+
+private fun readSystemClipboardImageUri(context: Context): Uri? {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    val clip = cm.primaryClip ?: return null
+    for (i in 0 until clip.itemCount) {
+        val uri = clip.getItemAt(i).uri ?: continue
+        val mime = context.contentResolver.getType(uri).orEmpty()
+        if (mime.startsWith("image/")) return uri
+    }
+    return null
+}
+
+private fun readSystemClipboardText(context: Context): String? {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    val clip = cm.primaryClip ?: return null
+    if (clip.itemCount == 0) return null
+    return clip.getItemAt(0).coerceToText(context)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+private fun checkMediaImagesPermission(context: Context): Boolean {
+    val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_IMAGES
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+    return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -181,22 +222,35 @@ fun EditorScreen(
     var showRenameDialog by remember { mutableStateOf(false) }
     var showPageBadge by remember { mutableStateOf(false) }
     var hasSeenInitialPage by remember { mutableStateOf(false) }
+    var lastThumbCapturedPageId by remember { mutableStateOf<String?>(null) }
 
     var editingTextBox by remember { mutableStateOf<Pair<TextBoxItem, Boolean>?>(null) }
     var editingTable by remember { mutableStateOf<TableItem?>(null) }
+    var croppingImage by remember { mutableStateOf<ImageItem?>(null) }
+    var longPressAnchor by remember { mutableStateOf<LongPressAnchor?>(null) }
     var showStorageRationale by remember { mutableStateOf(false) }
     var showImageInsertSheet by remember { mutableStateOf(false) }
+    var hasMediaPermission by remember { mutableStateOf(checkMediaImagesPermission(context)) }
     var showOverlayRationale by remember { mutableStateOf(false) }
     var showScreenCropOverlay by remember { mutableStateOf(false) }
-    var pendingCropNormRect by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var selectedRichKind by remember { mutableStateOf<com.fossnotes.engine.canvas.SelectedRichKind?>(null) }
     var selectedRichPageId by remember { mutableStateOf<String?>(null) }
     var selectedRichId by remember { mutableStateOf<String?>(null) }
     var selectedRichBounds by remember { mutableStateOf<android.graphics.RectF?>(null) }
     var showTableMoveTooltip by remember { mutableStateOf(false) }
 
-    // Auto-fade page indicator pill after page switches
+    // Capture outgoing page thumbnail on page switch & auto-fade page indicator pill
     LaunchedEffect(state.currentPageIndex, state.pages.size) {
+        val prevId = lastThumbCapturedPageId
+        val curPage = state.pages.getOrNull(state.currentPageIndex)
+        if (prevId != null && curPage != null && prevId != curPage.id) {
+            canvasRef?.renderPageThumbnail(prevId)?.let { bmp ->
+                val isCover = state.pages.firstOrNull()?.id == prevId
+                viewModel.saveThumbnailBitmap(prevId, bmp, isCoverPage = isCover)
+            }
+        }
+        lastThumbCapturedPageId = curPage?.id
+
         if (!hasSeenInitialPage) {
             hasSeenInitialPage = true
             return@LaunchedEffect
@@ -216,7 +270,19 @@ fun EditorScreen(
     }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        uri?.let { viewModel.insertImageFromUri(it) }
+        uri?.let {
+            val anchor = longPressAnchor
+            longPressAnchor = null
+            viewModel.insertImageFromUri(
+                uri = it,
+                pageIdOverride = anchor?.pageId,
+                pageX = anchor?.pageX,
+                pageY = anchor?.pageY,
+                onInserted = { img ->
+                    canvasRef?.selectRichElement(SelectedRichKind.IMAGE, img.pageId, img.id)
+                },
+            )
+        }
     }
     val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) {
@@ -227,25 +293,19 @@ fun EditorScreen(
     }
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
         if (bmp != null) {
-            viewModel.insertBitmapAsImage(bmp, "Photo")
+            viewModel.insertBitmapAsImage(bmp, "Photo") { img ->
+                canvasRef?.selectRichElement(SelectedRichKind.IMAGE, img.pageId, img.id)
+            }
         }
     }
-    val storagePermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+    val storagePermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        hasMediaPermission = granted || checkMediaImagesPermission(context)
         showImageInsertSheet = true
     }
     val mediaProjectionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        val norm = pendingCropNormRect
-        pendingCropNormRect = null
-        val fullBmp = canvasRef?.captureCurrentViewportBitmap()
-        if (fullBmp != null && norm != null) {
-            val l = (norm.left * fullBmp.width).toInt().coerceIn(0, (fullBmp.width - 1).coerceAtLeast(0))
-            val t = (norm.top * fullBmp.height).toInt().coerceIn(0, (fullBmp.height - 1).coerceAtLeast(0))
-            val w = (norm.width * fullBmp.width).toInt().coerceIn(1, (fullBmp.width - l).coerceAtLeast(1))
-            val h = (norm.height * fullBmp.height).toInt().coerceIn(1, (fullBmp.height - t).coerceAtLeast(1))
-            val cropped = Bitmap.createBitmap(fullBmp, l, t, w, h)
-            fullBmp.recycle()
-            viewModel.insertBitmapAsImage(cropped, "Screen Snip")
-        } else if (res.resultCode != android.app.Activity.RESULT_OK) {
+        if (res.resultCode == android.app.Activity.RESULT_OK) {
+            showScreenCropOverlay = true
+        } else {
             viewModel.showStatusMessage("Screen capture cancelled")
         }
     }
@@ -256,14 +316,21 @@ fun EditorScreen(
         if (granted) viewModel.toggleAudioRecording()
     }
 
-    // Save cover thumbnail when leaving editor
+    // Save current + cover thumbnails when leaving editor (uses non-cancelling persistScope in ViewModel)
     DisposableEffect(Unit) {
         onDispose {
             val view = canvasRef
-            val coverPage = viewModel.uiState.value.pages.firstOrNull()
+            val st = viewModel.uiState.value
+            val coverPage = st.pages.firstOrNull()
+            val curPage = st.currentPage
             if (view != null && coverPage != null) {
                 view.renderPageThumbnail(coverPage.id)?.let { bmp ->
                     viewModel.saveThumbnailBitmap(coverPage.id, bmp, isCoverPage = true)
+                }
+            }
+            if (view != null && curPage != null && curPage.id != coverPage?.id) {
+                view.renderPageThumbnail(curPage.id)?.let { bmp ->
+                    viewModel.saveThumbnailBitmap(curPage.id, bmp, isCoverPage = false)
                 }
             }
         }
@@ -470,12 +537,8 @@ fun EditorScreen(
                                     }
                                     ToolbarItemId.STUDY_TAPE -> viewModel.selectTool(ToolKind.STUDY_TAPE)
                                     ToolbarItemId.INSERT_IMAGE -> {
-                                        val imgPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                            Manifest.permission.READ_MEDIA_IMAGES
-                                        } else {
-                                            Manifest.permission.READ_EXTERNAL_STORAGE
-                                        }
-                                        if (ContextCompat.checkSelfPermission(context, imgPerm) == PackageManager.PERMISSION_GRANTED) {
+                                        hasMediaPermission = checkMediaImagesPermission(context)
+                                        if (hasMediaPermission) {
                                             showImageInsertSheet = true
                                         } else {
                                             showStorageRationale = true
@@ -495,11 +558,8 @@ fun EditorScreen(
                                     ToolbarItemId.RULER -> viewModel.toggleRuler()
                                     ToolbarItemId.SNIP_BIDI_LINK -> viewModel.selectTool(ToolKind.SNIP_LINK)
                                     ToolbarItemId.SCREENSHOT -> {
-                                        if (Settings.canDrawOverlays(context)) {
-                                            showScreenCropOverlay = true
-                                        } else {
-                                            showOverlayRationale = true
-                                        }
+                                        // Launch in-canvas region capture immediately (Rect + Freehand Lasso, no overlay blocker)
+                                        showScreenCropOverlay = true
                                     }
                                     ToolbarItemId.RECOGNIZE_PAGE -> {
                                         val page = state.currentPage
@@ -531,6 +591,21 @@ fun EditorScreen(
                                 showToolbarMoreMenu = !showToolbarMoreMenu
                             },
                         )
+
+                        // Quick Pen Favorites Strip (pinned brush + color + opacity + width presets)
+                        if (state.favoritePresets.isNotEmpty()) {
+                            QuickPenFavoritesStrip(
+                                favorites = state.favoritePresets,
+                                activeTool = state.activeTool,
+                                activeColorArgb = state.activePreset?.activeColorArgb ?: 0,
+                                activeWidth = state.activePreset?.activeWidth ?: 4f,
+                                onApply = viewModel::applyFavoriteBrushPreset,
+                                onUnpin = viewModel::deleteFavoriteBrushPreset,
+                                modifier = Modifier
+                                    .padding(horizontal = 16.dp)
+                                    .padding(bottom = 4.dp),
+                            )
+                        }
                     }
 
                     // Main Canvas Area (+ optional Split Screen)
@@ -554,6 +629,7 @@ fun EditorScreen(
                                             FossNotesCanvasView(ctx).also { view ->
                                                 canvasRef = view
                                                 view.pdfPageBitmapProvider = { pdfIdx -> viewModel.getPdfPageBitmap(pdfIdx) }
+                                                view.pagePdfBitmapProvider = { page -> viewModel.getPdfPageBitmapForPage(page) }
                                                 view.callbacks = object : FossNotesCanvasView.Callbacks {
                                                     override fun onStrokesChanged(delta: MutationDelta) = viewModel.persistStrokesDelta(delta)
                                                     override fun onHistoryStateChanged(canUndo: Boolean, canRedo: Boolean) = viewModel.onHistoryStateChanged(canUndo, canRedo)
@@ -567,6 +643,7 @@ fun EditorScreen(
                                                     }
 
                                                     override fun onShapeCreated(shape: ShapeItem) = viewModel.saveShape(shape)
+                                                    override fun onShapeUpdated(shape: ShapeItem) = viewModel.saveShape(shape)
                                                     override fun onStudyTapeToggled(shape: ShapeItem) = viewModel.saveShape(shape)
                                                     override fun onTapPlaceTextBox(pageId: String, pageX: Float, pageY: Float) {
                                                         val currentState = viewModel.uiState.value
@@ -586,6 +663,22 @@ fun EditorScreen(
                                                     }
 
                                                     override fun onTextBoxTapped(item: TextBoxItem) {
+                                                        if (item.attachmentFilePath.isNotBlank()) {
+                                                            val f = File(item.attachmentFilePath)
+                                                            if (f.exists()) {
+                                                                runCatching {
+                                                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                                                                    val openIntent = Intent(Intent.ACTION_VIEW).apply {
+                                                                        setDataAndType(uri, item.attachmentMimeType.ifBlank { "*/*" })
+                                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                                    }
+                                                                    context.startActivity(Intent.createChooser(openIntent, "Open Attached File"))
+                                                                }.onFailure {
+                                                                    viewModel.showStatusMessage("No app available to open this file")
+                                                                }
+                                                                return
+                                                            }
+                                                        }
                                                         if (selectedRichKind == SelectedRichKind.TEXT_BOX && selectedRichId == item.id) {
                                                             editingTextBox = item to true
                                                         } else {
@@ -610,6 +703,14 @@ fun EditorScreen(
                                                         viewModel.saveTable(item)
                                                     }
 
+                                                    override fun onImageTapped(item: ImageItem) {
+                                                        view.selectRichElement(SelectedRichKind.IMAGE, item.pageId, item.id)
+                                                    }
+
+                                                    override fun onImageUpdated(item: ImageItem) {
+                                                        viewModel.saveImage(item)
+                                                    }
+
                                                     override fun onRichElementSelected(
                                                         kind: SelectedRichKind?,
                                                         pageId: String?,
@@ -620,6 +721,54 @@ fun EditorScreen(
                                                         selectedRichPageId = pageId
                                                         selectedRichId = elementId
                                                         selectedRichBounds = screenBounds
+                                                    }
+
+                                                    override fun onRichElementsBatchUpdated(
+                                                        pageId: String,
+                                                        shapes: List<ShapeItem>,
+                                                        textBoxes: List<TextBoxItem>,
+                                                        images: List<ImageItem>,
+                                                    ) {
+                                                        viewModel.saveRichElementsBatch(pageId, shapes, textBoxes, images)
+                                                    }
+
+                                                    override fun onRichElementsBatchCreated(
+                                                        pageId: String,
+                                                        shapes: List<ShapeItem>,
+                                                        textBoxes: List<TextBoxItem>,
+                                                        images: List<ImageItem>,
+                                                    ) {
+                                                        viewModel.saveRichElementsBatch(pageId, shapes, textBoxes, images)
+                                                    }
+
+                                                    override fun onRichElementsBatchDeleted(
+                                                        pageId: String,
+                                                        shapeIds: Set<String>,
+                                                        textBoxIds: Set<String>,
+                                                        imageIds: Set<String>,
+                                                    ) {
+                                                        viewModel.deleteRichElementsBatch(pageId, shapeIds, textBoxIds, imageIds)
+                                                    }
+
+                                                    override fun onRichElementCreatedFromPaste(
+                                                        pageId: String,
+                                                        textBox: TextBoxItem?,
+                                                        table: TableItem?,
+                                                        image: ImageItem?,
+                                                    ) {
+                                                        textBox?.let { viewModel.saveTextBox(it) }
+                                                        table?.let { viewModel.saveTable(it) }
+                                                        image?.let { viewModel.saveImage(it) }
+                                                    }
+
+                                                    override fun onPageLongPressed(
+                                                        pageId: String,
+                                                        pageX: Float,
+                                                        pageY: Float,
+                                                        screenX: Float,
+                                                        screenY: Float,
+                                                    ) {
+                                                        longPressAnchor = LongPressAnchor(pageId, pageX, pageY, screenX, screenY)
                                                     }
 
                                                     override fun onDualLinkTapped(item: DualLinkItem) {
@@ -690,6 +839,9 @@ fun EditorScreen(
                                                 newShapeLineStyle = state.settings.shapeLineStyle,
                                                 newShapeFillEnabled = state.settings.shapeFillEnabled,
                                                 newShapeStrokeWidth = state.settings.shapeStrokeWidth,
+                                                newLaserMode = state.settings.laserMode,
+                                                newLaserColorArgb = state.settings.laserColorArgb,
+                                                newLaserFadeSeconds = state.settings.laserFadeSeconds,
                                             )
                                             view.setEditorOptions(
                                                 darkInversion = state.settings.darkCanvasInversion,
@@ -705,6 +857,126 @@ fun EditorScreen(
                                             view.setRulerVisible(state.rulerVisible)
                                         },
                                     )
+
+                                    // In-Canvas Region Screenshot/Capture Overlay (1:1 aligned with canvas viewport!)
+                                    if (showScreenCropOverlay) {
+                                        InCanvasRegionCaptureOverlay(
+                                            onCaptureRect = { norm ->
+                                                val full = canvasRef?.captureCurrentViewportBitmap() ?: return@InCanvasRegionCaptureOverlay null
+                                                val cropped = cropBitmapWithNormRect(full, norm)
+                                                full.recycle()
+                                                cropped
+                                            },
+                                            onCaptureLasso = { pts ->
+                                                val full = canvasRef?.captureCurrentViewportBitmap() ?: return@InCanvasRegionCaptureOverlay null
+                                                val cropped = cropBitmapWithLasso(full, pts)
+                                                full.recycle()
+                                                cropped
+                                            },
+                                            onInsertOntoPage = { bmp ->
+                                                viewModel.insertBitmapAsImage(bmp, "Region Capture") { img ->
+                                                    canvasRef?.selectRichElement(SelectedRichKind.IMAGE, img.pageId, img.id)
+                                                }
+                                            },
+                                            onCopyToClipboard = { bmp -> viewModel.copyBitmapToSystemClipboard(bmp) },
+                                            onSaveAsSticker = { bmp -> viewModel.saveBitmapAsCustomSticker(bmp, "Capture") },
+                                            onSaveToAlbum = { bmp -> viewModel.saveBitmapToAlbum(bmp, "FossNotes_Capture") },
+                                            onRequestOverOtherApps = {
+                                                showScreenCropOverlay = false
+                                                showOverlayRationale = true
+                                            },
+                                            onCancel = { showScreenCropOverlay = false },
+                                        )
+                                    }
+
+                                    // Long-Press Paste & Quick-Insert Popup anchored at exact press point
+                                    longPressAnchor?.let { anchor ->
+                                        val inAppClip = CanvasClipboardStore.current
+                                        val sysImgUri = remember(anchor) { readSystemClipboardImageUri(context) }
+                                        val sysText = remember(anchor) { readSystemClipboardText(context) }
+                                        val pasteLabel = when {
+                                            inAppClip is CanvasClipboardPayload.LassoGroupPayload -> "Paste Selection"
+                                            inAppClip is CanvasClipboardPayload.TextBoxPayload -> "Paste Text Box"
+                                            inAppClip is CanvasClipboardPayload.TablePayload -> "Paste Table"
+                                            inAppClip is CanvasClipboardPayload.ImagePayload -> "Paste Image"
+                                            sysImgUri != null -> "Paste Image"
+                                            sysText != null -> "Paste Text"
+                                            else -> null
+                                        }
+                                        // Dismiss scrim inside canvas box
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clickable(
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = null,
+                                                ) { longPressAnchor = null },
+                                        )
+                                        val pxX = (anchor.screenX - 180f).roundToInt().coerceAtLeast(16)
+                                        val pxY = (anchor.screenY - 96f).roundToInt().coerceAtLeast(16)
+                                        LongPressPastePopup(
+                                            pasteLabel = pasteLabel,
+                                            onPaste = {
+                                                when {
+                                                    inAppClip != null -> {
+                                                        canvasRef?.pasteClipboardAt(anchor.pageId, anchor.pageX, anchor.pageY)
+                                                        viewModel.showStatusMessage("Pasted onto page")
+                                                    }
+                                                    sysImgUri != null -> {
+                                                        viewModel.insertImageFromUri(
+                                                            uri = sysImgUri,
+                                                            pageIdOverride = anchor.pageId,
+                                                            pageX = anchor.pageX,
+                                                            pageY = anchor.pageY,
+                                                            onInserted = { img ->
+                                                                canvasRef?.selectRichElement(SelectedRichKind.IMAGE, img.pageId, img.id)
+                                                            },
+                                                        )
+                                                    }
+                                                    sysText != null -> {
+                                                        val now = System.currentTimeMillis()
+                                                        val tb = TextBoxItem(
+                                                            id = UUID.randomUUID().toString(),
+                                                            pageId = anchor.pageId,
+                                                            layerId = state.activeLayerId,
+                                                            text = sysText,
+                                                            x = (anchor.pageX - 160f).coerceAtLeast(20f),
+                                                            y = (anchor.pageY - 50f).coerceAtLeast(20f),
+                                                            width = 420f,
+                                                            height = 140f,
+                                                            createdAt = now,
+                                                            modifiedAt = now,
+                                                        )
+                                                        viewModel.saveTextBox(tb)
+                                                        canvasRef?.selectRichElement(SelectedRichKind.TEXT_BOX, anchor.pageId, tb.id)
+                                                    }
+                                                }
+                                            },
+                                            onInsertTextBox = {
+                                                val now = System.currentTimeMillis()
+                                                val tb = TextBoxItem(
+                                                    id = UUID.randomUUID().toString(),
+                                                    pageId = anchor.pageId,
+                                                    layerId = state.activeLayerId,
+                                                    text = "",
+                                                    x = anchor.pageX,
+                                                    y = anchor.pageY,
+                                                    createdAt = now,
+                                                    modifiedAt = now,
+                                                )
+                                                viewModel.saveTextBox(tb)
+                                                canvasRef?.selectRichElement(SelectedRichKind.TEXT_BOX, anchor.pageId, tb.id)
+                                                editingTextBox = tb to true
+                                            },
+                                            onInsertImage = {
+                                                hasMediaPermission = checkMediaImagesPermission(context)
+                                                showImageInsertSheet = true
+                                            },
+                                            onInsertSticker = { showStickerPicker = true },
+                                            onDismiss = { longPressAnchor = null },
+                                            modifier = Modifier.offset { IntOffset(pxX, pxY) },
+                                        )
+                                    }
                                 }
 
                                 if (state.splitScreenEnabled) {
@@ -723,10 +995,11 @@ fun EditorScreen(
                     }
                 }
 
-                // Contextual on-canvas tool hints (Section 6 & Section 8)
+                // Contextual on-canvas tool hints
                 val canvasHint = when (state.activeTool) {
-                    ToolKind.TEXT_BOX -> "Tap to insert text"
-                    ToolKind.SHAPE -> "Long-press with one finger to select"
+                    ToolKind.TEXT_BOX -> "Tap to insert text · Long-press page to paste"
+                    ToolKind.SHAPE -> "Long-press with one finger to select shape"
+                    ToolKind.LASER -> "Laser Pointer (${state.settings.laserMode.displayName})"
                     else -> null
                 }
                 if (canvasHint != null && !state.focusMode && !state.readingMode) {
@@ -748,7 +1021,7 @@ fun EditorScreen(
                     }
                 }
 
-                // Floating Left-Side Collapsible Vertical Tool Dock & Popovers (Sections 2–6)
+                // Floating Left-Side Collapsible Vertical Tool Dock & Popovers
                 if (!state.focusMode && !state.readingMode && !state.isLoading && state.noteMeta != null) {
                     val popoverCallbacks = remember(viewModel, canvasRef, state.currentPage) {
                         ToolPopoverCallbacks(
@@ -785,6 +1058,12 @@ fun EditorScreen(
                             onToggleShapeFillEnabled = viewModel::toggleShapeFillEnabled,
                             onSetShapeStrokeWidth = viewModel::setShapeStrokeWidth,
                             onToggleFavoriteTool = viewModel::toggleFavoriteTool,
+                            onPinFavoriteBrushPreset = viewModel::pinCurrentBrushAsFavorite,
+                            onSaveCustomColor = viewModel::addCustomPaletteColor,
+                            onRemoveCustomColor = viewModel::removeCustomPaletteColor,
+                            onSetLaserMode = viewModel::setLaserMode,
+                            onSetLaserColor = viewModel::setLaserColor,
+                            onSetLaserFadeSeconds = viewModel::setLaserFadeSeconds,
                         )
                     }
                     CollapsiblePenBoxDock(
@@ -863,35 +1142,87 @@ fun EditorScreen(
                     }
                 }
 
-                // Lasso Selection Floating Bar
+                // Upgraded Lasso Selection Floating Bar (Recolor+Opacity %, Duplicate, Copy, Cut, Save as Sticker, Delete)
                 if (state.selectedStrokeCount > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = colors.surfacePopover,
-                        border = BorderStroke(1.dp, colors.pillBorder),
-                        shadowElevation = 6.dp,
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 60.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text("${state.selectedStrokeCount} selected", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
-                            TextButton(onClick = { canvasRef?.recolorSelection(0xFFD93829.toInt()) }) {
-                                Text("Red", color = Color(0xFFFF6B6B))
+                    LassoFloatingBar(
+                        selectedCount = state.selectedStrokeCount,
+                        customColors = state.settings.customPaletteColors,
+                        onRecolor = { c -> canvasRef?.recolorSelection(c) },
+                        onSaveCustomColor = viewModel::addCustomPaletteColor,
+                        onRemoveCustomColor = viewModel::removeCustomPaletteColor,
+                        onDuplicate = { canvasRef?.duplicateSelection() },
+                        onCopy = {
+                            if (canvasRef?.copySelectionToClipboard() == true) {
+                                viewModel.showStatusMessage("Copied · Long-press page to paste")
                             }
-                            TextButton(onClick = { canvasRef?.recolorSelection(0xFF4C6EF5.toInt()) }) {
-                                Text("Blue", color = colors.accentBlue)
+                        },
+                        onCut = {
+                            if (canvasRef?.cutSelectionToClipboard() == true) {
+                                viewModel.showStatusMessage("Cut · Long-press page to paste")
                             }
-                            IconButton(onClick = { canvasRef?.deleteSelection() }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete selection", tint = colors.iconPrimary)
+                        },
+                        onSaveAsSticker = {
+                            val bmp = canvasRef?.renderSelectionAsTransparentBitmap()
+                            if (bmp != null) {
+                                viewModel.saveBitmapAsCustomSticker(bmp, "Ink Sticker")
+                            } else {
+                                viewModel.showStatusMessage("Could not render selection as sticker")
                             }
-                        }
+                        },
+                        onDelete = { canvasRef?.deleteSelection() },
+                        onClear = { canvasRef?.clearSelection() },
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 60.dp, start = 12.dp, end = 12.dp),
+                    )
+                }
+
+                // Selected Image Floating Bar (Crop, Duplicate, Cut, Copy, Lock, Delete, More)
+                if (selectedRichKind == SelectedRichKind.IMAGE && selectedRichPageId != null && selectedRichId != null) {
+                    val selectedImg = state.richElementsByPage[selectedRichPageId]?.images
+                        ?.firstOrNull { it.id == selectedRichId }
+                    if (selectedImg != null) {
+                        ImageFloatingBar(
+                            image = selectedImg,
+                            onCrop = {
+                                if (selectedImg.filePath.isNotBlank()) {
+                                    croppingImage = selectedImg
+                                }
+                            },
+                            onDuplicate = {
+                                val copy = viewModel.duplicateImage(selectedImg)
+                                canvasRef?.selectRichElement(SelectedRichKind.IMAGE, copy.pageId, copy.id)
+                            },
+                            onCut = {
+                                CanvasClipboardStore.set(CanvasClipboardPayload.ImagePayload(selectedImg))
+                                viewModel.deleteImage(selectedImg.pageId, selectedImg.id)
+                                canvasRef?.selectRichElement(null, null, null)
+                                viewModel.showStatusMessage("Cut · Long-press page to paste")
+                            },
+                            onCopy = {
+                                CanvasClipboardStore.set(CanvasClipboardPayload.ImagePayload(selectedImg))
+                                viewModel.showStatusMessage("Copied · Long-press page to paste")
+                            },
+                            onToggleLock = {
+                                viewModel.saveImage(selectedImg.copy(isLocked = !selectedImg.isLocked))
+                            },
+                            onDelete = {
+                                viewModel.deleteImage(selectedImg.pageId, selectedImg.id)
+                                canvasRef?.selectRichElement(null, null, null)
+                            },
+                            onResetAspectRatio = { viewModel.resetImageAspectRatio(selectedImg) },
+                            onFlipHorizontal = { viewModel.flipImageHorizontal(selectedImg) },
+                            onFlipVertical = { viewModel.flipImageVertical(selectedImg) },
+                            onSaveAsSticker = { viewModel.saveImageAsSticker(selectedImg) },
+                            onSaveToAlbum = { viewModel.saveImageToAlbum(selectedImg) },
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 60.dp, start = 12.dp, end = 12.dp),
+                        )
                     }
                 }
 
-                // Selected Text Box Floating Bar (Section 8)
+                // Selected Text Box Floating Bar
                 if (selectedRichKind == SelectedRichKind.TEXT_BOX && selectedRichPageId != null && selectedRichId != null) {
                     val selectedTb = state.richElementsByPage[selectedRichPageId]?.textBoxes
                         ?.firstOrNull { it.id == selectedRichId }
@@ -901,13 +1232,15 @@ fun EditorScreen(
                             onUpdate = viewModel::saveTextBox,
                             onEditFull = { editingTextBox = selectedTb to true },
                             onCut = {
+                                CanvasClipboardStore.set(CanvasClipboardPayload.TextBoxPayload(selectedTb))
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                 cm?.setPrimaryClip(ClipData.newPlainText("FossNotes Text", selectedTb.text))
                                 viewModel.deleteTextBox(selectedTb.pageId, selectedTb.id)
                                 canvasRef?.selectRichElement(null, null, null)
-                                viewModel.showStatusMessage("Cut · Press and hold to paste")
+                                viewModel.showStatusMessage("Cut · Long-press page to paste")
                             },
                             onDuplicate = {
+                                CanvasClipboardStore.set(CanvasClipboardPayload.TextBoxPayload(selectedTb))
                                 val copy = viewModel.duplicateTextBox(selectedTb)
                                 canvasRef?.selectRichElement(SelectedRichKind.TEXT_BOX, copy.pageId, copy.id)
                             },
@@ -922,7 +1255,7 @@ fun EditorScreen(
                     }
                 }
 
-                // Selected Table Floating Bar (Section 10)
+                // Selected Table Floating Bar
                 if (selectedRichKind == SelectedRichKind.TABLE && selectedRichPageId != null && selectedRichId != null) {
                     val selectedTbl = state.richElementsByPage[selectedRichPageId]?.tables
                         ?.firstOrNull { it.id == selectedRichId }
@@ -935,14 +1268,16 @@ fun EditorScreen(
                             onResizeToFitContent = { viewModel.resizeTableToFitContent(selectedTbl) },
                             onEditCells = { editingTable = selectedTbl },
                             onCut = {
+                                CanvasClipboardStore.set(CanvasClipboardPayload.TablePayload(selectedTbl))
                                 val summary = selectedTbl.cells.joinToString("\n") { it.joinToString("\t") }
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                 cm?.setPrimaryClip(ClipData.newPlainText("FossNotes Table", summary))
                                 viewModel.deleteTable(selectedTbl.pageId, selectedTbl.id)
                                 canvasRef?.selectRichElement(null, null, null)
-                                viewModel.showStatusMessage("Cut · Press and hold to paste")
+                                viewModel.showStatusMessage("Cut · Long-press page to paste")
                             },
                             onDuplicate = {
+                                CanvasClipboardStore.set(CanvasClipboardPayload.TablePayload(selectedTbl))
                                 val copy = viewModel.duplicateTable(selectedTbl)
                                 canvasRef?.selectRichElement(SelectedRichKind.TABLE, copy.pageId, copy.id)
                             },
@@ -1227,13 +1562,13 @@ fun EditorScreen(
                                 viewModel.selectTool(ToolKind.ANNOTATION)
                                 showAnnotationSheet = true
                             }
-                            PopoverActionRow(Icons.Default.Screenshot, "Screen Capture") {
+                            PopoverActionRow(Icons.Default.Screenshot, "Region Capture") {
                                 showToolbarMoreMenu = false
-                                if (Settings.canDrawOverlays(context)) {
-                                    showScreenCropOverlay = true
-                                } else {
-                                    showOverlayRationale = true
-                                }
+                                showScreenCropOverlay = true
+                            }
+                            PopoverActionRow(Icons.Default.Highlight, "Laser Pointer") {
+                                showToolbarMoreMenu = false
+                                viewModel.selectTool(ToolKind.LASER)
                             }
                             PopoverActionRow(Icons.Default.PanTool, "Hand / Pan") {
                                 showToolbarMoreMenu = false
@@ -1273,42 +1608,16 @@ fun EditorScreen(
             }
         }
 
-        // Section 12: Full-Screen Dimmed Screen Capture Crop Overlay
-        if (showScreenCropOverlay) {
-            ScreenCaptureCropOverlay(
-                onCancel = { showScreenCropOverlay = false },
-                onConfirm = { normRect ->
-                    showScreenCropOverlay = false
-                    pendingCropNormRect = normRect
-                    val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
-                    if (mpm != null) {
-                        runCatching {
-                            mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
-                        }.onFailure {
-                            val fullBmp = canvasRef?.captureCurrentViewportBitmap()
-                            pendingCropNormRect = null
-                            if (fullBmp != null) {
-                                val l = (normRect.left * fullBmp.width).toInt().coerceIn(0, (fullBmp.width - 1).coerceAtLeast(0))
-                                val t = (normRect.top * fullBmp.height).toInt().coerceIn(0, (fullBmp.height - 1).coerceAtLeast(0))
-                                val w = (normRect.width * fullBmp.width).toInt().coerceIn(1, (fullBmp.width - l).coerceAtLeast(1))
-                                val h = (normRect.height * fullBmp.height).toInt().coerceIn(1, (fullBmp.height - t).coerceAtLeast(1))
-                                val cropped = Bitmap.createBitmap(fullBmp, l, t, w, h)
-                                fullBmp.recycle()
-                                viewModel.insertBitmapAsImage(cropped, "Screen Snip")
-                            }
-                        }
-                    } else {
-                        val fullBmp = canvasRef?.captureCurrentViewportBitmap()
-                        pendingCropNormRect = null
-                        if (fullBmp != null) {
-                            val l = (normRect.left * fullBmp.width).toInt().coerceIn(0, (fullBmp.width - 1).coerceAtLeast(0))
-                            val t = (normRect.top * fullBmp.height).toInt().coerceIn(0, (fullBmp.height - 1).coerceAtLeast(0))
-                            val w = (normRect.width * fullBmp.width).toInt().coerceIn(1, (fullBmp.width - l).coerceAtLeast(1))
-                            val h = (normRect.height * fullBmp.height).toInt().coerceIn(1, (fullBmp.height - t).coerceAtLeast(1))
-                            val cropped = Bitmap.createBitmap(fullBmp, l, t, w, h)
-                            fullBmp.recycle()
-                            viewModel.insertBitmapAsImage(cropped, "Screen Snip")
-                        }
+        // Full-Screen Image Cropping Modal (Rectangle + Freehand Lasso PNG cutout)
+        croppingImage?.let { img ->
+            ImageCropModal(
+                imageFilePath = img.filePath,
+                onCancel = { croppingImage = null },
+                onConfirmCropped = { croppedBmp ->
+                    croppingImage = null
+                    viewModel.cropImageWithBitmap(img, croppedBmp) { updated ->
+                        canvasRef?.invalidatePageVisual(updated.pageId)
+                        canvasRef?.selectRichElement(SelectedRichKind.IMAGE, updated.pageId, updated.id)
                     }
                 },
             )
@@ -1335,7 +1644,7 @@ fun EditorScreen(
             ) {
                 Text("Pen Box & Eraser", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(ToolKind.FOUNTAIN, ToolKind.BALLPOINT, ToolKind.PENCIL, ToolKind.HIGHLIGHTER, ToolKind.DASHED, ToolKind.ERASER).forEach { tk ->
+                    listOf(ToolKind.FOUNTAIN, ToolKind.BALLPOINT, ToolKind.PENCIL, ToolKind.HIGHLIGHTER, ToolKind.DASHED, ToolKind.ERASER, ToolKind.LASER).forEach { tk ->
                         FilterChip(
                             selected = state.activeTool == tk,
                             onClick = { viewModel.selectTool(tk) },
@@ -1366,10 +1675,13 @@ fun EditorScreen(
                 } else {
                     val preset = state.activePreset
                     val palette = if (state.activeTool == ToolKind.HIGHLIGHTER) InkColorPalette.HIGHLIGHTER_COLORS else InkColorPalette.PEN_COLORS
-                    ColorSwatchPicker(
-                        colors = palette,
+                    UnifiedColorOpacityPicker(
+                        presetColors = palette,
                         selectedColorArgb = preset?.activeColorArgb ?: palette.first(),
-                        onSelect = viewModel::updateActivePresetColor,
+                        customColors = state.settings.customPaletteColors,
+                        onSelectColor = viewModel::updateActivePresetColor,
+                        onSaveCustomColor = viewModel::addCustomPaletteColor,
+                        onRemoveCustomColor = viewModel::removeCustomPaletteColor,
                     )
                     StrokeWidthSlider(
                         label = "Stroke Width",
@@ -1421,10 +1733,13 @@ fun EditorScreen(
                         )
                     }
                 }
-                ColorSwatchPicker(
-                    colors = InkColorPalette.HIGHLIGHTER_COLORS,
+                UnifiedColorOpacityPicker(
+                    presetColors = InkColorPalette.HIGHLIGHTER_COLORS,
                     selectedColorArgb = state.activeAnnotationColorArgb,
-                    onSelect = { c -> viewModel.selectAnnotationStyle(state.activeAnnotationKind, c) },
+                    customColors = state.settings.customPaletteColors,
+                    onSelectColor = { c -> viewModel.selectAnnotationStyle(state.activeAnnotationKind, c) },
+                    onSaveCustomColor = viewModel::addCustomPaletteColor,
+                    onRemoveCustomColor = viewModel::removeCustomPaletteColor,
                 )
                 Button(onClick = { showAnnotationSheet = false; showWordStudyDialog = true }) {
                     Text("Open Word Lookup & Translate")
@@ -1519,7 +1834,7 @@ fun EditorScreen(
         )
     }
 
-    // Interactive Table Dimension Picker & Table Cell Editor (Section 10)
+    // Interactive Table Dimension Picker & Table Cell Editor
     if (showTableGridPicker) {
         InteractiveTableDimensionPickerDialog(
             onDismiss = { showTableGridPicker = false },
@@ -1562,12 +1877,13 @@ fun EditorScreen(
         )
     }
 
-    // Section 9: Storage access rationale + Insert Image Popover (3-col Recent Images, Photo Library, Take Photo)
+    // Storage access rationale + Insert Image Popover (permission-gated Recent Images, Library, Camera, Clipboard Paste)
     if (showStorageRationale) {
         StorageAccessRationaleDialog(
             onDismiss = {
                 showStorageRationale = false
-                showImageInsertSheet = true
+                // Tapping "Not now" opens the system photo picker directly (requires no storage permission)
+                imagePickerLauncher.launch("image/*")
             },
             onContinue = {
                 showStorageRationale = false
@@ -1582,15 +1898,53 @@ fun EditorScreen(
     }
 
     if (showImageInsertSheet) {
+        val sysClipUri = remember(showImageInsertSheet) { readSystemClipboardImageUri(context) }
+        val inAppImg = remember(showImageInsertSheet) { CanvasClipboardStore.current as? CanvasClipboardPayload.ImagePayload }
         InsertImagePopoverSheet(
+            hasMediaPermission = hasMediaPermission,
+            hasClipboardImage = sysClipUri != null || inAppImg != null,
             onDismiss = { showImageInsertSheet = false },
-            onPickImageUri = { uri -> viewModel.insertImageFromUri(uri) },
+            onPickImageUri = { uri ->
+                viewModel.insertImageFromUri(uri) { img ->
+                    canvasRef?.selectRichElement(SelectedRichKind.IMAGE, img.pageId, img.id)
+                }
+            },
             onOpenPhotoLibrary = { imagePickerLauncher.launch("image/*") },
             onTakePhoto = { cameraLauncher.launch(null) },
+            onPasteClipboardImage = {
+                when {
+                    inAppImg != null -> {
+                        val page = state.currentPage
+                        if (page != null) canvasRef?.pasteClipboardAt(page.id, 300f, 340f)
+                    }
+                    sysClipUri != null -> {
+                        viewModel.insertImageFromUri(sysClipUri) { img ->
+                            canvasRef?.selectRichElement(SelectedRichKind.IMAGE, img.pageId, img.id)
+                        }
+                    }
+                }
+            },
         )
     }
 
-    // Section 11: Recognize Page ([T]) OCR Modal
+    // 3-Way File Import Choice Dialog
+    state.pendingImportedFile?.let { pending ->
+        FileImportChoiceDialog(
+            fileName = pending.displayName,
+            isPdf = pending.isPdf,
+            pdfPageCount = pending.pdfPageCount,
+            onDismiss = viewModel::dismissPendingFileImport,
+            onImportPdfPages = {
+                viewModel.importPreparedPdfIntoCurrentNote { firstIdx ->
+                    canvasRef?.jumpToPage(firstIdx)
+                }
+            },
+            onInsertFileCard = viewModel::insertPreparedFileCard,
+            onOpenAsNewNote = viewModel::openPreparedPdfAsNewNote,
+        )
+    }
+
+    // Recognize Page ([T]) Editable OCR Modal
     if (state.ocrModalVisible) {
         RecognizePageModal(
             loading = state.ocrModalLoading,
@@ -1601,18 +1955,28 @@ fun EditorScreen(
         )
     }
 
-    // Section 12: Overlay permission rationale for Floating Screen Capture / Snipping Tool
+    // Optional Overlay Permission Rationale (only when user taps "Other Apps" during capture)
     if (showOverlayRationale) {
         OverlayPermissionRationaleDialog(
             onDismiss = { showOverlayRationale = false },
             onOpenOverlaySettings = {
                 showOverlayRationale = false
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:${context.packageName}"),
-                )
-                runCatching { context.startActivity(intent) }
-                    .onFailure { showScreenCropOverlay = true }
+                if (Settings.canDrawOverlays(context)) {
+                    val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                    if (mpm != null) {
+                        runCatching { mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent()) }
+                            .onFailure { showScreenCropOverlay = true }
+                    } else {
+                        showScreenCropOverlay = true
+                    }
+                } else {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:${context.packageName}"),
+                    )
+                    runCatching { context.startActivity(intent) }
+                        .onFailure { showScreenCropOverlay = true }
+                }
             },
             onSnipInAppNow = {
                 showOverlayRationale = false
@@ -1623,11 +1987,26 @@ fun EditorScreen(
 
     if (showStickerPicker) {
         StickerPickerDialog(
+            customStickers = state.customStickers,
             onDismiss = { showStickerPicker = false },
             onPick = { emoji ->
                 showStickerPicker = false
-                viewModel.insertSticker(emoji)
+                val anchor = longPressAnchor
+                longPressAnchor = null
+                viewModel.insertSticker(emoji, anchor?.pageX ?: 220f, anchor?.pageY ?: 260f)?.let { img ->
+                    canvasRef?.selectRichElement(SelectedRichKind.IMAGE, img.pageId, img.id)
+                }
             },
+            onPickCustomSticker = { sticker ->
+                showStickerPicker = false
+                val anchor = longPressAnchor
+                longPressAnchor = null
+                viewModel.insertCustomSticker(sticker, anchor?.pageX ?: 200f, anchor?.pageY ?: 220f)?.let { img ->
+                    canvasRef?.selectRichElement(SelectedRichKind.IMAGE, img.pageId, img.id)
+                }
+            },
+            onRenameCustomSticker = viewModel::renameCustomSticker,
+            onDeleteCustomSticker = viewModel::deleteCustomSticker,
         )
     }
 
@@ -1643,6 +2022,8 @@ fun EditorScreen(
                     options = options,
                     strokesSnapshot = snapshot,
                     bitmapRenderer = { page, withBg, withEl, incMargins ->
+                        // Synchronously ensure PDF page bitmap is decoded before rendering on Dispatchers.IO
+                        if (page.pdfPageIndex >= 0) viewModel.getPdfPageBitmapSync(page)
                         canvasRef?.renderPageBitmap(page, 1400, withBg, withEl, incMargins)
                     },
                     onExported = { exportedFile ->

@@ -1,8 +1,16 @@
 package com.fossnotes.feature.editor
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fossnotes.core.database.EditorPreferences
@@ -11,12 +19,15 @@ import com.fossnotes.core.database.NoteRepository
 import com.fossnotes.core.database.StrokeEntity
 import com.fossnotes.core.model.AudioAttachment
 import com.fossnotes.core.model.AudioStrokeSync
+import com.fossnotes.core.model.CustomSticker
 import com.fossnotes.core.model.DocumentSummary
 import com.fossnotes.core.model.DualLinkItem
 import com.fossnotes.core.model.EraserMode
 import com.fossnotes.core.model.ExportOptions
+import com.fossnotes.core.model.FavoriteBrushPreset
 import com.fossnotes.core.model.HighlighterTipStyle
 import com.fossnotes.core.model.ImageItem
+import com.fossnotes.core.model.LaserMode
 import com.fossnotes.core.model.LassoMode
 import com.fossnotes.core.model.NoteContent
 import com.fossnotes.core.model.NoteMeta
@@ -38,6 +49,7 @@ import com.fossnotes.core.model.TableItem
 import com.fossnotes.core.model.TextBoxItem
 import com.fossnotes.core.model.ToolKind
 import com.fossnotes.engine.canvas.MutationDelta
+import com.fossnotes.engine.canvas.RichElementPainter
 import com.fossnotes.engine.ink.InkStrokeProtoCodec
 import com.fossnotes.engine.pdf.ExportScopeResolver
 import com.fossnotes.engine.pdf.NoteExporter
@@ -45,8 +57,10 @@ import com.fossnotes.engine.pdf.FossNotesArchivePayload
 import com.fossnotes.engine.pdf.PdfDocumentEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -83,6 +97,14 @@ data class PendingSnip(
     val bitmap: Bitmap?,
 )
 
+data class PendingImportedFile(
+    val localFile: File,
+    val displayName: String,
+    val mimeType: String,
+    val isPdf: Boolean,
+    val pdfPageCount: Int,
+)
+
 data class EditorUiState(
     val isLoading: Boolean = true,
     val noteMeta: NoteMeta? = null,
@@ -105,6 +127,8 @@ data class EditorUiState(
     val activeAnnotationKind: QuoteMarkupKind = QuoteMarkupKind.HIGHLIGHT,
     val activeAnnotationColorArgb: Int = 0x66FFEB3B,
     val presets: List<PenPreset> = emptyList(),
+    val favoritePresets: List<FavoriteBrushPreset> = emptyList(),
+    val customStickers: List<CustomSticker> = emptyList(),
     val settings: EditorSettings = EditorSettings(),
     val loadVersion: Int = 0,
     // View modes
@@ -118,6 +142,7 @@ data class EditorUiState(
     val splitSecondaryPageIndex: Int = 0,
     val splitSecondaryRichElements: Map<String, PageRichElements> = emptyMap(),
     val pendingSnip: PendingSnip? = null,
+    val pendingImportedFile: PendingImportedFile? = null,
     // PDF text & Study tools
     val currentPageExtractedText: String = "",
     val searchQuery: String = "",
@@ -161,6 +186,9 @@ class EditorViewModel @Inject constructor(
 
     val audioEngine = AudioRecorderPlayer(context)
 
+    // Non-cancelling background scope for exit thumbnail persistence so back navigation never drops saves
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private var loadedNoteId: String? = null
     private var viewportSaveJob: Job? = null
     private val pdfBitmapLock = Any()
@@ -178,6 +206,16 @@ class EditorViewModel @Inject constructor(
             repository.ensureDefaultPenPresets()
             repository.observePenPresets().collect { presets ->
                 _uiState.update { it.copy(presets = presets) }
+            }
+        }
+        viewModelScope.launch {
+            repository.observeFavoriteBrushes().collect { favs ->
+                _uiState.update { it.copy(favoritePresets = favs) }
+            }
+        }
+        viewModelScope.launch {
+            repository.observeCustomStickers().collect { stickers ->
+                _uiState.update { it.copy(customStickers = stickers) }
             }
         }
         viewModelScope.launch {
@@ -208,6 +246,12 @@ class EditorViewModel @Inject constructor(
 
     fun loadNote(noteId: String, forceReload: Boolean = false) {
         if (!forceReload && loadedNoteId == noteId && _uiState.value.noteMeta != null) return
+        // Clean up active audio when switching notes
+        if (loadedNoteId != null && loadedNoteId != noteId) {
+            audioEngine.stopPlayback()
+            if (audioEngine.isRecording) audioEngine.stopRecording()
+            _uiState.update { it.copy(playingAudioId = null, isRecordingAudio = false) }
+        }
         loadedNoteId = noteId
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
@@ -243,8 +287,10 @@ class EditorViewModel @Inject constructor(
                     loadVersion = it.loadVersion + 1,
                 )
             }
-            if (bundle.meta.isPdfDocument && bundle.meta.pdfFilePath.isNotBlank()) {
-                prefetchPdfPage(bundle.meta.pdfFilePath, startIdx)
+            val startPage = bundle.pages.getOrNull(startIdx)
+            val startPdfPath = startPage?.resolvedPdfPath(bundle.meta.pdfFilePath).orEmpty()
+            if (startPage != null && startPdfPath.isNotBlank() && startPage.pdfPageIndex >= 0) {
+                prefetchPdfPage(startPdfPath, startPage.pdfPageIndex)
             }
         }
     }
@@ -258,6 +304,36 @@ class EditorViewModel @Inject constructor(
         }
         prefetchPdfPage(meta.pdfFilePath, pdfPageIndex)
         return null
+    }
+
+    fun getPdfPageBitmapForPage(page: PageModel): Bitmap? {
+        val meta = _uiState.value.noteMeta ?: return null
+        val path = page.resolvedPdfPath(meta.pdfFilePath)
+        if (path.isBlank() || page.pdfPageIndex < 0) return null
+        val key = "$path#${page.pdfPageIndex}"
+        synchronized(pdfBitmapLock) {
+            pdfBitmapCache[key]?.let { if (!it.isRecycled) return it }
+        }
+        prefetchPdfPage(path, page.pdfPageIndex)
+        return null
+    }
+
+    /** Synchronous PDF page bitmap fetch for background export workers (never returns null for uncached PDF pages). */
+    fun getPdfPageBitmapSync(page: PageModel): Bitmap? {
+        val meta = _uiState.value.noteMeta ?: return null
+        val path = page.resolvedPdfPath(meta.pdfFilePath)
+        if (path.isBlank() || page.pdfPageIndex < 0) return null
+        val key = "$path#${page.pdfPageIndex}"
+        synchronized(pdfBitmapLock) {
+            pdfBitmapCache[key]?.let { if (!it.isRecycled) return it }
+        }
+        val rendered = PdfDocumentEngine.renderPdfPageBitmap(File(path), page.pdfPageIndex, 1500)
+        if (rendered != null) {
+            synchronized(pdfBitmapLock) {
+                pdfBitmapCache[key] = rendered
+            }
+        }
+        return rendered
     }
 
     private fun prefetchPdfPage(pdfPath: String, pdfPageIndex: Int) {
@@ -279,7 +355,8 @@ class EditorViewModel @Inject constructor(
                     val txt = PdfDocumentEngine.extractPageText(context, File(pdfPath), pdfPageIndex)
                     pdfTextCache[key] = txt
                     val current = _uiState.value.currentPage
-                    if (current?.pdfPageIndex == pdfPageIndex) {
+                    val curPath = current?.resolvedPdfPath(_uiState.value.noteMeta?.pdfFilePath.orEmpty()).orEmpty()
+                    if (current != null && curPath == pdfPath && current.pdfPageIndex == pdfPageIndex) {
                         _uiState.update { it.copy(currentPageExtractedText = txt) }
                     }
                 }
@@ -348,6 +425,80 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) { repository.savePenPreset(preset.copy(widthIndex = next)) }
     }
 
+    fun addCustomPaletteColor(colorArgb: Int) {
+        viewModelScope.launch {
+            preferences.addCustomPaletteColor(colorArgb)
+            _uiState.update { it.copy(statusMessage = "Saved color to custom palette") }
+        }
+    }
+
+    fun removeCustomPaletteColor(colorArgb: Int) {
+        viewModelScope.launch {
+            preferences.removeCustomPaletteColor(colorArgb)
+            _uiState.update { it.copy(statusMessage = "Removed custom color") }
+        }
+    }
+
+    fun pinCurrentBrushAsFavorite() {
+        val st = _uiState.value
+        val tool = st.activeTool
+        if (!tool.isInkTool) return
+        val preset = st.activePreset ?: return
+        val color = preset.activeColorArgb
+        val width = preset.activeWidth
+        val existing = st.favoritePresets.firstOrNull {
+            it.toolKind == tool && it.colorArgb == color && kotlin.math.abs(it.strokeWidth - width) < 0.25f
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (existing != null) {
+                repository.deleteFavoriteBrush(existing.id)
+                _uiState.update { it.copy(statusMessage = "Removed from Quick Pen Favorites") }
+            } else {
+                val fav = FavoriteBrushPreset(
+                    id = UUID.randomUUID().toString(),
+                    toolKind = tool,
+                    colorArgb = color,
+                    strokeWidth = width,
+                    lineStyle = st.settings.strokeLineStyle,
+                    label = tool.displayName,
+                    createdAt = System.currentTimeMillis(),
+                )
+                repository.addFavoriteBrush(fav)
+                _uiState.update { it.copy(statusMessage = "Pinned ${tool.displayName} to Quick Favorites") }
+            }
+        }
+    }
+
+    fun applyFavoriteBrushPreset(fav: FavoriteBrushPreset) {
+        val preset = _uiState.value.presets.firstOrNull { it.toolKind == fav.toolKind }
+        _uiState.update { it.copy(activeTool = fav.toolKind) }
+        viewModelScope.launch(Dispatchers.IO) {
+            preferences.setStrokeLineStyle(fav.lineStyle)
+            if (preset != null) {
+                val updatedWidths = preset.widths.toMutableList()
+                if (preset.widthIndex in updatedWidths.indices) updatedWidths[preset.widthIndex] = fav.strokeWidth
+                val idx = preset.colors.indexOf(fav.colorArgb)
+                val nextPreset = if (idx >= 0) {
+                    preset.copy(colorIndex = idx, customColorArgb = null, widths = updatedWidths)
+                } else {
+                    preset.copy(customColorArgb = fav.colorArgb, widths = updatedWidths)
+                }
+                repository.savePenPreset(nextPreset)
+            }
+        }
+    }
+
+    fun deleteFavoriteBrushPreset(fav: FavoriteBrushPreset) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteFavoriteBrush(fav.id)
+            _uiState.update { it.copy(statusMessage = "Unpinned favorite brush") }
+        }
+    }
+
+    fun setLaserMode(mode: LaserMode) = viewModelScope.launch { preferences.setLaserMode(mode) }
+    fun setLaserColor(argb: Int) = viewModelScope.launch { preferences.setLaserColor(argb) }
+    fun setLaserFadeSeconds(sec: Float) = viewModelScope.launch { preferences.setLaserFadeSeconds(sec) }
+
     fun showStatusMessage(msg: String) = _uiState.update { it.copy(statusMessage = msg) }
     fun dismissOcrModal() = _uiState.update { it.copy(ocrModalVisible = false, ocrModalLoading = false) }
 
@@ -394,13 +545,14 @@ class EditorViewModel @Inject constructor(
         _uiState.update { it.copy(currentPageIndex = pageIndex) }
         val page = _uiState.value.pages.getOrNull(pageIndex) ?: return
         val meta = _uiState.value.noteMeta ?: return
-        if (meta.isPdfDocument && page.pdfPageIndex >= 0) {
-            val key = "${meta.pdfFilePath}#${page.pdfPageIndex}"
+        val pdfPath = page.resolvedPdfPath(meta.pdfFilePath)
+        if (pdfPath.isNotBlank() && page.pdfPageIndex >= 0) {
+            val key = "$pdfPath#${page.pdfPageIndex}"
             val cached = pdfTextCache[key]
             if (cached != null) {
                 _uiState.update { it.copy(currentPageExtractedText = cached) }
             } else {
-                prefetchPdfPage(meta.pdfFilePath, page.pdfPageIndex)
+                prefetchPdfPage(pdfPath, page.pdfPageIndex)
             }
         }
     }
@@ -489,7 +641,323 @@ class EditorViewModel @Inject constructor(
             updated[pageId] = PageRichElements()
             state.copy(richElementsByPage = updated, statusMessage = "Cleared current page")
         }
-        viewModelScope.launch(Dispatchers.IO) { repository.clearPageAnnotations(pageId) }
+        viewModelScope.launch(Dispatchers.IO) { repository.clearPageRichElementsOnly(pageId) }
+    }
+
+    fun saveRichElementsBatch(
+        pageId: String,
+        shapes: List<ShapeItem>,
+        textBoxes: List<TextBoxItem>,
+        images: List<ImageItem>,
+    ) {
+        if (shapes.isEmpty() && textBoxes.isEmpty() && images.isEmpty()) return
+        val shapeMap = shapes.associateBy { it.id }
+        val tbMap = textBoxes.associateBy { it.id }
+        val imgMap = images.associateBy { it.id }
+        updatePageRich(pageId) { rich ->
+            rich.copy(
+                shapes = rich.shapes.filterNot { it.id in shapeMap } + shapes,
+                textBoxes = rich.textBoxes.filterNot { it.id in tbMap } + textBoxes,
+                images = rich.images.filterNot { it.id in imgMap } + images,
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            shapes.forEach { repository.upsertShape(it) }
+            textBoxes.forEach { repository.upsertTextBox(it) }
+            images.forEach { repository.upsertImage(it) }
+        }
+    }
+
+    fun deleteRichElementsBatch(
+        pageId: String,
+        shapeIds: Set<String>,
+        textBoxIds: Set<String>,
+        imageIds: Set<String>,
+    ) {
+        if (shapeIds.isEmpty() && textBoxIds.isEmpty() && imageIds.isEmpty()) return
+        updatePageRich(pageId) { rich ->
+            rich.copy(
+                shapes = rich.shapes.filterNot { it.id in shapeIds },
+                textBoxes = rich.textBoxes.filterNot { it.id in textBoxIds },
+                images = rich.images.filterNot { it.id in imageIds },
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            shapeIds.forEach { repository.deleteShape(it) }
+            textBoxIds.forEach { repository.deleteTextBox(it) }
+            imageIds.forEach { repository.deleteImage(it) }
+        }
+    }
+
+    fun saveImage(item: ImageItem) {
+        updatePageRich(item.pageId) { rich ->
+            rich.copy(images = rich.images.filterNot { it.id == item.id } + item)
+        }
+        viewModelScope.launch(Dispatchers.IO) { repository.upsertImage(item) }
+    }
+
+    fun deleteImage(pageId: String, id: String) {
+        updatePageRich(pageId) { rich -> rich.copy(images = rich.images.filterNot { it.id == id }) }
+        viewModelScope.launch(Dispatchers.IO) { repository.deleteImage(id) }
+    }
+
+    fun duplicateImage(item: ImageItem): ImageItem {
+        val copy = item.copy(
+            id = UUID.randomUUID().toString(),
+            x = item.x + 28f,
+            y = item.y + 28f,
+            isLocked = false,
+            createdAt = System.currentTimeMillis(),
+        )
+        saveImage(copy)
+        _uiState.update { it.copy(statusMessage = "Image duplicated") }
+        return copy
+    }
+
+    fun flipImageHorizontal(item: ImageItem) {
+        saveImage(item.copy(flipHorizontal = !item.flipHorizontal))
+    }
+
+    fun flipImageVertical(item: ImageItem) {
+        saveImage(item.copy(flipVertical = !item.flipVertical))
+    }
+
+    fun resetImageAspectRatio(item: ImageItem) {
+        var natW = item.naturalWidth
+        var natH = item.naturalHeight
+        if ((natW <= 0f || natH <= 0f) && item.filePath.isNotBlank()) {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(item.filePath, opts)
+            natW = opts.outWidth.toFloat()
+            natH = opts.outHeight.toFloat()
+        }
+        val aspect = if (natW > 0f && natH > 0f) natW / natH else 1f
+        val nextH = (item.width / aspect).coerceIn(48f, 1200f)
+        saveImage(
+            item.copy(
+                height = nextH,
+                rotationDeg = 0f,
+                flipHorizontal = false,
+                flipVertical = false,
+                naturalWidth = natW,
+                naturalHeight = natH,
+                lockAspectRatio = true,
+            ),
+        )
+        _uiState.update { it.copy(statusMessage = "Aspect ratio reset") }
+    }
+
+    fun cropImageWithBitmap(item: ImageItem, cropped: Bitmap, onDone: (ImageItem) -> Unit = {}) {
+        viewModelScope.launch {
+            val savedFile = withContext(Dispatchers.IO) {
+                try {
+                    val dir = File(context.filesDir, "images").apply { mkdirs() }
+                    val dest = File(dir, "crop_${UUID.randomUUID()}.png")
+                    FileOutputStream(dest).use { out -> cropped.compress(Bitmap.CompressFormat.PNG, 95, out) }
+                    dest
+                } finally {
+                    if (!cropped.isRecycled) cropped.recycle()
+                }
+            }
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(savedFile.absolutePath, opts)
+            val nw = opts.outWidth.coerceAtLeast(1).toFloat()
+            val nh = opts.outHeight.coerceAtLeast(1).toFloat()
+            val aspect = nw / nh
+            val newW = item.width.coerceIn(80f, 720f)
+            val newH = (newW / aspect).coerceIn(60f, 840f)
+            RichElementPainter.evictBitmap(item.filePath)
+            val updated = item.copy(
+                filePath = savedFile.absolutePath,
+                width = newW,
+                height = newH,
+                naturalWidth = nw,
+                naturalHeight = nh,
+                rotationDeg = 0f,
+                flipHorizontal = false,
+                flipVertical = false,
+            )
+            saveImage(updated)
+            _uiState.update { it.copy(statusMessage = "Image cropped") }
+            onDone(updated)
+        }
+    }
+
+    fun saveImageAsSticker(item: ImageItem) {
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(context.filesDir, "stickers").apply { mkdirs() }
+                    val dest = File(dir, "sticker_${UUID.randomUUID()}.png")
+                    val src = File(item.filePath)
+                    if (!src.exists()) return@runCatching null
+                    src.copyTo(dest, overwrite = true)
+                    repository.saveCustomSticker(
+                        name = "Sticker ${_uiState.value.customStickers.size + 1}",
+                        filePath = dest.absolutePath,
+                    )
+                }.getOrNull()
+            }
+            _uiState.update {
+                it.copy(statusMessage = if (saved != null) "Saved to My Stickers" else "Could not save sticker")
+            }
+        }
+    }
+
+    fun saveBitmapAsCustomSticker(bitmap: Bitmap, label: String = "Sticker") {
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                try {
+                    val dir = File(context.filesDir, "stickers").apply { mkdirs() }
+                    val dest = File(dir, "sticker_${UUID.randomUUID()}.png")
+                    FileOutputStream(dest).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 95, out) }
+                    repository.saveCustomSticker(
+                        name = "$label ${_uiState.value.customStickers.size + 1}",
+                        filePath = dest.absolutePath,
+                    )
+                } finally {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }
+            }
+            if (saved.id.isNotBlank()) {
+                _uiState.update { it.copy(statusMessage = "Saved to My Stickers") }
+            }
+        }
+    }
+
+    fun insertCustomSticker(sticker: CustomSticker, pageX: Float = 200f, pageY: Float = 220f): ImageItem? {
+        val page = _uiState.value.currentPage ?: return null
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(sticker.filePath, opts)
+        val natW = opts.outWidth.coerceAtLeast(1).toFloat()
+        val natH = opts.outHeight.coerceAtLeast(1).toFloat()
+        val aspect = natW / natH
+        val targetW = 240f
+        val targetH = (targetW / aspect).coerceIn(80f, 380f)
+        val item = ImageItem(
+            id = UUID.randomUUID().toString(),
+            pageId = page.id,
+            layerId = _uiState.value.activeLayerId,
+            filePath = sticker.filePath,
+            x = pageX,
+            y = pageY,
+            width = targetW,
+            height = targetH,
+            naturalWidth = natW,
+            naturalHeight = natH,
+            isSticker = true,
+            createdAt = System.currentTimeMillis(),
+        )
+        saveImage(item)
+        return item
+    }
+
+    fun renameCustomSticker(sticker: CustomSticker, newName: String) {
+        val trimmed = newName.trim().ifEmpty { sticker.name }
+        viewModelScope.launch(Dispatchers.IO) { repository.renameCustomSticker(sticker.id, trimmed) }
+    }
+
+    fun deleteCustomSticker(sticker: CustomSticker) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteCustomSticker(sticker.id)
+            runCatching { File(sticker.filePath).delete() }
+        }
+    }
+
+    fun saveImageToAlbum(item: ImageItem) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val bmp = BitmapFactory.decodeFile(item.filePath) ?: return@withContext false
+                try {
+                    writeBitmapToGallery(bmp, "FossNotes_${System.currentTimeMillis()}.png")
+                } finally {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+            }
+            _uiState.update { it.copy(statusMessage = if (ok) "Saved to Photos album" else "Could not save to album") }
+        }
+    }
+
+    fun saveBitmapToAlbum(bitmap: Bitmap, prefix: String = "FossNotes_Snip") {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    writeBitmapToGallery(bitmap, "${prefix}_${System.currentTimeMillis()}.png")
+                } finally {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }
+            }
+            _uiState.update { it.copy(statusMessage = if (ok) "Saved to Photos album" else "Could not save to album") }
+        }
+    }
+
+    private fun writeBitmapToGallery(bitmap: Bitmap, displayName: String): Boolean {
+        return runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/FossNotes")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+            resolver.openOutputStream(uri)?.use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 95, out)
+            } ?: return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun copyBitmapToSystemClipboard(bitmap: Bitmap) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(context.filesDir, "clipboard").apply { mkdirs() }
+                    val file = File(dir, "clip_${System.currentTimeMillis()}.png")
+                    try {
+                        FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 95, out) }
+                    } finally {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                    }
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newUri(context.contentResolver, "FossNotes Image", uri))
+                    // Also stage in in-app clipboard for instant long-press paste
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, opts)
+                    val nw = opts.outWidth.coerceAtLeast(1).toFloat()
+                    val nh = opts.outHeight.coerceAtLeast(1).toFloat()
+                    val w = 420f
+                    val h = (w * nh / nw).coerceIn(80f, 640f)
+                    com.fossnotes.core.model.CanvasClipboardStore.set(
+                        com.fossnotes.core.model.CanvasClipboardPayload.ImagePayload(
+                            ImageItem(
+                                id = UUID.randomUUID().toString(),
+                                pageId = "",
+                                layerId = "",
+                                filePath = file.absolutePath,
+                                x = 120f,
+                                y = 160f,
+                                width = w,
+                                height = h,
+                                naturalWidth = nw,
+                                naturalHeight = nh,
+                                createdAt = System.currentTimeMillis(),
+                            ),
+                        ),
+                    )
+                    true
+                }.getOrDefault(false)
+            }
+            _uiState.update { it.copy(statusMessage = if (ok) "Copied · Long-press page to paste" else "Copy failed") }
+        }
     }
 
     fun saveTable(table: TableItem) {
@@ -511,87 +979,129 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) { repository.upsertQuote(quote) }
     }
 
-    fun insertSticker(emoji: String) {
-        val page = _uiState.value.currentPage ?: return
+    fun insertSticker(emoji: String, pageX: Float = 220f, pageY: Float = 260f): ImageItem? {
+        val page = _uiState.value.currentPage ?: return null
         val layerId = _uiState.value.activeLayerId
         val item = ImageItem(
             id = UUID.randomUUID().toString(),
             pageId = page.id,
             layerId = layerId,
-            x = 220f,
-            y = 260f,
+            x = pageX,
+            y = pageY,
             width = 180f,
             height = 180f,
+            naturalWidth = 180f,
+            naturalHeight = 180f,
             isSticker = true,
             stickerEmoji = emoji,
             createdAt = System.currentTimeMillis(),
         )
         updatePageRich(page.id) { rich -> rich.copy(images = rich.images + item) }
         viewModelScope.launch(Dispatchers.IO) { repository.upsertImage(item) }
+        return item
     }
 
-    fun insertImageFromUri(uri: Uri) {
-        val page = _uiState.value.currentPage ?: return
+    fun insertImageFromUri(
+        uri: Uri,
+        pageIdOverride: String? = null,
+        pageX: Float? = null,
+        pageY: Float? = null,
+        onInserted: (ImageItem) -> Unit = {},
+    ) {
+        val pageId = pageIdOverride ?: _uiState.value.currentPage?.id ?: return
         val layerId = _uiState.value.activeLayerId
         viewModelScope.launch {
-            val file = withContext(Dispatchers.IO) {
+            val fileAndSize = withContext(Dispatchers.IO) {
                 runCatching {
+                    val input = context.contentResolver.openInputStream(uri) ?: return@runCatching null
                     val dir = File(context.filesDir, "images").apply { mkdirs() }
-                    val dest = File(dir, "${UUID.randomUUID()}.jpg")
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        FileOutputStream(dest).use { out -> input.copyTo(out) }
+                    val mime = context.contentResolver.getType(uri).orEmpty()
+                    val ext = if (mime.contains("png", ignoreCase = true)) "png" else "jpg"
+                    val dest = File(dir, "${UUID.randomUUID()}.$ext")
+                    input.use { inp -> FileOutputStream(dest).use { out -> inp.copyTo(out) } }
+                    if (dest.length() == 0L) {
+                        dest.delete()
+                        return@runCatching null
                     }
-                    dest
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(dest.absolutePath, opts)
+                    Triple(dest, opts.outWidth.coerceAtLeast(1).toFloat(), opts.outHeight.coerceAtLeast(1).toFloat())
                 }.getOrNull()
-            } ?: return@launch
+            }
+            if (fileAndSize == null) {
+                _uiState.update { it.copy(statusMessage = "Could not load selected image") }
+                return@launch
+            }
+            val (file, nw, nh) = fileAndSize
+            val aspect = nw / nh
+            val targetW = if (aspect >= 1f) 480f else (480f * aspect).coerceAtLeast(180f)
+            val targetH = (targetW / aspect).coerceIn(100f, 680f)
             val item = ImageItem(
                 id = UUID.randomUUID().toString(),
-                pageId = page.id,
+                pageId = pageId,
                 layerId = layerId,
                 filePath = file.absolutePath,
-                x = 140f,
-                y = 180f,
-                width = 480f,
-                height = 360f,
+                x = (pageX?.minus(targetW * 0.5f) ?: 140f).coerceAtLeast(20f),
+                y = (pageY?.minus(targetH * 0.5f) ?: 180f).coerceAtLeast(20f),
+                width = targetW,
+                height = targetH,
+                naturalWidth = nw,
+                naturalHeight = nh,
                 createdAt = System.currentTimeMillis(),
             )
-            updatePageRich(page.id) { rich -> rich.copy(images = rich.images + item) }
+            updatePageRich(pageId) { rich -> rich.copy(images = rich.images + item) }
             withContext(Dispatchers.IO) { repository.upsertImage(item) }
+            onInserted(item)
         }
     }
 
-    fun insertBitmapAsImage(bitmap: Bitmap, label: String = "Screenshot") {
-        val page = _uiState.value.currentPage
-        if (page == null) {
+    fun insertBitmapAsImage(
+        bitmap: Bitmap,
+        label: String = "Screenshot",
+        pageIdOverride: String? = null,
+        pageX: Float? = null,
+        pageY: Float? = null,
+        onInserted: (ImageItem) -> Unit = {},
+    ) {
+        val pageId = pageIdOverride ?: _uiState.value.currentPage?.id
+        if (pageId == null) {
             if (!bitmap.isRecycled) bitmap.recycle()
             return
         }
         val layerId = _uiState.value.activeLayerId
+        val nw = bitmap.width.coerceAtLeast(1).toFloat()
+        val nh = bitmap.height.coerceAtLeast(1).toFloat()
         viewModelScope.launch {
             val file = withContext(Dispatchers.IO) {
                 try {
                     val dir = File(context.filesDir, "images").apply { mkdirs() }
                     val dest = File(dir, "shot_${UUID.randomUUID()}.png")
-                    FileOutputStream(dest).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 90, out) }
+                    FileOutputStream(dest).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 95, out) }
                     dest
                 } finally {
                     if (!bitmap.isRecycled) bitmap.recycle()
                 }
             }
+            val aspect = nw / nh
+            val targetW = if (aspect >= 1f) 460f else (460f * aspect).coerceAtLeast(160f)
+            val targetH = (targetW / aspect).coerceIn(90f, 660f)
             val item = ImageItem(
                 id = UUID.randomUUID().toString(),
-                pageId = page.id,
+                pageId = pageId,
                 layerId = layerId,
                 filePath = file.absolutePath,
-                x = 120f,
-                y = 160f,
-                width = 420f,
-                height = 320f,
+                x = (pageX?.minus(targetW * 0.5f) ?: 120f).coerceAtLeast(20f),
+                y = (pageY?.minus(targetH * 0.5f) ?: 160f).coerceAtLeast(20f),
+                width = targetW,
+                height = targetH,
+                naturalWidth = nw,
+                naturalHeight = nh,
                 createdAt = System.currentTimeMillis(),
             )
-            updatePageRich(page.id) { rich -> rich.copy(images = rich.images + item) }
+            updatePageRich(pageId) { rich -> rich.copy(images = rich.images + item) }
             withContext(Dispatchers.IO) { repository.upsertImage(item) }
             _uiState.update { it.copy(statusMessage = "$label inserted onto page") }
+            onInserted(item)
         }
     }
 
@@ -795,35 +1305,165 @@ class EditorViewModel @Inject constructor(
     }
 
     fun insertFileAttachment(uri: Uri) {
-        val page = _uiState.value.currentPage ?: return
         val mime = context.contentResolver.getType(uri).orEmpty()
         if (mime.startsWith("image/")) {
             insertImageFromUri(uri)
             return
         }
-        val fileName = runCatching {
-            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
+        viewModelScope.launch {
+            val prepared = withContext(Dispatchers.IO) {
+                runCatching {
+                    val fileName = context.contentResolver.query(
+                        uri,
+                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null,
+                    )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                        ?: uri.lastPathSegment?.substringAfterLast('/')
+                        ?: "Attached_File"
+                    val isPdf = mime.equals("application/pdf", ignoreCase = true) ||
+                        fileName.endsWith(".pdf", ignoreCase = true)
+                    val dir = File(context.filesDir, if (isPdf) "pdfs" else "attachments").apply { mkdirs() }
+                    val safeExt = fileName.substringAfterLast('.', "").take(8).let { if (it.isNotBlank()) ".$it" else if (isPdf) ".pdf" else "" }
+                    val dest = File(dir, "${UUID.randomUUID()}$safeExt")
+                    val input = context.contentResolver.openInputStream(uri) ?: return@runCatching null
+                    input.use { inp -> FileOutputStream(dest).use { out -> inp.copyTo(out) } }
+                    if (dest.length() == 0L) {
+                        dest.delete()
+                        return@runCatching null
+                    }
+                    val pdfCount = if (isPdf) {
+                        runCatching { PdfDocumentEngine.inspectPdf(context, dest).pageCount }.getOrDefault(0)
+                    } else 0
+                    PendingImportedFile(
+                        localFile = dest,
+                        displayName = fileName,
+                        mimeType = mime.ifBlank { if (isPdf) "application/pdf" else "*/*" },
+                        isPdf = isPdf,
+                        pdfPageCount = pdfCount,
+                    )
+                }.getOrNull()
             }
-        }.getOrNull() ?: uri.lastPathSegment ?: "Attached File"
+            if (prepared == null) {
+                _uiState.update { it.copy(statusMessage = "Could not import selected file") }
+            } else {
+                _uiState.update { it.copy(pendingImportedFile = prepared) }
+            }
+        }
+    }
 
+    fun dismissPendingFileImport() {
+        _uiState.update { it.copy(pendingImportedFile = null) }
+    }
+
+    fun insertPreparedFileCard() {
+        val pending = _uiState.value.pendingImportedFile ?: return
+        val page = _uiState.value.currentPage ?: return
+        val now = System.currentTimeMillis()
         val tb = TextBoxItem(
             id = UUID.randomUUID().toString(),
             pageId = page.id,
             layerId = _uiState.value.activeLayerId,
-            text = "📎 $fileName",
+            text = "📎 ${pending.displayName}",
             x = 120f,
             y = 140f,
-            width = 360f,
-            height = 76f,
+            width = 380f,
+            height = 78f,
             fontSizeSp = 15f,
             textColorArgb = 0xFF1A1C1E.toInt(),
             backgroundColorArgb = 0xFFE8F0FE.toInt(),
-            createdAt = System.currentTimeMillis(),
-            modifiedAt = System.currentTimeMillis(),
+            attachmentFilePath = pending.localFile.absolutePath,
+            attachmentMimeType = pending.mimeType,
+            createdAt = now,
+            modifiedAt = now,
         )
         saveTextBox(tb)
-        _uiState.update { it.copy(statusMessage = "Attached $fileName") }
+        _uiState.update { it.copy(pendingImportedFile = null, statusMessage = "Attached ${pending.displayName} (tap to open)") }
+    }
+
+    fun importPreparedPdfIntoCurrentNote(
+        selectedZeroBasedIndices: List<Int>? = null,
+        onImported: (firstNewPageIndex: Int) -> Unit = {},
+    ) {
+        val pending = _uiState.value.pendingImportedFile ?: return
+        val afterIdx = _uiState.value.currentPageIndex
+        _uiState.update { it.copy(pendingImportedFile = null) }
+        importPdfFilePagesIntoCurrentNote(
+            pdfFile = pending.localFile,
+            selectedZeroBasedIndices = selectedZeroBasedIndices,
+            afterPageIndex = afterIdx,
+            onImported = onImported,
+        )
+    }
+
+    fun importPdfFilePagesIntoCurrentNote(
+        pdfFile: File,
+        selectedZeroBasedIndices: List<Int>? = null,
+        afterPageIndex: Int = _uiState.value.currentPageIndex,
+        onImported: (firstNewPageIndex: Int) -> Unit = {},
+    ) {
+        val meta = _uiState.value.noteMeta ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusMessage = "Importing PDF pages…") }
+            val added = withContext(Dispatchers.IO) {
+                val info = runCatching { PdfDocumentEngine.inspectPdf(context, pdfFile) }.getOrNull()
+                    ?: return@withContext emptyList()
+                val indices = (selectedZeroBasedIndices ?: (0 until info.pageCount).toList())
+                    .filter { it in 0 until info.pageCount }
+                if (indices.isEmpty()) return@withContext emptyList()
+                repository.insertPdfPagesIntoNote(
+                    noteId = meta.id,
+                    afterPageIndex = afterPageIndex,
+                    pdfFilePath = pdfFile.absolutePath,
+                    pageSizesPt = info.pageSizesPt,
+                    selectedPdfIndices = indices,
+                )
+            }
+            if (added.isNotEmpty()) {
+                val insertPos = (afterPageIndex + 1).coerceIn(0, _uiState.value.pages.size)
+                val updated = _uiState.value.pages.toMutableList()
+                updated.addAll(insertPos, added)
+                _uiState.update {
+                    it.copy(
+                        pages = updated,
+                        currentPageIndex = insertPos,
+                        statusMessage = "Added ${added.size} PDF page(s)",
+                    )
+                }
+                added.firstOrNull()?.let { p ->
+                    prefetchPdfPage(p.resolvedPdfPath(meta.pdfFilePath), p.pdfPageIndex)
+                }
+                onImported(insertPos)
+            } else {
+                _uiState.update { it.copy(statusMessage = "No PDF pages imported") }
+            }
+        }
+    }
+
+    fun openPreparedPdfAsNewNote() {
+        val pending = _uiState.value.pendingImportedFile ?: return
+        _uiState.update { it.copy(pendingImportedFile = null) }
+        viewModelScope.launch {
+            val newMeta = withContext(Dispatchers.IO) {
+                val info = runCatching { PdfDocumentEngine.inspectPdf(context, pending.localFile) }.getOrNull()
+                    ?: return@withContext null
+                if (info.pageCount <= 0) return@withContext null
+                val title = pending.displayName.removeSuffix(".pdf").ifBlank { "Imported PDF" }
+                repository.createPdfNote(
+                    title = title,
+                    pdfFilePath = pending.localFile.absolutePath,
+                    pageSizesPt = info.pageSizesPt,
+                    outlines = info.outlines,
+                    parentFolderId = _uiState.value.noteMeta?.parentFolderId,
+                )
+            }
+            if (newMeta != null) {
+                loadNote(newMeta.id, forceReload = true)
+            } else {
+                _uiState.update { it.copy(statusMessage = "Could not open PDF as new note") }
+            }
+        }
     }
 
     fun batchToggleBookmark(pageIds: Set<String>) {
@@ -931,9 +1571,10 @@ class EditorViewModel @Inject constructor(
                         hits.add(SearchHit(idx, page.id, "Annotation", (quote.quotedText + " " + quote.noteComment).trim().take(90)))
                     }
                 }
-                if (meta.isPdfDocument && page.pdfPageIndex >= 0) {
-                    val key = "${meta.pdfFilePath}#${page.pdfPageIndex}"
-                    val txt = pdfTextCache[key] ?: PdfDocumentEngine.extractPageText(context, File(meta.pdfFilePath), page.pdfPageIndex)
+                val pdfPath = page.resolvedPdfPath(meta.pdfFilePath)
+                if (pdfPath.isNotBlank() && page.pdfPageIndex >= 0) {
+                    val key = "$pdfPath#${page.pdfPageIndex}"
+                    val txt = pdfTextCache[key] ?: PdfDocumentEngine.extractPageText(context, File(pdfPath), page.pdfPageIndex)
                         .also { pdfTextCache[key] = it }
                     val pos = txt.lowercase().indexOf(q)
                     if (pos >= 0) {
@@ -1247,16 +1888,29 @@ class EditorViewModel @Inject constructor(
     }
 
     fun saveThumbnailBitmap(pageId: String, bitmap: Bitmap, isCoverPage: Boolean) {
-        val noteId = _uiState.value.noteMeta?.id ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val dir = File(context.filesDir, "thumbnails").apply { mkdirs() }
-            val file = File(dir, "$pageId.png")
-            FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 90, out) }
-            bitmap.recycle()
-            repository.updatePageThumbnail(pageId, file.absolutePath)
-            if (isCoverPage) repository.updateNoteThumbnail(noteId, file.absolutePath)
-            _uiState.update { state ->
-                state.copy(pages = state.pages.map { p -> if (p.id == pageId) p.copy(thumbnailPath = file.absolutePath) else p })
+        val noteId = _uiState.value.noteMeta?.id ?: run {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            return
+        }
+        persistScope.launch {
+            val savedPath = runCatching {
+                val dir = File(context.filesDir, "thumbnails").apply { mkdirs() }
+                val file = File(dir, "$pageId.png")
+                FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 90, out) }
+                file.absolutePath
+            }.getOrNull()
+            if (!bitmap.isRecycled) bitmap.recycle()
+            if (savedPath != null) {
+                repository.updatePageThumbnail(pageId, savedPath)
+                if (isCoverPage) repository.updateNoteThumbnail(noteId, savedPath)
+                val now = System.currentTimeMillis()
+                _uiState.update { state ->
+                    state.copy(
+                        pages = state.pages.map { p ->
+                            if (p.id == pageId) p.copy(thumbnailPath = savedPath, modifiedAt = now) else p
+                        },
+                    )
+                }
             }
         }
     }

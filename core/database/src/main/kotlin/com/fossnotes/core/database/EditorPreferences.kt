@@ -502,6 +502,17 @@ class EditorPreferences @Inject constructor(
         }
     }
 
+    suspend fun removeCustomPaletteColor(colorArgb: Int) {
+        context.editorDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_PALETTE_COLORS]
+                ?.split(",")
+                ?.mapNotNull { it.trim().toIntOrNull() }
+                ?.filter { it != colorArgb }
+                .orEmpty()
+            prefs[Keys.CUSTOM_PALETTE_COLORS] = current.joinToString(",")
+        }
+    }
+
     suspend fun recordBackupTimestamp(ts: Long = System.currentTimeMillis()) {
         context.editorDataStore.edit { it[Keys.LAST_BACKUP_MS] = ts }
     }

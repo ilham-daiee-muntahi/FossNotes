@@ -56,11 +56,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.fossnotes.core.designsystem.ColorSwatchPicker
 import com.fossnotes.core.designsystem.InkColorPalette
 import com.fossnotes.core.designsystem.NoteinTheme
 import com.fossnotes.core.model.EraserMode
 import com.fossnotes.core.model.HighlighterTipStyle
+import com.fossnotes.core.model.LaserMode
 import com.fossnotes.core.model.LassoMode
 import com.fossnotes.core.model.PencilMode
 import com.fossnotes.core.model.ShapeKind
@@ -103,6 +103,20 @@ data class ToolPopoverCallbacks(
     val onToggleShapeFillEnabled: () -> Unit,
     val onSetShapeStrokeWidth: (Float) -> Unit,
     val onToggleFavoriteTool: (ToolKind) -> Unit,
+    val onPinFavoriteBrushPreset: () -> Unit = {},
+    val onSaveCustomColor: (Int) -> Unit = {},
+    val onRemoveCustomColor: (Int) -> Unit = {},
+    val onSetLaserMode: (LaserMode) -> Unit = {},
+    val onSetLaserColor: (Int) -> Unit = {},
+    val onSetLaserFadeSeconds: (Float) -> Unit = {},
+)
+
+private val LaserNeonColors = listOf(
+    0xFFFF1744.toInt(), // Neon Crimson
+    0xFF00B0FF.toInt(), // Electric Cyan/Blue
+    0xFF00E676.toInt(), // Neon Green
+    0xFFFFC400.toInt(), // Vivid Amber
+    0xFFD500F9.toInt(), // Neon Magenta
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -116,7 +130,12 @@ fun ToolSettingsPopover(
     val tool = state.activeTool
     val settings = state.settings
     val preset = state.activePreset
-    val isFav = tool.name in settings.favoriteToolNames
+    val isPinnedInkPreset = tool.isInkTool && state.favoritePresets.any { fav ->
+        fav.toolKind == tool &&
+            fav.colorArgb == (preset?.activeColorArgb ?: 0) &&
+            kotlin.math.abs(fav.strokeWidth - (preset?.activeWidth ?: 4f)) < 0.25f
+    }
+    val isFav = isPinnedInkPreset || tool.name in settings.favoriteToolNames
     val activeColor = Color(preset?.activeColorArgb ?: 0xFFE5E7EB.toInt())
 
     Surface(
@@ -125,8 +144,8 @@ fun ToolSettingsPopover(
         border = BorderStroke(1.dp, colors.pillBorder),
         shadowElevation = 12.dp,
         modifier = modifier
-            .width(296.dp)
-            .heightIn(max = 520.dp),
+            .width(300.dp)
+            .heightIn(max = 540.dp),
     ) {
         Column(
             modifier = Modifier
@@ -134,7 +153,7 @@ fun ToolSettingsPopover(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Header with Tool Name + Favorite Star (present in every Notein tool popover)
+            // Header with Tool Name + Favorite Star (pins brush preset to Quick Favorites bar for ink tools)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -147,12 +166,18 @@ fun ToolSettingsPopover(
                     color = colors.textPrimary,
                 )
                 IconButton(
-                    onClick = { callbacks.onToggleFavoriteTool(tool) },
+                    onClick = {
+                        if (tool.isInkTool) {
+                            callbacks.onPinFavoriteBrushPreset()
+                        } else {
+                            callbacks.onToggleFavoriteTool(tool)
+                        }
+                    },
                     modifier = Modifier.size(30.dp),
                 ) {
                     Icon(
                         imageVector = if (isFav) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                        contentDescription = "Favorite tool",
+                        contentDescription = if (tool.isInkTool) "Pin brush preset" else "Favorite tool",
                         tint = if (isFav) Color(0xFFFFC107) else colors.textSecondary,
                         modifier = Modifier.size(20.dp),
                     )
@@ -201,10 +226,13 @@ fun ToolSettingsPopover(
                         onCheckedChange = { callbacks.onToggleAutoShapeRecognition() },
                     )
                     HorizontalDivider(color = colors.popoverDivider)
-                    ColorSwatchPicker(
-                        colors = InkColorPalette.PEN_COLORS,
+                    UnifiedColorOpacityPicker(
+                        presetColors = InkColorPalette.PEN_COLORS,
                         selectedColorArgb = preset?.activeColorArgb ?: InkColorPalette.PEN_COLORS.first(),
-                        onSelect = callbacks.onSelectColor,
+                        customColors = settings.customPaletteColors,
+                        onSelectColor = callbacks.onSelectColor,
+                        onSaveCustomColor = callbacks.onSaveCustomColor,
+                        onRemoveCustomColor = callbacks.onRemoveCustomColor,
                     )
                 }
 
@@ -257,10 +285,13 @@ fun ToolSettingsPopover(
                         onCheckedChange = { callbacks.onToggleAutoShapeRecognition() },
                     )
                     HorizontalDivider(color = colors.popoverDivider)
-                    ColorSwatchPicker(
-                        colors = InkColorPalette.PEN_COLORS,
+                    UnifiedColorOpacityPicker(
+                        presetColors = InkColorPalette.PEN_COLORS,
                         selectedColorArgb = preset?.activeColorArgb ?: InkColorPalette.PEN_COLORS.first(),
-                        onSelect = callbacks.onSelectColor,
+                        customColors = settings.customPaletteColors,
+                        onSelectColor = callbacks.onSelectColor,
+                        onSaveCustomColor = callbacks.onSaveCustomColor,
+                        onRemoveCustomColor = callbacks.onRemoveCustomColor,
                     )
                 }
 
@@ -291,10 +322,13 @@ fun ToolSettingsPopover(
                         onCheckedChange = { callbacks.onToggleAutoShapeRecognition() },
                     )
                     HorizontalDivider(color = colors.popoverDivider)
-                    ColorSwatchPicker(
-                        colors = InkColorPalette.PEN_COLORS,
+                    UnifiedColorOpacityPicker(
+                        presetColors = InkColorPalette.PEN_COLORS,
                         selectedColorArgb = preset?.activeColorArgb ?: InkColorPalette.PEN_COLORS.first(),
-                        onSelect = callbacks.onSelectColor,
+                        customColors = settings.customPaletteColors,
+                        onSelectColor = callbacks.onSelectColor,
+                        onSaveCustomColor = callbacks.onSaveCustomColor,
+                        onRemoveCustomColor = callbacks.onRemoveCustomColor,
                     )
                 }
 
@@ -331,13 +365,15 @@ fun ToolSettingsPopover(
                     )
                     if (settings.pencilMode == PencilMode.PENCIL) {
                         HorizontalDivider(color = colors.popoverDivider)
-                        ColorSwatchPicker(
-                            colors = InkColorPalette.PEN_COLORS,
+                        UnifiedColorOpacityPicker(
+                            presetColors = InkColorPalette.PEN_COLORS,
                             selectedColorArgb = preset?.activeColorArgb ?: InkColorPalette.PEN_COLORS.first(),
-                            onSelect = callbacks.onSelectColor,
+                            customColors = settings.customPaletteColors,
+                            onSelectColor = callbacks.onSelectColor,
+                            onSaveCustomColor = callbacks.onSaveCustomColor,
+                            onRemoveCustomColor = callbacks.onRemoveCustomColor,
                         )
                     } else {
-                        // Rainbow gradient preview strip
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -384,10 +420,13 @@ fun ToolSettingsPopover(
                         onCheckedChange = { callbacks.onToggleAutoShapeRecognition() },
                     )
                     HorizontalDivider(color = colors.popoverDivider)
-                    ColorSwatchPicker(
-                        colors = InkColorPalette.HIGHLIGHTER_COLORS,
+                    UnifiedColorOpacityPicker(
+                        presetColors = InkColorPalette.HIGHLIGHTER_COLORS,
                         selectedColorArgb = preset?.activeColorArgb ?: InkColorPalette.HIGHLIGHTER_COLORS.first(),
-                        onSelect = callbacks.onSelectColor,
+                        customColors = settings.customPaletteColors,
+                        onSelectColor = callbacks.onSelectColor,
+                        onSaveCustomColor = callbacks.onSaveCustomColor,
+                        onRemoveCustomColor = callbacks.onRemoveCustomColor,
                     )
                 }
 
@@ -511,18 +550,66 @@ fun ToolSettingsPopover(
                         checked = settings.shapeFillEnabled,
                         onCheckedChange = { callbacks.onToggleShapeFillEnabled() },
                     )
-                    ColorSwatchPicker(
-                        colors = InkColorPalette.PEN_COLORS,
+                    UnifiedColorOpacityPicker(
+                        presetColors = InkColorPalette.PEN_COLORS,
                         selectedColorArgb = preset?.activeColorArgb ?: InkColorPalette.PEN_COLORS.first(),
-                        onSelect = callbacks.onSelectColor,
+                        customColors = settings.customPaletteColors,
+                        onSelectColor = callbacks.onSelectColor,
+                        onSaveCustomColor = callbacks.onSaveCustomColor,
+                        onRemoveCustomColor = callbacks.onRemoveCustomColor,
+                    )
+                }
+
+                ToolKind.LASER -> {
+                    PopoverSegmentedTabs(
+                        options = LaserMode.entries.map { it.displayName },
+                        selectedIndex = LaserMode.entries.indexOf(settings.laserMode).coerceAtLeast(0),
+                        onSelect = { callbacks.onSetLaserMode(LaserMode.entries[it]) },
+                    )
+                    PopoverSliderRow(
+                        label = "Fade Duration",
+                        valueText = String.format(Locale.US, "%.1fs", settings.laserFadeSeconds),
+                        value = settings.laserFadeSeconds.coerceIn(1f, 4f),
+                        range = 1f..4f,
+                        onValueChange = callbacks.onSetLaserFadeSeconds,
+                    )
+                    Text("Beam Color", fontSize = 12.sp, color = colors.textSecondary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LaserNeonColors.forEach { argb ->
+                            val isSel = (settings.laserColorArgb and 0x00FFFFFF) == (argb and 0x00FFFFFF)
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .border(
+                                        width = if (isSel) 2.5.dp else 1.dp,
+                                        color = if (isSel) Color.White else colors.pillBorder,
+                                        shape = CircleShape,
+                                    )
+                                    .clickable { callbacks.onSetLaserColor(argb) },
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Temporary presentation beam — never modifies your notes.",
+                        fontSize = 11.sp,
+                        color = colors.textMuted,
                     )
                 }
 
                 else -> {
-                    ColorSwatchPicker(
-                        colors = InkColorPalette.PEN_COLORS,
+                    UnifiedColorOpacityPicker(
+                        presetColors = InkColorPalette.PEN_COLORS,
                         selectedColorArgb = preset?.activeColorArgb ?: InkColorPalette.PEN_COLORS.first(),
-                        onSelect = callbacks.onSelectColor,
+                        customColors = settings.customPaletteColors,
+                        onSelectColor = callbacks.onSelectColor,
+                        onSaveCustomColor = callbacks.onSaveCustomColor,
+                        onRemoveCustomColor = callbacks.onRemoveCustomColor,
                     )
                 }
             }

@@ -556,144 +556,299 @@ fun TableFloatingBar(
 }
 
 /**
- * Fill Color Popover featuring transparent/none, preset solid & pastel swatches, and a Custom HSV Color Wheel.
+ * Floating Action Bar above a selected Image (Crop, Duplicate, Cut, Copy, Lock, Delete, More:
+ * Reset Aspect Ratio, Flip Horizontal, Flip Vertical, Save as Sticker, Save to Album).
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FillColorPopover(
-    currentColorArgb: Int,
-    onSelectColor: (Int) -> Unit,
+fun ImageFloatingBar(
+    image: com.fossnotes.core.model.ImageItem,
+    onCrop: () -> Unit,
+    onDuplicate: () -> Unit,
+    onCut: () -> Unit,
+    onCopy: () -> Unit,
+    onToggleLock: () -> Unit,
+    onDelete: () -> Unit,
+    onResetAspectRatio: () -> Unit,
+    onFlipHorizontal: () -> Unit,
+    onFlipVertical: () -> Unit,
+    onSaveAsSticker: () -> Unit,
+    onSaveToAlbum: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = NoteinTheme.colors
-    var showWheel by remember { mutableStateOf(false) }
+    var showMoreMenu by remember(image.id) { mutableStateOf(false) }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = colors.surfacePopover,
         border = BorderStroke(1.dp, colors.pillBorder),
         shadowElevation = 10.dp,
-        modifier = Modifier.width(276.dp),
+        modifier = modifier,
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Fill Color", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                Text(
-                    text = if (showWheel) "Presets" else "Color Wheel",
-                    fontSize = 12.sp,
-                    color = colors.accentBlue,
-                    modifier = Modifier.clickable { showWheel = !showWheel },
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (!image.isSticker || image.filePath.isNotBlank()) {
+                TextButton(
+                    onClick = onCrop,
+                    modifier = Modifier.height(32.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Text("Crop", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.accentBlue)
+                }
+                VerticalBarDivider()
+            }
+            IconButton(onClick = onDuplicate, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.Add, "Duplicate", tint = colors.iconPrimary, modifier = Modifier.size(18.dp))
+            }
+            IconButton(onClick = onCut, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.ContentCut, "Cut", tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
+            }
+            IconButton(onClick = onCopy, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.ContentCopy, "Copy", tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
+            }
+            IconButton(onClick = onToggleLock, modifier = Modifier.size(30.dp)) {
+                Icon(
+                    imageVector = if (image.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                    contentDescription = if (image.isLocked) "Unlock" else "Lock",
+                    tint = if (image.isLocked) colors.accentBlue else colors.iconPrimary,
+                    modifier = Modifier.size(17.dp),
                 )
             }
-            if (!showWheel) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.Delete, "Delete", tint = Color(0xFFFF6B63), modifier = Modifier.size(17.dp))
+            }
+            Box {
+                IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.MoreHoriz, "More", tint = colors.iconPrimary, modifier = Modifier.size(18.dp))
+                }
+                DropdownMenu(
+                    expanded = showMoreMenu,
+                    onDismissRequest = { showMoreMenu = false },
+                    containerColor = colors.surfacePopover,
                 ) {
-                    FillPresetSwatches.forEach { argb ->
-                        val isTransparent = AndroidColor.alpha(argb) == 0
-                        val selected = currentColorArgb == argb
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(if (isTransparent) Color(0xFF1F1F23) else Color(argb))
-                                .border(
-                                    width = if (selected) 2.5.dp else 1.dp,
-                                    color = if (selected) colors.accentBlue else colors.pillBorder,
-                                    shape = CircleShape,
-                                )
-                                .clickable { onSelectColor(argb) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (isTransparent) {
-                                Canvas(modifier = Modifier.size(18.dp)) {
-                                    drawLine(Color(0xFFFF6B63), Offset(0f, size.height), Offset(size.width, 0f), strokeWidth = 2.4f)
-                                }
-                            }
-                        }
+                    DropdownMenuItem(
+                        text = { Text("Reset Aspect Ratio", color = colors.textPrimary) },
+                        onClick = { showMoreMenu = false; onResetAspectRatio() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Flip Horizontal", color = colors.textPrimary) },
+                        onClick = { showMoreMenu = false; onFlipHorizontal() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Flip Vertical", color = colors.textPrimary) },
+                        onClick = { showMoreMenu = false; onFlipVertical() },
+                    )
+                    HorizontalDivider(color = colors.popoverDivider)
+                    DropdownMenuItem(
+                        text = { Text("Save as Sticker", color = colors.accentBlue) },
+                        onClick = { showMoreMenu = false; onSaveAsSticker() },
+                    )
+                    if (image.filePath.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = { Text("Save to Album", color = colors.textPrimary) },
+                            onClick = { showMoreMenu = false; onSaveToAlbum() },
+                        )
                     }
                 }
-            } else {
-                HsvColorWheel(
-                    onPickColor = onSelectColor,
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
+            }
+        }
+    }
+}
+
+/**
+ * Full-featured Lasso Selection Floating Action Bar with Color + Opacity % popover,
+ * Duplicate, Copy, Cut, Save as Sticker, Delete, and Clear.
+ */
+@Composable
+fun LassoFloatingBar(
+    selectedCount: Int,
+    customColors: List<Int>,
+    onRecolor: (Int) -> Unit,
+    onSaveCustomColor: (Int) -> Unit,
+    onRemoveCustomColor: (Int) -> Unit,
+    onDuplicate: () -> Unit,
+    onCopy: () -> Unit,
+    onCut: () -> Unit,
+    onSaveAsSticker: () -> Unit,
+    onDelete: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = NoteinTheme.colors
+    var showColorPopover by remember { mutableStateOf(false) }
+    var lastPickedColor by remember { mutableIntStateOf(0xFF3E7BFA.toInt()) }
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = colors.surfacePopover,
+            border = BorderStroke(1.dp, colors.pillBorder),
+            shadowElevation = 10.dp,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "$selectedCount",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.accentBlue,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+                CheckeredColorDot(
+                    colorArgb = lastPickedColor,
+                    size = 22.dp,
+                    borderColor = if (showColorPopover) colors.accentBlue else colors.pillBorder,
+                    borderWidth = if (showColorPopover) 2.dp else 1.dp,
+                    modifier = Modifier.clickable { showColorPopover = !showColorPopover },
+                )
+                VerticalBarDivider()
+                IconButton(onClick = onDuplicate, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Add, "Duplicate", tint = colors.iconPrimary, modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = onCopy, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.ContentCopy, "Copy", tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
+                }
+                IconButton(onClick = onCut, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.ContentCut, "Cut", tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
+                }
+                TextButton(
+                    onClick = onSaveAsSticker,
+                    modifier = Modifier.height(30.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Text("Sticker", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = colors.accentBlue)
+                }
+                IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Delete, "Delete", tint = Color(0xFFFF6B63), modifier = Modifier.size(17.dp))
+                }
+                TextButton(
+                    onClick = onClear,
+                    modifier = Modifier.height(30.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Text("Done", fontSize = 11.sp, color = colors.textSecondary)
+                }
+            }
+        }
+
+        if (showColorPopover) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surfacePopover,
+                border = BorderStroke(1.dp, colors.pillBorder),
+                shadowElevation = 10.dp,
+                modifier = Modifier.width(292.dp),
+            ) {
+                UnifiedColorOpacityPicker(
+                    presetColors = com.fossnotes.core.designsystem.InkColorPalette.PEN_COLORS,
+                    selectedColorArgb = lastPickedColor,
+                    customColors = customColors,
+                    onSelectColor = { c ->
+                        lastPickedColor = c
+                        onRecolor(c)
+                    },
+                    onSaveCustomColor = onSaveCustomColor,
+                    onRemoveCustomColor = onRemoveCustomColor,
+                    title = "Recolor Selection",
+                    modifier = Modifier.padding(12.dp),
                 )
             }
         }
     }
 }
 
+/**
+ * Floating Long-Press Paste & Quick-Insert Popup shown at the exact press location on the canvas.
+ */
 @Composable
-private fun HsvColorWheel(
-    onPickColor: (Int) -> Unit,
+fun LongPressPastePopup(
+    pasteLabel: String?,
+    onPaste: () -> Unit,
+    onInsertTextBox: () -> Unit,
+    onInsertImage: () -> Unit,
+    onInsertSticker: () -> Unit,
+    onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var selectedOffset by remember { mutableStateOf<Offset?>(null) }
-    val wheelColors = remember {
-        listOf(
-            Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red,
-        )
-    }
-
-    Canvas(
-        modifier = modifier
-            .size(152.dp)
-            .pointerInput(Unit) {
-                fun emitColor(pos: Offset) {
-                    val cx = size.width * 0.5f
-                    val cy = size.height * 0.5f
-                    val radius = min(cx, cy).coerceAtLeast(1f)
-                    val dx = pos.x - cx
-                    val dy = pos.y - cy
-                    val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtMost(radius)
-                    val angleDeg = ((atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat() + 360f) % 360f
-                    val sat = (dist / radius).coerceIn(0f, 1f)
-                    val clampedX = cx + cos(Math.toRadians(angleDeg.toDouble())).toFloat() * dist
-                    val clampedY = cy + sin(Math.toRadians(angleDeg.toDouble())).toFloat() * dist
-                    selectedOffset = Offset(clampedX, clampedY)
-                    onPickColor(AndroidColor.HSVToColor(floatArrayOf(angleDeg, sat, 0.96f)))
-                }
-                detectTapGestures { pos -> emitColor(pos) }
-            }
-            .pointerInput(Unit) {
-                detectDragGestures { change, _ ->
-                    change.consume()
-                    val pos = change.position
-                    val cx = size.width * 0.5f
-                    val cy = size.height * 0.5f
-                    val radius = min(cx, cy).coerceAtLeast(1f)
-                    val dx = pos.x - cx
-                    val dy = pos.y - cy
-                    val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtMost(radius)
-                    val angleDeg = ((atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat() + 360f) % 360f
-                    val sat = (dist / radius).coerceIn(0f, 1f)
-                    selectedOffset = Offset(
-                        cx + cos(Math.toRadians(angleDeg.toDouble())).toFloat() * dist,
-                        cy + sin(Math.toRadians(angleDeg.toDouble())).toFloat() * dist,
-                    )
-                    onPickColor(AndroidColor.HSVToColor(floatArrayOf(angleDeg, sat, 0.96f)))
-                }
-            },
+    val colors = NoteinTheme.colors
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfacePopover,
+        border = BorderStroke(1.dp, colors.pillBorder),
+        shadowElevation = 12.dp,
+        modifier = modifier,
     ) {
-        val radius = size.minDimension * 0.5f
-        val center = Offset(size.width * 0.5f, size.height * 0.5f)
-        drawCircle(brush = Brush.sweepGradient(wheelColors, center = center), radius = radius, center = center)
-        drawCircle(
-            brush = Brush.radialGradient(
-                listOf(Color.White, Color.Transparent),
-                center = center,
-                radius = radius,
-            ),
-            radius = radius,
-            center = center,
-        )
-        selectedOffset?.let { pt ->
-            drawCircle(Color.White, radius = 9f, center = pt, style = Stroke(width = 3f))
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (pasteLabel != null) {
+                Button(
+                    onClick = { onPaste(); onDismiss() },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(32.dp),
+                ) {
+                    Text(pasteLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                }
+                VerticalBarDivider()
+            }
+            TextButton(
+                onClick = { onInsertTextBox(); onDismiss() },
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.height(32.dp),
+            ) { Text("Text", fontSize = 12.sp, color = colors.textPrimary) }
+            TextButton(
+                onClick = { onInsertImage(); onDismiss() },
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.height(32.dp),
+            ) { Text("Image", fontSize = 12.sp, color = colors.textPrimary) }
+            TextButton(
+                onClick = { onInsertSticker(); onDismiss() },
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.height(32.dp),
+            ) { Text("Sticker", fontSize = 12.sp, color = colors.textPrimary) }
         }
+    }
+}
+
+/**
+ * Fill Color Popover featuring transparent/none, preset solid & pastel swatches, HSV Color Wheel,
+ * hex code input, and 0–100% Opacity slider.
+ */
+@Composable
+private fun FillColorPopover(
+    currentColorArgb: Int,
+    onSelectColor: (Int) -> Unit,
+) {
+    val colors = NoteinTheme.colors
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surfacePopover,
+        border = BorderStroke(1.dp, colors.pillBorder),
+        shadowElevation = 10.dp,
+        modifier = Modifier.width(292.dp),
+    ) {
+        UnifiedColorOpacityPicker(
+            presetColors = FillPresetSwatches,
+            selectedColorArgb = currentColorArgb,
+            onSelectColor = onSelectColor,
+            allowZeroOpacity = true,
+            title = "Fill Color & Opacity",
+            modifier = Modifier.padding(12.dp),
+        )
     }
 }
 

@@ -13,6 +13,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -128,19 +129,19 @@ fun TextBoxEditorDialog(
     onSave: (TextBoxItem) -> Unit,
     onDelete: (() -> Unit)? = null,
 ) {
-    var text by remember { mutableStateOf(initial.text) }
-    var fontFamily by remember { mutableStateOf(initial.fontFamily) }
-    var fontSize by remember { mutableFloatStateOf(initial.fontSizeSp) }
-    var lineSpacing by remember { mutableFloatStateOf(initial.lineSpacingMult) }
-    var isBold by remember { mutableStateOf(initial.isBold) }
-    var isItalic by remember { mutableStateOf(initial.isItalic) }
-    var isUnderline by remember { mutableStateOf(initial.isUnderline) }
-    var alignment by remember { mutableStateOf(initial.alignment) }
-    var textColor by remember { mutableIntStateOf(initial.textColorArgb) }
-    var showHandwritingPad by remember { mutableStateOf(false) }
-    val hwStrokes = remember { mutableStateListOf<List<Offset>>() }
-    var currentStroke by remember { mutableStateOf<List<Offset>>(emptyList()) }
-    var recognizing by remember { mutableStateOf(false) }
+    var text by remember(initial.id) { mutableStateOf(initial.text) }
+    var fontFamily by remember(initial.id) { mutableStateOf(initial.fontFamily) }
+    var fontSize by remember(initial.id) { mutableFloatStateOf(initial.fontSizeSp) }
+    var lineSpacing by remember(initial.id) { mutableFloatStateOf(initial.lineSpacingMult) }
+    var isBold by remember(initial.id) { mutableStateOf(initial.isBold) }
+    var isItalic by remember(initial.id) { mutableStateOf(initial.isItalic) }
+    var isUnderline by remember(initial.id) { mutableStateOf(initial.isUnderline) }
+    var alignment by remember(initial.id) { mutableStateOf(initial.alignment) }
+    var textColor by remember(initial.id) { mutableIntStateOf(initial.textColorArgb) }
+    var showHandwritingPad by remember(initial.id) { mutableStateOf(false) }
+    val hwStrokes = remember(initial.id) { mutableStateListOf<List<Offset>>() }
+    var currentStroke by remember(initial.id) { mutableStateOf<List<Offset>>(emptyList()) }
+    var recognizing by remember(initial.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     AlertDialog(
@@ -187,6 +188,9 @@ fun TextBoxEditorDialog(
                                     },
                                     onDragEnd = {
                                         if (currentStroke.size > 1) hwStrokes.add(currentStroke)
+                                        currentStroke = emptyList()
+                                    },
+                                    onDragCancel = {
                                         currentStroke = emptyList()
                                     },
                                 )
@@ -397,7 +401,7 @@ fun TableCellEditorDialog(
     onSave: (TableItem) -> Unit,
     onDelete: () -> Unit,
 ) {
-    var cells by remember {
+    var cells by remember(table.id) {
         mutableStateOf(
             List(table.rows) { r ->
                 List(table.cols) { c -> table.cells.getOrNull(r)?.getOrNull(c).orEmpty() }
@@ -457,30 +461,123 @@ fun TableCellEditorDialog(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun StickerPickerDialog(
+    customStickers: List<com.fossnotes.core.model.CustomSticker> = emptyList(),
     onDismiss: () -> Unit,
     onPick: (String) -> Unit,
+    onPickCustomSticker: (com.fossnotes.core.model.CustomSticker) -> Unit = {},
+    onRenameCustomSticker: (com.fossnotes.core.model.CustomSticker, String) -> Unit = { _, _ -> },
+    onDeleteCustomSticker: (com.fossnotes.core.model.CustomSticker) -> Unit = {},
 ) {
-    val stickers = listOf(
+    val emojiStickers = listOf(
         "⭐", "🔥", "✅", "❗", "❓", "💡", "📌", "📎",
         "🧠", "🧬", "🫀", "🦴", "🧪", "📐", "📊", "📚",
         "➡️", "⬆️", "⬇️", "🔄", "⚠️", "🎯", "🏆", "🔖",
     )
+    var selectedTab by remember { mutableIntStateOf(if (customStickers.isNotEmpty()) 0 else 1) }
+    var managingSticker by remember { mutableStateOf<com.fossnotes.core.model.CustomSticker?>(null) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Insert Sticker") },
+        title = { Text("Sticker Library") },
         text = {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                stickers.forEach { emoji ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        tonalElevation = 2.dp,
-                        modifier = Modifier.size(52.dp).clickable { onPick(emoji) },
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                TabRow(selectedTabIndex = selectedTab) {
+                    Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("My Stickers (${customStickers.size})") })
+                    Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Emoji") })
+                }
+                if (selectedTab == 0) {
+                    if (customStickers.isEmpty()) {
+                        Text(
+                            text = "No custom stickers yet. Crop an image, select ink with Lasso, or capture a region and choose \"Save as Sticker\"!",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .heightIn(max = 280.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "Tap to insert · Long-press to rename or delete",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                customStickers.forEach { sticker ->
+                                    var bmp by remember(sticker.filePath) { mutableStateOf<Bitmap?>(null) }
+                                    LaunchedEffect(sticker.filePath) {
+                                        bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            runCatching {
+                                                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
+                                                android.graphics.BitmapFactory.decodeFile(sticker.filePath, opts)
+                                            }.getOrNull()
+                                        }
+                                    }
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier.width(68.dp),
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            tonalElevation = 2.dp,
+                                            modifier = Modifier
+                                                .size(64.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .combinedClickable(
+                                                    onClick = { onPickCustomSticker(sticker) },
+                                                    onLongClick = { managingSticker = sticker },
+                                                ),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(4.dp)) {
+                                                val img = bmp
+                                                if (img != null) {
+                                                    Image(
+                                                        bitmap = img.asImageBitmap(),
+                                                        contentDescription = sticker.name,
+                                                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                                        modifier = Modifier.size(56.dp),
+                                                    )
+                                                } else {
+                                                    Text("🖼", fontSize = 22.sp)
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = sticker.name,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(emoji, fontSize = 26.sp)
+                        emojiStickers.forEach { emoji ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                tonalElevation = 2.dp,
+                                modifier = Modifier.size(52.dp).clickable { onPick(emoji) },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(emoji, fontSize = 26.sp)
+                                }
+                            }
                         }
                     }
                 }
@@ -488,6 +585,37 @@ fun StickerPickerDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
+
+    managingSticker?.let { sticker ->
+        var newName by remember(sticker.id) { mutableStateOf(sticker.name) }
+        AlertDialog(
+            onDismissRequest = { managingSticker = null },
+            title = { Text("Manage Sticker") },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    label = { Text("Sticker name") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onRenameCustomSticker(sticker, newName)
+                    managingSticker = null
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        onDeleteCustomSticker(sticker)
+                        managingSticker = null
+                    }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = { managingSticker = null }) { Text("Cancel") }
+                }
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

@@ -55,10 +55,17 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.graphics.Color as AndroidColor
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.filled.Star
 import com.fossnotes.core.designsystem.NoteinTheme
+import com.fossnotes.core.model.FavoriteBrushPreset
 import com.fossnotes.core.model.PenPreset
 import com.fossnotes.core.model.ToolKind
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private val DockTools: List<ToolKind> = listOf(
     ToolKind.FOUNTAIN,
@@ -69,6 +76,7 @@ private val DockTools: List<ToolKind> = listOf(
     ToolKind.ERASER,
     ToolKind.LASSO,
     ToolKind.SHAPE,
+    ToolKind.LASER,
 )
 
 @Composable
@@ -89,20 +97,28 @@ fun CollapsiblePenBoxDock(
         return Color(argb)
     }
 
-    val indicatorColor = remember(state.activeTool, state.presets, state.settings.shapeFillEnabled) {
+    val indicatorColorArgb = remember(state.activeTool, state.presets, state.settings.laserColorArgb) {
         when (state.activeTool) {
-            ToolKind.ERASER -> Color(0xFFF2918B)
-            ToolKind.LASSO -> Color(0xFFD0D4DC)
-            ToolKind.SHAPE -> Color(
-                state.presets.firstOrNull { it.toolKind == ToolKind.FOUNTAIN }?.activeColorArgb ?: 0xFF3E7BFA.toInt(),
-            )
-            else -> Color(
-                state.presets.firstOrNull { it.toolKind == state.activeTool }?.activeColorArgb ?: 0xFFE5E7EB.toInt(),
-            )
+            ToolKind.ERASER -> 0xFFF2918B.toInt()
+            ToolKind.LASSO -> 0xFFD0D4DC.toInt()
+            ToolKind.LASER -> state.settings.laserColorArgb
+            ToolKind.SHAPE -> state.presets.firstOrNull { it.toolKind == ToolKind.SHAPE }?.activeColorArgb
+                ?: state.presets.firstOrNull { it.toolKind == ToolKind.FOUNTAIN }?.activeColorArgb
+                ?: 0xFF3E7BFA.toInt()
+            else -> state.presets.firstOrNull { it.toolKind == state.activeTool }?.activeColorArgb
+                ?: 0xFFE5E7EB.toInt()
         }
     }
+    val indicatorOpacityPct = ((AndroidColor.alpha(indicatorColorArgb) / 255f) * 100f).roundToInt().coerceIn(0, 100)
 
-    val thicknessReadout = remember(state.activeTool, activePreset, state.settings.eraserRadiusPx, state.settings.shapeStrokeWidth, state.settings.lassoMode) {
+    val thicknessReadout = remember(
+        state.activeTool,
+        activePreset,
+        state.settings.eraserRadiusPx,
+        state.settings.shapeStrokeWidth,
+        state.settings.lassoMode,
+        state.settings.laserFadeSeconds,
+    ) {
         when (state.activeTool) {
             ToolKind.FOUNTAIN -> String.format(Locale.US, "%.1f", ((activePreset?.activeWidth ?: 4f) / 8f).coerceIn(0.1f, 10f))
             ToolKind.CALLIGRAPHY -> String.format(Locale.US, "%.1f", ((activePreset?.activeWidth ?: 8f) / 5.3f).coerceIn(0.2f, 10f))
@@ -111,6 +127,7 @@ fun CollapsiblePenBoxDock(
             ToolKind.ERASER -> "${(((state.settings.eraserRadiusPx - 10f) / 10f + 1f).toInt()).coerceIn(1, 6)}"
             ToolKind.SHAPE -> String.format(Locale.US, "%.1f", (state.settings.shapeStrokeWidth / 12f).coerceIn(0.1f, 5f))
             ToolKind.LASSO -> state.settings.lassoMode.displayName.take(4)
+            ToolKind.LASER -> String.format(Locale.US, "%.0fs", state.settings.laserFadeSeconds)
             else -> String.format(Locale.US, "%.1f", ((activePreset?.activeWidth ?: 4f) / 8f).coerceIn(0.1f, 10f))
         }
     }
@@ -144,6 +161,7 @@ fun CollapsiblePenBoxDock(
                                 ToolKind.BALLPOINT -> presetColorFor(ToolKind.BALLPOINT, 0xFF4C6EF5.toInt())
                                 ToolKind.PENCIL -> presetColorFor(ToolKind.PENCIL, 0xFF8D6E63.toInt())
                                 ToolKind.CALLIGRAPHY -> presetColorFor(ToolKind.CALLIGRAPHY, 0xFF3E7BFA.toInt())
+                                ToolKind.LASER -> Color(state.settings.laserColorArgb)
                                 else -> presetColorFor(toolToShow, 0xFFE5E7EB.toInt())
                             },
                         )
@@ -155,7 +173,7 @@ fun CollapsiblePenBoxDock(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Vertical Left Tool Rail (8 visual tools + thickness readout + color dot + collapse button)
+                // Vertical Left Tool Rail (9 visual tools + thickness readout + color/opacity dot + collapse button)
                 AnimatedVisibility(
                     visible = expanded,
                     enter = fadeIn() + expandVertically(),
@@ -189,12 +207,13 @@ fun CollapsiblePenBoxDock(
                                     ToolKind.HIGHLIGHTER -> presetColorFor(ToolKind.HIGHLIGHTER, 0xFFF5BE18.toInt())
                                     ToolKind.ERASER -> Color(0xFFF2918B)
                                     ToolKind.LASSO -> Color(0xFFD0D4DC)
-                                    ToolKind.SHAPE -> Color(0xFFD93829)
+                                    ToolKind.SHAPE -> presetColorFor(ToolKind.SHAPE, 0xFF3E7BFA.toInt())
+                                    ToolKind.LASER -> Color(state.settings.laserColorArgb)
                                     else -> colors.accentBlue
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .size(width = 46.dp, height = 38.dp)
+                                        .size(width = 46.dp, height = 36.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(if (selected) colors.drawerSelectedItemBg else Color.Transparent)
                                         .clickable {
@@ -238,15 +257,22 @@ fun CollapsiblePenBoxDock(
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                             )
 
-                            // Active color dot
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(indicatorColor)
-                                    .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape)
-                                    .clickable { showToolPopover = !showToolPopover },
+                            // Active checkered color + transparency dot
+                            CheckeredColorDot(
+                                colorArgb = indicatorColorArgb,
+                                size = 22.dp,
+                                borderColor = Color.White.copy(alpha = 0.85f),
+                                borderWidth = 1.5.dp,
+                                modifier = Modifier.clickable { showToolPopover = !showToolPopover },
                             )
+                            if (indicatorOpacityPct < 100 && state.activeTool != ToolKind.ERASER && state.activeTool != ToolKind.LASSO) {
+                                Text(
+                                    text = "${indicatorOpacityPct}%",
+                                    fontSize = 9.sp,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                )
+                            }
 
                             Spacer(Modifier.height(2.dp))
 
@@ -282,6 +308,88 @@ fun CollapsiblePenBoxDock(
                     ToolSettingsPopover(
                         state = state,
                         callbacks = popoverCallbacks,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact floating Quick Pen Favorites Bar displaying pinned brush+color+opacity+width presets.
+ * 1-tap switches brush immediately; long-press unpins the preset.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun QuickPenFavoritesStrip(
+    favorites: List<FavoriteBrushPreset>,
+    activeTool: ToolKind,
+    activeColorArgb: Int,
+    activeWidth: Float,
+    onApply: (FavoriteBrushPreset) -> Unit,
+    onUnpin: (FavoriteBrushPreset) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (favorites.isEmpty()) return
+    val colors = NoteinTheme.colors
+
+    Surface(
+        shape = CircleShape,
+        color = colors.surfaceBar.copy(alpha = 0.94f),
+        border = BorderStroke(0.75.dp, colors.pillBorder),
+        shadowElevation = 6.dp,
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Star,
+                contentDescription = "Pinned brushes",
+                tint = Color(0xFFFFC107),
+                modifier = Modifier.size(14.dp),
+            )
+            favorites.forEach { fav ->
+                val isSelected = activeTool == fav.toolKind &&
+                    activeColorArgb == fav.colorArgb &&
+                    kotlin.math.abs(activeWidth - fav.strokeWidth) < 0.25f
+                val shortTool = when (fav.toolKind) {
+                    ToolKind.FOUNTAIN -> "Ftn"
+                    ToolKind.CALLIGRAPHY -> "Cal"
+                    ToolKind.BALLPOINT -> "Pen"
+                    ToolKind.PENCIL -> "Pnc"
+                    ToolKind.HIGHLIGHTER -> "Hi"
+                    else -> fav.toolKind.displayName.take(3)
+                }
+                val opacityPct = ((AndroidColor.alpha(fav.colorArgb) / 255f) * 100f).roundToInt()
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (isSelected) colors.drawerSelectedItemBg else Color.Transparent)
+                        .border(
+                            width = if (isSelected) 1.2.dp else 0.75.dp,
+                            color = if (isSelected) colors.accentBlue else colors.pillBorder,
+                            shape = CircleShape,
+                        )
+                        .combinedClickable(
+                            onClick = { onApply(fav) },
+                            onLongClick = { onUnpin(fav) },
+                        )
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    CheckeredColorDot(colorArgb = fav.colorArgb, size = 14.dp, borderWidth = 1.dp)
+                    Text(
+                        text = if (opacityPct < 100) "$shortTool ${opacityPct}%" else shortTool,
+                        fontSize = 10.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isSelected) colors.accentBlue else colors.textPrimary,
+                        maxLines = 1,
                     )
                 }
             }
@@ -612,27 +720,51 @@ private fun DrawScope.drawIllustratedTool(tool: ToolKind, accent: Color) {
         }
 
         ToolKind.SHAPE -> {
-            // Chrome metallic cylinder barrel with red pointed laser/pointer tip
+            // Precision technical drafting stylus with geometric accent tip
             val tip = Path().apply {
                 moveTo(cx, 2f)
-                lineTo(cx + w * 0.08f, h * 0.30f)
-                lineTo(cx - w * 0.08f, h * 0.30f)
+                lineTo(cx + w * 0.16f, h * 0.30f)
+                lineTo(cx - w * 0.16f, h * 0.30f)
                 close()
             }
-            drawPath(tip, color = Color(0xFFD93829))
+            drawPath(tip, color = accent)
             drawRect(
                 brush = Brush.horizontalGradient(
                     listOf(Color(0xFF4F5156), Color(0xFFEAEEF2), Color(0xFF3E4044), Color(0xFFC2C6CC), Color(0xFF3A3B3F)),
-                    startX = cx - w * 0.26f,
-                    endX = cx + w * 0.26f,
+                    startX = cx - w * 0.24f,
+                    endX = cx + w * 0.24f,
                 ),
-                topLeft = Offset(cx - w * 0.26f, h * 0.30f),
-                size = Size(w * 0.52f, h * 0.70f),
+                topLeft = Offset(cx - w * 0.24f, h * 0.30f),
+                size = Size(w * 0.48f, h * 0.70f),
+            )
+            // Mini triangle emblem
+            val tri = Path().apply {
+                moveTo(cx, h * 0.50f)
+                lineTo(cx + w * 0.14f, h * 0.66f)
+                lineTo(cx - w * 0.14f, h * 0.66f)
+                close()
+            }
+            drawPath(tri, color = Color(0xFF1F2024), style = Stroke(width = 1.6f))
+        }
+
+        ToolKind.LASER -> {
+            // Glowing neon emitter dot + brushed metallic presenter wand
+            drawCircle(color = accent.copy(alpha = 0.32f), radius = w * 0.24f, center = Offset(cx, h * 0.14f))
+            drawCircle(color = accent, radius = w * 0.12f, center = Offset(cx, h * 0.14f))
+            drawCircle(color = Color.White, radius = w * 0.05f, center = Offset(cx, h * 0.14f))
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    listOf(Color(0xFF28292E), Color(0xFF60636B), Color(0xFF232428)),
+                    startX = cx - w * 0.22f,
+                    endX = cx + w * 0.22f,
+                ),
+                topLeft = Offset(cx - w * 0.22f, h * 0.30f),
+                size = Size(w * 0.44f, h * 0.70f),
             )
             drawRect(
-                color = Color(0xFF1F2024),
-                topLeft = Offset(cx - w * 0.26f, h * 0.58f),
-                size = Size(w * 0.52f, 2.5f),
+                color = accent,
+                topLeft = Offset(cx - w * 0.22f, h * 0.48f),
+                size = Size(w * 0.44f, h * 0.08f),
             )
         }
 
