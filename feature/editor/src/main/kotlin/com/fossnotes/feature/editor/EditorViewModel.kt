@@ -110,14 +110,17 @@ data class EditorUiState(
     val noteMeta: NoteMeta? = null,
     val content: NoteContent? = null,
     val pages: List<PageModel> = emptyList(),
+    val trashedPages: List<PageModel> = emptyList(),
     val layers: List<PageLayer> = emptyList(),
     val activeLayerId: String = "",
     val initialStrokesByPage: Map<String, List<RawStrokeData>> = emptyMap(),
     val richElementsByPage: Map<String, PageRichElements> = emptyMap(),
     val outlines: List<OutlineEntry> = emptyList(),
+    val outlineGenerating: Boolean = false,
     val audioAttachments: List<AudioAttachment> = emptyList(),
     val documentSummary: DocumentSummary? = null,
     val openTabs: List<NoteMeta> = emptyList(),
+    val allActiveNotes: List<NoteMeta> = emptyList(),
     val currentPageIndex: Int = 0,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
@@ -143,6 +146,7 @@ data class EditorUiState(
     val splitSecondaryRichElements: Map<String, PageRichElements> = emptyMap(),
     val pendingSnip: PendingSnip? = null,
     val pendingImportedFile: PendingImportedFile? = null,
+    val pendingPdfPagePicker: PendingImportedFile? = null,
     // PDF text & Study tools
     val currentPageExtractedText: String = "",
     val searchQuery: String = "",
@@ -155,10 +159,15 @@ data class EditorUiState(
     val aiRegionBitmap: Bitmap? = null,
     val aiExtractedText: String = "",
     val aiAnswer: String = "",
-    // Audio state
+    // Audio state & Ink-Sync Replay
     val isRecordingAudio: Boolean = false,
+    val recordingElapsedMs: Long = 0L,
     val playingAudioId: String? = null,
+    val audioPaused: Boolean = false,
+    val audioPositionMs: Long = 0L,
+    val audioDurationMs: Long = 0L,
     val audioPlaybackSpeed: Float = 1.0f,
+    val activeAudioSyncMap: Map<String, Long> = emptyMap(),
     // Recognize Page (OCR) modal
     val ocrModalVisible: Boolean = false,
     val ocrModalLoading: Boolean = false,
@@ -172,6 +181,9 @@ data class EditorUiState(
 
     val currentPage: PageModel?
         get() = pages.getOrNull(currentPageIndex)
+
+    val playingAudio: AudioAttachment?
+        get() = playingAudioId?.let { id -> audioAttachments.firstOrNull { it.id == id } }
 }
 
 @HiltViewModel
@@ -191,6 +203,8 @@ class EditorViewModel @Inject constructor(
 
     private var loadedNoteId: String? = null
     private var viewportSaveJob: Job? = null
+    private var trashedPagesJob: Job? = null
+    private var audioTickerJob: Job? = null
     private val pdfBitmapLock = Any()
     // Never manually call Bitmap.recycle() on LRU eviction because HWUI RenderThread display lists
     // may still reference a recently drawn page bitmap; NativeAllocationRegistry frees it safely via GC.
@@ -220,7 +234,12 @@ class EditorViewModel @Inject constructor(
         }
         viewModelScope.launch {
             preferences.settingsFlow.collect { settings ->
-                _uiState.update { it.copy(settings = settings) }
+                _uiState.update {
+                    it.copy(
+                        settings = settings,
+                        audioPlaybackSpeed = settings.audioPlaybackSpeed,
+                    )
+                }
             }
         }
         viewModelScope.launch {
@@ -228,11 +247,18 @@ class EditorViewModel @Inject constructor(
                 _uiState.update { it.copy(openTabs = recent.take(8)) }
             }
         }
+        viewModelScope.launch {
+            repository.observeAllActiveNotes().collect { notes ->
+                _uiState.update { it.copy(allActiveNotes = notes) }
+            }
+        }
     }
 
     override fun onCleared() {
         super.onCleared()
         viewportSaveJob?.cancel()
+        trashedPagesJob?.cancel()
+        audioTickerJob?.cancel()
         audioEngine.release()
         synchronized(pdfBitmapLock) {
             pdfBitmapCache.clear()
@@ -244,15 +270,36 @@ class EditorViewModel @Inject constructor(
         _uiState.update { it.copy(statusMessage = null) }
     }
 
+    fun isNoteLocked(noteId: String): Boolean =
+        _uiState.value.allActiveNotes.firstOrNull { it.id == noteId }?.isLocked == true ||
+            _uiState.value.openTabs.firstOrNull { it.id == noteId }?.isLocked == true
+
     fun loadNote(noteId: String, forceReload: Boolean = false) {
         if (!forceReload && loadedNoteId == noteId && _uiState.value.noteMeta != null) return
         // Clean up active audio when switching notes
         if (loadedNoteId != null && loadedNoteId != noteId) {
+            audioTickerJob?.cancel()
             audioEngine.stopPlayback()
             if (audioEngine.isRecording) audioEngine.stopRecording()
-            _uiState.update { it.copy(playingAudioId = null, isRecordingAudio = false) }
+            _uiState.update {
+                it.copy(
+                    playingAudioId = null,
+                    audioPaused = false,
+                    audioPositionMs = 0L,
+                    audioDurationMs = 0L,
+                    activeAudioSyncMap = emptyMap(),
+                    isRecordingAudio = false,
+                    recordingElapsedMs = 0L,
+                )
+            }
         }
         loadedNoteId = noteId
+        trashedPagesJob?.cancel()
+        trashedPagesJob = viewModelScope.launch {
+            repository.observeTrashedPagesForNote(noteId).collect { trashed ->
+                _uiState.update { it.copy(trashedPages = trashed) }
+            }
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             val bundle = withContext(Dispatchers.IO) {
@@ -1594,13 +1641,38 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    // Audio Recording & Playback
+    // Audio Recording, Playback Bar & Audio-Synced Ink Replay
+    private fun startAudioTicker() {
+        audioTickerJob?.cancel()
+        audioTickerJob = viewModelScope.launch {
+            while (true) {
+                delay(120L)
+                if (audioEngine.isRecording) {
+                    _uiState.update { it.copy(recordingElapsedMs = audioEngine.currentRecordingOffsetMs()) }
+                } else if (_uiState.value.playingAudioId != null) {
+                    val pos = audioEngine.currentPositionMs()
+                    val dur = audioEngine.durationMs()
+                    _uiState.update {
+                        it.copy(
+                            audioPositionMs = pos,
+                            audioDurationMs = if (dur > 0L) dur else it.audioDurationMs,
+                            audioPaused = audioEngine.isPaused,
+                        )
+                    }
+                } else {
+                    break
+                }
+            }
+        }
+    }
+
     fun toggleAudioRecording() {
         val meta = _uiState.value.noteMeta ?: return
         val page = _uiState.value.currentPage ?: return
         if (audioEngine.isRecording) {
+            audioTickerJob?.cancel()
             val res = audioEngine.stopRecording()
-            _uiState.update { it.copy(isRecordingAudio = false) }
+            _uiState.update { it.copy(isRecordingAudio = false, recordingElapsedMs = 0L) }
             if (res != null) {
                 val (file, durationMs) = res
                 val attachment = AudioAttachment(
@@ -1612,14 +1684,29 @@ class EditorViewModel @Inject constructor(
                     durationMs = durationMs,
                     createdAt = System.currentTimeMillis(),
                 )
-                _uiState.update { it.copy(audioAttachments = listOf(attachment) + it.audioAttachments, statusMessage = "Audio saved (${durationMs / 1000}s)") }
+                _uiState.update {
+                    it.copy(
+                        audioAttachments = listOf(attachment) + it.audioAttachments,
+                        statusMessage = "Audio saved (${formatAudioTime(durationMs)})",
+                    )
+                }
                 viewModelScope.launch(Dispatchers.IO) { repository.addAudioAttachment(attachment) }
+            } else {
+                _uiState.update { it.copy(statusMessage = "Recording too short — discarded") }
             }
         } else {
+            stopAudioPlayback()
             val id = UUID.randomUUID().toString()
             val started = audioEngine.startRecording(meta.id, id)
             if (started != null) {
-                _uiState.update { it.copy(isRecordingAudio = true, statusMessage = "Recording audio… strokes are synced") }
+                _uiState.update {
+                    it.copy(
+                        isRecordingAudio = true,
+                        recordingElapsedMs = 0L,
+                        statusMessage = "Recording audio… strokes are synced",
+                    )
+                }
+                startAudioTicker()
             } else {
                 _uiState.update { it.copy(statusMessage = "Microphone permission required to record audio") }
             }
@@ -1634,45 +1721,161 @@ class EditorViewModel @Inject constructor(
                 runCatching {
                     val dir = File(context.filesDir, "audio/${meta.id}").apply { mkdirs() }
                     val id = UUID.randomUUID().toString()
+                    val displayName = context.contentResolver.query(
+                        uri,
+                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null,
+                    )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                        ?.substringBeforeLast('.')
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "Attached Audio ${_uiState.value.audioAttachments.size + 1}"
                     val dest = File(dir, "$id.m4a")
                     context.contentResolver.openInputStream(uri)?.use { inp ->
                         FileOutputStream(dest).use { out -> inp.copyTo(out) }
                     }
-                    AudioAttachment(id, meta.id, page.id, "Attached Audio", dest.absolutePath, 0L, System.currentTimeMillis())
+                    if (!dest.exists() || dest.length() == 0L) {
+                        dest.delete()
+                        return@runCatching null
+                    }
+                    val durationMs = AudioRecorderPlayer.extractDurationMs(dest.absolutePath)
+                    AudioAttachment(id, meta.id, page.id, displayName, dest.absolutePath, durationMs, System.currentTimeMillis())
                 }.getOrNull()
-            } ?: return@launch
-            repository.addAudioAttachment(attachment)
-            _uiState.update { it.copy(audioAttachments = listOf(attachment) + it.audioAttachments, statusMessage = "Audio attached") }
+            } ?: run {
+                _uiState.update { it.copy(statusMessage = "Could not import audio file") }
+                return@launch
+            }
+            withContext(Dispatchers.IO) { repository.addAudioAttachment(attachment) }
+            _uiState.update {
+                it.copy(
+                    audioAttachments = listOf(attachment) + it.audioAttachments,
+                    statusMessage = "Added audio \"${attachment.title}\"",
+                )
+            }
         }
     }
 
     fun playOrStopAudio(audio: AudioAttachment) {
         if (_uiState.value.playingAudioId == audio.id) {
-            audioEngine.stopPlayback()
-            _uiState.update { it.copy(playingAudioId = null) }
-        } else {
-            _uiState.update { it.copy(playingAudioId = audio.id) }
-            audioEngine.play(audio.filePath, speed = _uiState.value.audioPlaybackSpeed) {
-                _uiState.update { it.copy(playingAudioId = null) }
+            stopAudioPlayback()
+            return
+        }
+        viewModelScope.launch {
+            val syncs = withContext(Dispatchers.IO) { repository.getAudioSyncsForAudio(audio.id) }
+            val syncMap = syncs.associate { it.strokeId to it.offsetMs }
+            val speed = _uiState.value.audioPlaybackSpeed
+            val started = audioEngine.play(audio.filePath, seekMs = 0, speed = speed) {
+                audioTickerJob?.cancel()
+                _uiState.update {
+                    it.copy(
+                        playingAudioId = null,
+                        audioPaused = false,
+                        audioPositionMs = 0L,
+                        activeAudioSyncMap = emptyMap(),
+                    )
+                }
+            }
+            if (started) {
+                val dur = audioEngine.durationMs().takeIf { it > 0L } ?: audio.durationMs
+                if (dur > 0L && audio.durationMs == 0L) {
+                    launch(Dispatchers.IO) { repository.updateAudioDuration(audio.id, dur) }
+                }
+                _uiState.update { st ->
+                    st.copy(
+                        playingAudioId = audio.id,
+                        audioPaused = false,
+                        audioPositionMs = 0L,
+                        audioDurationMs = dur,
+                        activeAudioSyncMap = syncMap,
+                        audioAttachments = st.audioAttachments.map { if (it.id == audio.id && it.durationMs == 0L) it.copy(durationMs = dur) else it },
+                    )
+                }
+                startAudioTicker()
+            } else {
+                _uiState.update { it.copy(statusMessage = "Unable to play audio clip") }
             }
         }
     }
 
+    fun togglePauseResumeAudio() {
+        val activeId = _uiState.value.playingAudioId ?: return
+        if (audioEngine.isPaused) {
+            if (audioEngine.resume()) {
+                _uiState.update { it.copy(audioPaused = false) }
+                startAudioTicker()
+            }
+        } else {
+            if (audioEngine.pause()) {
+                _uiState.update { it.copy(audioPaused = true, audioPositionMs = audioEngine.currentPositionMs()) }
+            } else {
+                val clip = _uiState.value.audioAttachments.firstOrNull { it.id == activeId }
+                if (clip != null) playOrStopAudio(clip)
+            }
+        }
+    }
+
+    fun seekAudio(positionMs: Long) {
+        if (_uiState.value.playingAudioId == null) return
+        val maxDur = _uiState.value.audioDurationMs.coerceAtLeast(audioEngine.durationMs()).coerceAtLeast(1000L)
+        val clamped = positionMs.coerceIn(0L, maxDur)
+        audioEngine.seekTo(clamped.toInt())
+        _uiState.update { it.copy(audioPositionMs = clamped) }
+    }
+
+    fun skipAudioBy(deltaMs: Long) {
+        if (_uiState.value.playingAudioId == null) return
+        val cur = audioEngine.currentPositionMs().takeIf { it > 0L } ?: _uiState.value.audioPositionMs
+        seekAudio(cur + deltaMs)
+    }
+
+    fun setAudioSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.5f)
+        audioEngine.setPlaybackSpeed(clamped)
+        _uiState.update { it.copy(audioPlaybackSpeed = clamped) }
+        viewModelScope.launch { preferences.setAudioPlaybackSpeed(clamped) }
+    }
+
     fun cyclePlaybackSpeed() {
-        val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+        val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
         val cur = _uiState.value.audioPlaybackSpeed
-        val next = speeds[(speeds.indexOf(cur) + 1) % speeds.size]
-        audioEngine.setPlaybackSpeed(next)
-        _uiState.update { it.copy(audioPlaybackSpeed = next) }
+        val idx = speeds.indexOfFirst { kotlin.math.abs(it - cur) < 0.05f }.coerceAtLeast(0)
+        setAudioSpeed(speeds[(idx + 1) % speeds.size])
+    }
+
+    fun toggleAudioInkSync() {
+        val next = !_uiState.value.settings.audioInkSyncEnabled
+        viewModelScope.launch { preferences.setAudioInkSyncEnabled(next) }
+    }
+
+    fun renameAudio(audio: AudioAttachment, newTitle: String) {
+        val trimmed = newTitle.trim().ifEmpty { audio.title }
+        _uiState.update { st ->
+            st.copy(audioAttachments = st.audioAttachments.map { if (it.id == audio.id) it.copy(title = trimmed) else it })
+        }
+        viewModelScope.launch(Dispatchers.IO) { repository.renameAudioAttachment(audio.id, trimmed) }
+    }
+
+    fun stopAudioPlayback() {
+        audioTickerJob?.cancel()
+        audioEngine.stopPlayback()
+        _uiState.update {
+            it.copy(
+                playingAudioId = null,
+                audioPaused = false,
+                audioPositionMs = 0L,
+                audioDurationMs = 0L,
+                activeAudioSyncMap = emptyMap(),
+            )
+        }
     }
 
     fun deleteAudio(audio: AudioAttachment) {
         val wasPlaying = _uiState.value.playingAudioId == audio.id
-        if (wasPlaying) audioEngine.stopPlayback()
+        if (wasPlaying) stopAudioPlayback()
         _uiState.update {
             it.copy(
                 audioAttachments = it.audioAttachments.filterNot { a -> a.id == audio.id },
-                playingAudioId = if (wasPlaying) null else it.playingAudioId,
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1681,19 +1884,105 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    // Outlines & Bookmarks & Page Actions
+    // Outlines, AI Outline, Quick Annotations, Bookmarks & Full Page Management
     fun addOutlineForCurrentPage(title: String) {
-        val meta = _uiState.value.noteMeta ?: return
         val page = _uiState.value.currentPage ?: return
+        addOutlineForPage(page.id, title)
+    }
+
+    fun addOutlineForPage(pageId: String, title: String) {
+        val meta = _uiState.value.noteMeta ?: return
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            val entry = withContext(Dispatchers.IO) { repository.addOutline(meta.id, page.id, title) }
-            _uiState.update { it.copy(outlines = it.outlines + entry) }
+            val entry = withContext(Dispatchers.IO) { repository.addOutline(meta.id, pageId, trimmed) }
+            _uiState.update { it.copy(outlines = it.outlines + entry, statusMessage = "Added to outline") }
+        }
+    }
+
+    fun generateAiOutline() {
+        val st = _uiState.value
+        val meta = st.noteMeta ?: return
+        if (st.outlineGenerating || st.pages.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(outlineGenerating = true) }
+            val entries = withContext(Dispatchers.IO) {
+                val pageTexts = st.pages.mapIndexed { idx, page ->
+                    val sb = StringBuilder()
+                    val pdfPath = page.resolvedPdfPath(meta.pdfFilePath)
+                    if (pdfPath.isNotBlank() && page.pdfPageIndex >= 0) {
+                        val key = "$pdfPath#${page.pdfPageIndex}"
+                        val pdfTxt = pdfTextCache[key] ?: PdfDocumentEngine.extractPageText(context, File(pdfPath), page.pdfPageIndex)
+                            .also { pdfTextCache[key] = it }
+                        if (pdfTxt.isNotBlank()) sb.append(pdfTxt).append('\n')
+                    }
+                    st.richElementsByPage[page.id]?.textBoxes?.forEach { tb ->
+                        if (tb.text.isNotBlank() && tb.attachmentFilePath.isBlank()) sb.append(tb.text).append('\n')
+                    }
+                    st.richElementsByPage[page.id]?.quotes?.forEach { q ->
+                        if (q.quotedText.isNotBlank()) sb.append(q.quotedText).append('\n')
+                    }
+                    idx to sb.toString()
+                }
+                val embedded = if (meta.isPdfDocument && meta.pdfFilePath.isNotBlank()) {
+                    runCatching { PdfDocumentEngine.inspectPdf(context, File(meta.pdfFilePath)).outlines }.getOrDefault(emptyList())
+                } else emptyList()
+
+                val generated = AiAssistantService.generateOutline(
+                    noteTitle = meta.title,
+                    pageTexts = pageTexts,
+                    embeddedPdfOutlines = embedded,
+                    baseUrl = st.settings.aiBaseUrl,
+                    apiKey = st.settings.aiApiKey,
+                    model = st.settings.aiModel,
+                )
+                val outlineModels = generated.mapIndexed { order, (title, pIdx, level) ->
+                    val targetPageId = st.pages.getOrNull(pIdx.coerceIn(0, st.pages.lastIndex))?.id ?: st.pages.first().id
+                    OutlineEntry(
+                        id = UUID.randomUUID().toString(),
+                        noteId = meta.id,
+                        pageId = targetPageId,
+                        title = title,
+                        level = level,
+                        sortOrder = order,
+                        isAiGenerated = true,
+                    )
+                }
+                if (outlineModels.isNotEmpty()) {
+                    repository.replaceOutlines(meta.id, outlineModels)
+                }
+                outlineModels
+            }
+            _uiState.update {
+                it.copy(
+                    outlines = if (entries.isNotEmpty()) entries else it.outlines,
+                    outlineGenerating = false,
+                    statusMessage = if (entries.isNotEmpty()) "Generated ${entries.size} outline item(s)" else "No headings found to outline",
+                )
+            }
         }
     }
 
     fun deleteOutline(id: String) {
         _uiState.update { it.copy(outlines = it.outlines.filterNot { o -> o.id == id }) }
         viewModelScope.launch(Dispatchers.IO) { repository.deleteOutline(id) }
+    }
+
+    fun addQuickAnnotationForPage(pageId: String, text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        val quote = QuoteMarkupItem(
+            id = UUID.randomUUID().toString(),
+            pageId = pageId,
+            kind = QuoteMarkupKind.HIGHLIGHT,
+            colorArgb = 0x66FFEB3B,
+            rects = emptyList(),
+            quotedText = trimmed,
+            noteComment = "",
+            createdAt = System.currentTimeMillis(),
+        )
+        saveQuote(quote)
+        _uiState.update { it.copy(statusMessage = "Annotation added") }
     }
 
     fun toggleBookmark(pageId: String) {
@@ -1739,6 +2028,184 @@ class EditorViewModel @Inject constructor(
         }
     }
 
+    fun addPageWithTheme(theme: PaperTheme, onAdded: (Int) -> Unit = {}) {
+        val meta = _uiState.value.noteMeta ?: return
+        val afterIdx = _uiState.value.currentPageIndex
+        val template = _uiState.value.pages.getOrNull(afterIdx)
+        viewModelScope.launch {
+            val newPage = withContext(Dispatchers.IO) {
+                repository.addPage(meta.id, afterIdx, template, customTheme = theme)
+            } ?: return@launch
+            val updated = _uiState.value.pages.toMutableList()
+            val insertIdx = (afterIdx + 1).coerceIn(0, updated.size)
+            updated.add(insertIdx, newPage)
+            _uiState.update {
+                it.copy(
+                    pages = updated,
+                    currentPageIndex = insertIdx,
+                    statusMessage = "Added ${theme.style.displayName} page",
+                )
+            }
+            onAdded(insertIdx)
+        }
+    }
+
+    fun addImageUriAsPage(uri: Uri, onAdded: (Int) -> Unit = {}) {
+        val meta = _uiState.value.noteMeta ?: return
+        val afterIdx = _uiState.value.currentPageIndex
+        val layerId = _uiState.value.activeLayerId
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(context.filesDir, "images").apply { mkdirs() }
+                    val dest = File(dir, "imgpage_${UUID.randomUUID()}.jpg")
+                    context.contentResolver.openInputStream(uri)?.use { inp ->
+                        FileOutputStream(dest).use { out -> inp.copyTo(out) }
+                    } ?: return@runCatching null
+                    if (dest.length() == 0L) {
+                        dest.delete()
+                        return@runCatching null
+                    }
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(dest.absolutePath, opts)
+                    val nw = opts.outWidth.coerceAtLeast(1).toFloat()
+                    val nh = opts.outHeight.coerceAtLeast(1).toFloat()
+                    repository.insertImageAsPage(meta.id, afterIdx, dest.absolutePath, nw, nh, layerId)
+                }.getOrNull()
+            }
+            if (res == null) {
+                _uiState.update { it.copy(statusMessage = "Could not add photo as page") }
+                return@launch
+            }
+            val (newPage, imgItem) = res
+            val updated = _uiState.value.pages.toMutableList()
+            val insertIdx = (afterIdx + 1).coerceIn(0, updated.size)
+            updated.add(insertIdx, newPage)
+            _uiState.update {
+                it.copy(
+                    pages = updated,
+                    currentPageIndex = insertIdx,
+                    richElementsByPage = it.richElementsByPage + (newPage.id to PageRichElements(images = listOf(imgItem))),
+                    statusMessage = "Photo added as Page ${insertIdx + 1}",
+                )
+            }
+            onAdded(insertIdx)
+        }
+    }
+
+    fun addBitmapAsPage(bitmap: Bitmap, onAdded: (Int) -> Unit = {}) {
+        val meta = _uiState.value.noteMeta ?: run {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            return
+        }
+        val afterIdx = _uiState.value.currentPageIndex
+        val layerId = _uiState.value.activeLayerId
+        val nw = bitmap.width.coerceAtLeast(1).toFloat()
+        val nh = bitmap.height.coerceAtLeast(1).toFloat()
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                try {
+                    val dir = File(context.filesDir, "images").apply { mkdirs() }
+                    val dest = File(dir, "cam_${UUID.randomUUID()}.jpg")
+                    FileOutputStream(dest).use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out) }
+                    repository.insertImageAsPage(meta.id, afterIdx, dest.absolutePath, nw, nh, layerId)
+                } finally {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }
+            }
+            if (res == null) return@launch
+            val (newPage, imgItem) = res
+            val updated = _uiState.value.pages.toMutableList()
+            val insertIdx = (afterIdx + 1).coerceIn(0, updated.size)
+            updated.add(insertIdx, newPage)
+            _uiState.update {
+                it.copy(
+                    pages = updated,
+                    currentPageIndex = insertIdx,
+                    richElementsByPage = it.richElementsByPage + (newPage.id to PageRichElements(images = listOf(imgItem))),
+                    statusMessage = "Camera photo added as Page ${insertIdx + 1}",
+                )
+            }
+            onAdded(insertIdx)
+        }
+    }
+
+    fun preparePdfForPageRangePicker(uri: Uri) {
+        viewModelScope.launch {
+            val prepared = withContext(Dispatchers.IO) {
+                runCatching {
+                    val name = context.contentResolver.query(
+                        uri,
+                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null,
+                    )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                        ?: "Document.pdf"
+                    val dir = File(context.filesDir, "pdfs").apply { mkdirs() }
+                    val dest = File(dir, "${UUID.randomUUID()}.pdf")
+                    context.contentResolver.openInputStream(uri)?.use { inp ->
+                        FileOutputStream(dest).use { out -> inp.copyTo(out) }
+                    } ?: return@runCatching null
+                    val info = PdfDocumentEngine.inspectPdf(context, dest)
+                    if (info.pageCount <= 0) {
+                        dest.delete()
+                        return@runCatching null
+                    }
+                    PendingImportedFile(dest, name, "application/pdf", true, info.pageCount)
+                }.getOrNull()
+            }
+            if (prepared != null) {
+                _uiState.update { it.copy(pendingPdfPagePicker = prepared) }
+            } else {
+                _uiState.update { it.copy(statusMessage = "Could not open selected PDF") }
+            }
+        }
+    }
+
+    fun dismissPdfPageRangePicker() {
+        _uiState.update { it.copy(pendingPdfPagePicker = null) }
+    }
+
+    fun importEntirePdfUri(uri: Uri, onImported: (Int) -> Unit = {}) {
+        viewModelScope.launch {
+            val file = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(context.filesDir, "pdfs").apply { mkdirs() }
+                    val dest = File(dir, "${UUID.randomUUID()}.pdf")
+                    context.contentResolver.openInputStream(uri)?.use { inp ->
+                        FileOutputStream(dest).use { out -> inp.copyTo(out) }
+                    } ?: return@runCatching null
+                    dest
+                }.getOrNull()
+            }
+            if (file != null) {
+                importPdfFilePagesIntoCurrentNote(file, selectedZeroBasedIndices = null, onImported = onImported)
+            } else {
+                _uiState.update { it.copy(statusMessage = "Could not import PDF") }
+            }
+        }
+    }
+
+    fun reorderPages(orderedPageIds: List<String>) {
+        val meta = _uiState.value.noteMeta ?: return
+        val currentMap = _uiState.value.pages.associateBy { it.id }
+        val activePageId = _uiState.value.currentPage?.id
+        val reordered = orderedPageIds.mapNotNull { currentMap[it] }
+        if (reordered.size != _uiState.value.pages.size) return
+        val newActiveIdx = reordered.indexOfFirst { it.id == activePageId }.coerceAtLeast(0)
+        _uiState.update {
+            it.copy(
+                pages = reordered,
+                currentPageIndex = newActiveIdx,
+                statusMessage = "Pages reordered",
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.reorderPages(meta.id, orderedPageIds)
+        }
+    }
+
     fun duplicatePage(pageId: String) {
         val meta = _uiState.value.noteMeta ?: return
         viewModelScope.launch {
@@ -1756,7 +2223,27 @@ class EditorViewModel @Inject constructor(
                     pages = updated,
                     initialStrokesByPage = st.initialStrokesByPage + (result.page.id to decodedStrokes),
                     richElementsByPage = st.richElementsByPage + (result.page.id to result.richElements),
+                    loadVersion = st.loadVersion + 1,
                 )
+            }
+        }
+    }
+
+    fun batchDuplicatePages(pageIds: List<String>) {
+        val meta = _uiState.value.noteMeta ?: return
+        if (pageIds.isEmpty()) return
+        viewModelScope.launch {
+            val added = withContext(Dispatchers.IO) {
+                repository.pastePagesFromNote(
+                    targetNoteId = meta.id,
+                    afterPageIndex = _uiState.value.currentPageIndex,
+                    sourceNoteId = meta.id,
+                    sourcePageIds = pageIds,
+                )
+            }
+            if (added.isNotEmpty()) {
+                _uiState.update { it.copy(statusMessage = "Duplicated ${added.size} page(s)") }
+                loadNote(meta.id, forceReload = true)
             }
         }
     }
@@ -1776,16 +2263,155 @@ class EditorViewModel @Inject constructor(
     }
 
     fun deletePage(pageId: String) {
+        movePagesToTrash(setOf(pageId))
+    }
+
+    fun movePagesToTrash(pageIds: Set<String>) {
         val meta = _uiState.value.noteMeta ?: return
+        if (pageIds.isEmpty()) return
         viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) { repository.deletePage(meta.id, pageId) }
-            if (!ok) return@launch
+            val moved = withContext(Dispatchers.IO) { repository.movePagesToTrash(meta.id, pageIds) }
+            if (moved.isEmpty()) {
+                _uiState.update { it.copy(statusMessage = "A note must keep at least 1 page") }
+                return@launch
+            }
+            val movedSet = moved.toSet()
             _uiState.update { state ->
-                val remaining = state.pages.filter { it.id != pageId }
+                val remaining = state.pages.filter { it.id !in movedSet }
                 state.copy(
                     pages = remaining,
                     currentPageIndex = state.currentPageIndex.coerceIn(0, (remaining.size - 1).coerceAtLeast(0)),
+                    statusMessage = "Moved ${moved.size} page(s) to Trash",
                 )
+            }
+        }
+    }
+
+    fun restorePageFromTrash(pageId: String) {
+        val meta = _uiState.value.noteMeta ?: return
+        viewModelScope.launch {
+            val restored = withContext(Dispatchers.IO) { repository.restorePageFromTrash(pageId) }
+            if (restored != null) {
+                _uiState.update { it.copy(statusMessage = "Page restored") }
+                loadNote(meta.id, forceReload = true)
+            }
+        }
+    }
+
+    fun deleteTrashedPagePermanently(pageId: String) {
+        val meta = _uiState.value.noteMeta ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deletePagePermanently(meta.id, pageId)
+            _uiState.update { it.copy(statusMessage = "Page deleted permanently") }
+        }
+    }
+
+    fun emptyTrashedPages() {
+        val meta = _uiState.value.noteMeta ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.emptyTrashedPagesForNote(meta.id)
+            _uiState.update { it.copy(statusMessage = "Page trash emptied") }
+        }
+    }
+
+    fun copyPagesToClipboard(pageIds: List<String>) {
+        val meta = _uiState.value.noteMeta ?: return
+        if (pageIds.isEmpty()) return
+        com.fossnotes.core.model.PageClipboardStore.setPages(meta.id, pageIds)
+        _uiState.update { it.copy(statusMessage = "Copied ${pageIds.size} page(s) — paste in this or any other note") }
+    }
+
+    fun pasteCopiedPages(onPasted: (Int) -> Unit = {}) {
+        val meta = _uiState.value.noteMeta ?: return
+        val srcNoteId = com.fossnotes.core.model.PageClipboardStore.sourceNoteId ?: return
+        val srcPageIds = com.fossnotes.core.model.PageClipboardStore.copiedPageIds
+        if (srcPageIds.isEmpty()) return
+        val afterIdx = _uiState.value.currentPageIndex
+        viewModelScope.launch {
+            val pasted = withContext(Dispatchers.IO) {
+                repository.pastePagesFromNote(
+                    targetNoteId = meta.id,
+                    afterPageIndex = afterIdx,
+                    sourceNoteId = srcNoteId,
+                    sourcePageIds = srcPageIds,
+                )
+            }
+            if (pasted.isNotEmpty()) {
+                _uiState.update { it.copy(statusMessage = "Pasted ${pasted.size} page(s)") }
+                loadNote(meta.id, forceReload = true)
+                onPasted((afterIdx + 1).coerceAtLeast(0))
+            } else {
+                _uiState.update { it.copy(statusMessage = "Could not paste copied pages") }
+            }
+        }
+    }
+
+    fun splitPagesToNewNote(
+        pageIds: List<String>,
+        newTitle: String,
+        removeOriginals: Boolean,
+        onCreated: (NoteMeta) -> Unit = {},
+    ) {
+        val meta = _uiState.value.noteMeta ?: return
+        if (pageIds.isEmpty()) return
+        viewModelScope.launch {
+            val newMeta = withContext(Dispatchers.IO) {
+                repository.splitPagesToNewNote(meta.id, pageIds, newTitle, removeOriginals)
+            }
+            if (newMeta != null) {
+                if (removeOriginals) {
+                    val movedSet = pageIds.toSet()
+                    _uiState.update { st ->
+                        val rem = st.pages.filter { it.id !in movedSet }
+                        st.copy(
+                            pages = if (rem.isNotEmpty()) rem else st.pages,
+                            currentPageIndex = st.currentPageIndex.coerceIn(0, (rem.size - 1).coerceAtLeast(0)),
+                            statusMessage = "Split into \"${newMeta.title}\"",
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(statusMessage = "Created \"${newMeta.title}\" (${newMeta.totalPagesCount}P)") }
+                }
+                onCreated(newMeta)
+            } else {
+                _uiState.update { it.copy(statusMessage = "Split failed") }
+            }
+        }
+    }
+
+    fun mergeNotesIntoCurrent(sourceNoteIds: List<String>, onMerged: () -> Unit = {}) {
+        val meta = _uiState.value.noteMeta ?: return
+        if (sourceNoteIds.isEmpty()) return
+        viewModelScope.launch {
+            val totalAdded = withContext(Dispatchers.IO) {
+                var count = 0
+                for (srcId in sourceNoteIds) {
+                    count += repository.mergeNoteIntoNote(meta.id, srcId, null).size
+                }
+                count
+            }
+            if (totalAdded > 0) {
+                _uiState.update { it.copy(statusMessage = "Merged $totalAdded page(s) into note") }
+                loadNote(meta.id, forceReload = true)
+                onMerged()
+            } else {
+                _uiState.update { it.copy(statusMessage = "No pages merged") }
+            }
+        }
+    }
+
+    fun mergeNotesIntoNewNote(otherNoteIds: List<String>, newTitle: String) {
+        val meta = _uiState.value.noteMeta ?: return
+        val allIds = listOf(meta.id) + otherNoteIds.filter { it != meta.id }
+        viewModelScope.launch {
+            val merged = withContext(Dispatchers.IO) {
+                repository.mergeNotesIntoNewNote(allIds, newTitle)
+            }
+            if (merged != null) {
+                _uiState.update { it.copy(statusMessage = "Created merged note \"${merged.title}\"") }
+                loadNote(merged.id, forceReload = true)
+            } else {
+                _uiState.update { it.copy(statusMessage = "Merge failed") }
             }
         }
     }

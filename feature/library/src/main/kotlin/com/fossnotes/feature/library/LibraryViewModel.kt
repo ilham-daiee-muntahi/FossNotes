@@ -10,6 +10,7 @@ import com.fossnotes.core.database.EditorSettings
 import com.fossnotes.core.database.LoadedNoteBundle
 import com.fossnotes.core.database.NoteRepository
 import com.fossnotes.core.database.StrokeEntity
+import com.fossnotes.core.database.TrashedPageEntry
 import com.fossnotes.core.model.AddPageMode
 import com.fossnotes.core.model.AppDisplayTheme
 import com.fossnotes.core.model.Folder
@@ -67,6 +68,7 @@ data class LibraryUiState(
     val selectedLabelId: String? = null,
     val folders: List<Folder> = emptyList(),
     val notes: List<NoteMeta> = emptyList(),
+    val trashedPages: List<TrashedPageEntry> = emptyList(),
     val allFolders: List<Folder> = emptyList(),
     val labels: List<Label> = emptyList(),
     val searchQuery: String = "",
@@ -180,16 +182,25 @@ class LibraryViewModel @Inject constructor(
         val statusMessage: String?,
     )
 
+    private val extrasFlow = combine(
+        repository.observeAllActiveFolders(),
+        repository.observeLabels(),
+        repository.observeAllTrashedPages(),
+    ) { allFolders, labels, trashedPages ->
+        Triple(allFolders, labels, trashedPages)
+    }
+
     val uiState: StateFlow<LibraryUiState> = combine(
         navFlow,
         foldersFlow,
         notesFlow,
-        combine(repository.observeAllActiveFolders(), repository.observeLabels()) { f, l -> f to l },
+        extrasFlow,
         metaFlow,
-    ) { base, folders, notes, (allFolders, labels), meta ->
+    ) { base, folders, notes, (allFolders, labels, trashedPages), meta ->
         base.copy(
             folders = folders,
             notes = notes,
+            trashedPages = trashedPages,
             allFolders = allFolders,
             labels = labels,
             isGridMode = meta.isGridMode,
@@ -202,6 +213,10 @@ class LibraryViewModel @Inject constructor(
 
     fun clearStatusMessage() {
         statusMessage.value = null
+    }
+
+    fun showMessage(msg: String) {
+        statusMessage.value = msg
     }
 
     fun refreshStorageStats() {
@@ -243,6 +258,22 @@ class LibraryViewModel @Inject constructor(
             section.value = LibrarySection.ALL
         }
         folderStack.value = folderStack.value + folder
+        searchQuery.value = ""
+    }
+
+    /** Builds the full ancestor breadcrumb stack when jumping directly to a nested folder from the drawer. */
+    fun openFolderFromDrawer(folder: Folder) {
+        val byId = uiState.value.allFolders.associateBy { it.id }
+        val chain = ArrayList<Folder>()
+        val visited = HashSet<String>()
+        var cur: Folder? = folder
+        while (cur != null && visited.add(cur.id)) {
+            chain.add(cur)
+            cur = cur.parentId?.let { byId[it] }
+        }
+        chain.reverse()
+        section.value = LibrarySection.FOLDERS
+        folderStack.value = chain
         searchQuery.value = ""
     }
 
@@ -608,8 +639,28 @@ class LibraryViewModel @Inject constructor(
     fun moveFolderToTrash(id: String) = viewModelScope.launch { repository.setFolderTrash(id, true) }
     fun restoreFolder(id: String) = viewModelScope.launch { repository.setFolderTrash(id, false) }
     fun deleteFolderForever(id: String) = viewModelScope.launch { repository.deleteFolderPermanently(id) }
+    fun restoreTrashedPage(pageId: String) = viewModelScope.launch {
+        val restored = withContext(Dispatchers.IO) { repository.restorePageFromTrash(pageId) }
+        if (restored != null) {
+            refreshStorageStats()
+            statusMessage.value = "Page restored to note"
+        }
+    }
+
+    fun deleteTrashedPageForever(noteId: String, pageId: String) = viewModelScope.launch {
+        withContext(Dispatchers.IO) { repository.deletePagePermanently(noteId, pageId) }
+        refreshStorageStats()
+        statusMessage.value = "Deleted page permanently"
+    }
+
     fun emptyTrash() = viewModelScope.launch {
-        repository.emptyTrash()
+        val trashedPagesSnap = uiState.value.trashedPages
+        withContext(Dispatchers.IO) {
+            repository.emptyTrash()
+            trashedPagesSnap.forEach { entry ->
+                repository.deletePagePermanently(entry.page.noteId, entry.page.id)
+            }
+        }
         refreshStorageStats()
         statusMessage.value = "Trash emptied"
     }

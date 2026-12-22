@@ -91,6 +91,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -116,6 +117,7 @@ import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.fossnotes.core.database.TrashedPageEntry
 import com.fossnotes.core.designsystem.NoteinIcons
 import com.fossnotes.core.designsystem.NoteinTheme
 import com.fossnotes.core.model.Folder
@@ -126,7 +128,9 @@ import com.fossnotes.core.model.PaperOrientation
 import com.fossnotes.core.model.PaperSpec
 import com.fossnotes.core.model.PaperStyle
 import com.fossnotes.core.model.PaperTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -149,6 +153,7 @@ fun BookshelfScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var drawerTab by remember { mutableIntStateOf(0) } // 0 = Browse, 1 = Folders, 2 = Labels
+    var trashTab by remember { mutableIntStateOf(0) } // 0 = Notes & Folders, 1 = Deleted Pages
     var showCreateMenuSheet by remember { mutableStateOf(false) }
     var showStandardNoteDialog by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
@@ -162,7 +167,7 @@ fun BookshelfScreen(
     var renameTargetFolder by remember { mutableStateOf<Folder?>(null) }
     var moveTargetNote by remember { mutableStateOf<NoteMeta?>(null) }
     var labelTargetNote by remember { mutableStateOf<NoteMeta?>(null) }
-    var pendingScanFile by remember { mutableStateOf<File?>(null) }
+    var pendingScanFilePath by rememberSaveable { mutableStateOf<String?>(null) }
     var showEmptyTrashDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.statusMessage) {
@@ -174,6 +179,7 @@ fun BookshelfScreen(
     LaunchedEffect(state.section) {
         selectedNoteIds = emptySet()
         selectionMode = false
+        if (state.section != LibrarySection.TRASH) trashTab = 0
     }
 
     val importDocumentLauncher = rememberLauncherForActivityResult(
@@ -191,7 +197,9 @@ fun BookshelfScreen(
     val scanDocLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture(),
     ) { success ->
-        val file = pendingScanFile
+        val path = pendingScanFilePath
+        pendingScanFilePath = null
+        val file = path?.let { File(it) }
         if (success && file != null && file.exists()) {
             viewModel.createScannedDocumentNote(file.absolutePath, onFossNotes)
         }
@@ -204,13 +212,14 @@ fun BookshelfScreen(
         }
         val activity = context as? FragmentActivity
         if (activity == null) {
-            onFossNotes(note.id)
+            viewModel.showMessage("Authentication unavailable — locked note cannot be opened")
             return
         }
         val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
         val canAuth = BiometricManager.from(activity).canAuthenticate(authenticators)
         if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
-            onFossNotes(note.id)
+            // Bug #9 fix: NEVER fall through and open a locked note when biometrics/PIN are unavailable
+            viewModel.showMessage("Set up a device screen lock (PIN/Biometric) to unlock \"${note.title}\"")
             return
         }
         val prompt = BiometricPrompt(
@@ -333,9 +342,7 @@ fun BookshelfScreen(
                                             .clip(CircleShape)
                                             .background(if (selected) colors.drawerSelectedItemBg else Color.Transparent)
                                             .clickable {
-                                                viewModel.selectSection(LibrarySection.FOLDERS)
-                                                viewModel.popToFolder(-1)
-                                                viewModel.openFolder(folder)
+                                                viewModel.openFolderFromDrawer(folder)
                                                 scope.launch { drawerState.close() }
                                             }
                                             .padding(horizontal = 18.dp),
@@ -689,7 +696,7 @@ fun BookshelfScreen(
                                 text = { Text("New Label", color = colors.textPrimary) },
                                 onClick = { showTopMoreMenu = false; showNewLabelDialog = true },
                             )
-                            if (state.section == LibrarySection.TRASH && (state.folders.isNotEmpty() || state.notes.isNotEmpty())) {
+                            if (state.section == LibrarySection.TRASH && (state.folders.isNotEmpty() || state.notes.isNotEmpty() || state.trashedPages.isNotEmpty())) {
                                 DropdownMenuItem(
                                     leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color(0xFFFF6B6B)) },
                                     text = { Text("Empty Trash", color = Color(0xFFFF6B6B)) },
@@ -785,35 +792,74 @@ fun BookshelfScreen(
                     }
                 }
 
-                // Full-width Segmented Type Filter Bar: All | PDF | Note | Folder
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 10.dp)
-                        .height(38.dp)
-                        .clip(CircleShape)
-                        .background(colors.segmentTrack)
-                        .padding(2.5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    LibraryItemTypeFilter.entries.forEach { filter ->
-                        val selected = state.typeFilter == filter
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clip(CircleShape)
-                                .background(if (selected) colors.segmentSelected else Color.Transparent)
-                                .clickable { viewModel.selectTypeFilter(filter) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = filter.displayName,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (selected) colors.textPrimary else colors.textPrimary.copy(alpha = 0.88f),
-                                maxLines = 1,
-                            )
+                // In Trash Bin: 2-tab switcher (Notes & Folders | Deleted Pages)
+                if (state.section == LibrarySection.TRASH) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 8.dp)
+                            .height(38.dp)
+                            .clip(CircleShape)
+                            .background(colors.segmentTrack)
+                            .padding(2.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val trashTabs = listOf(
+                            "Notes & Folders (${state.folders.size + state.notes.size})",
+                            "Deleted Pages (${state.trashedPages.size})",
+                        )
+                        trashTabs.forEachIndexed { idx, label ->
+                            val selected = trashTab == idx
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(if (selected) colors.segmentSelected else Color.Transparent)
+                                    .clickable { trashTab = idx },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (selected) colors.textPrimary else colors.textPrimary.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // Full-width Segmented Type Filter Bar: All | PDF | Note | Folder
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 10.dp)
+                            .height(38.dp)
+                            .clip(CircleShape)
+                            .background(colors.segmentTrack)
+                            .padding(2.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LibraryItemTypeFilter.entries.forEach { filter ->
+                            val selected = state.typeFilter == filter
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(if (selected) colors.segmentSelected else Color.Transparent)
+                                    .clickable { viewModel.selectTypeFilter(filter) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = filter.displayName,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (selected) colors.textPrimary else colors.textPrimary.copy(alpha = 0.88f),
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
@@ -888,7 +934,31 @@ fun BookshelfScreen(
                 val folders = state.filteredFolders
                 val notes = state.filteredNotes
 
-                if (folders.isEmpty() && notes.isEmpty()) {
+                if (state.section == LibrarySection.TRASH && trashTab == 1) {
+                    // Deleted Pages Trash Tab across all notes
+                    if (state.trashedPages.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("No deleted pages in Trash", style = MaterialTheme.typography.titleMedium, color = colors.textSecondary)
+                        }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            items(state.trashedPages, key = { "tp_${it.page.id}" }) { entry ->
+                                TrashedPageLibraryRow(
+                                    entry = entry,
+                                    onRestore = { viewModel.restoreTrashedPage(entry.page.id) },
+                                    onDeleteForever = { viewModel.deleteTrashedPageForever(entry.page.noteId, entry.page.id) },
+                                )
+                            }
+                        }
+                    }
+                } else if (folders.isEmpty() && notes.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -928,7 +998,11 @@ fun BookshelfScreen(
                             FolderCard(
                                 folder = folder,
                                 inTrash = state.section == LibrarySection.TRASH,
-                                onClick = { if (state.section != LibrarySection.TRASH) viewModel.openFolder(folder) },
+                                onClick = {
+                                    if (!selectionMode && state.section != LibrarySection.TRASH) {
+                                        viewModel.openFolder(folder)
+                                    }
+                                },
                                 onRename = { renameTargetFolder = folder },
                                 onTrash = { viewModel.moveFolderToTrash(folder.id) },
                                 onRestore = { viewModel.restoreFolder(folder.id) },
@@ -967,7 +1041,11 @@ fun BookshelfScreen(
                             FolderListRow(
                                 folder = folder,
                                 inTrash = state.section == LibrarySection.TRASH,
-                                onClick = { if (state.section != LibrarySection.TRASH) viewModel.openFolder(folder) },
+                                onClick = {
+                                    if (!selectionMode && state.section != LibrarySection.TRASH) {
+                                        viewModel.openFolder(folder)
+                                    }
+                                },
                                 onRename = { renameTargetFolder = folder },
                                 onTrash = { viewModel.moveFolderToTrash(folder.id) },
                                 onRestore = { viewModel.restoreFolder(folder.id) },
@@ -1100,7 +1178,7 @@ fun BookshelfScreen(
                     showCreateMenuSheet = false
                     val scanDir = File(context.filesDir, "scans").apply { mkdirs() }
                     val file = File(scanDir, "scan_${UUID.randomUUID()}.jpg")
-                    pendingScanFile = file
+                    pendingScanFilePath = file.absolutePath
                     runCatching {
                         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                         scanDocLauncher.launch(uri)
@@ -1453,6 +1531,83 @@ private fun FolderCard(
 }
 
 @Composable
+private fun TrashedPageLibraryRow(
+    entry: TrashedPageEntry,
+    onRestore: () -> Unit,
+    onDeleteForever: () -> Unit,
+) {
+    val colors = NoteinTheme.colors
+    var thumbBmp by remember(entry.page.thumbnailPath, entry.page.modifiedAt) {
+        mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
+    }
+    LaunchedEffect(entry.page.thumbnailPath, entry.page.modifiedAt) {
+        thumbBmp = if (entry.page.thumbnailPath.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val f = File(entry.page.thumbnailPath)
+                    if (!f.exists()) return@runCatching null
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                    BitmapFactory.decodeFile(f.absolutePath, opts)?.asImageBitmap()
+                }.getOrNull()
+            }
+        } else null
+    }
+    val dateLabel = remember(entry.page.trashedAt) {
+        if (entry.page.trashedAt > 0L) {
+            SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(entry.page.trashedAt))
+        } else ""
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surfaceCard,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(42.dp)
+                    .height(56.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(entry.page.paperTheme.backgroundColorArgb))
+                    .border(1.dp, colors.pillBorder, RoundedCornerShape(6.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                val bmp = thumbBmp
+                if (bmp != null) {
+                    Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                } else {
+                    Icon(Icons.Default.Description, null, tint = Color.Gray, modifier = Modifier.size(18.dp))
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                val pageNum = if (entry.page.deletedFromIndex >= 0) "Page ${entry.page.deletedFromIndex + 1}" else "Deleted Page"
+                Text(
+                    text = "${entry.noteTitle} · $pageNum",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (dateLabel.isNotBlank()) {
+                    Text("Deleted $dateLabel", fontSize = 12.sp, color = colors.textSecondary)
+                }
+            }
+            IconButton(onClick = onRestore) {
+                Icon(Icons.Default.RestoreFromTrash, contentDescription = "Restore page", tint = colors.accentBlue)
+            }
+            IconButton(onClick = onDeleteForever) {
+                Icon(Icons.Default.Delete, contentDescription = "Delete page forever", tint = Color(0xFFFF6B6B))
+            }
+        }
+    }
+}
+
+@Composable
 private fun NoteCard(
     note: NoteMeta,
     inTrash: Boolean,
@@ -1470,9 +1625,19 @@ private fun NoteCard(
 ) {
     val colors = NoteinTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
-    val thumbBitmap = remember(note.thumbnailPath) {
-        if (note.thumbnailPath.isNotEmpty() && File(note.thumbnailPath).exists()) {
-            BitmapFactory.decodeFile(note.thumbnailPath)?.asImageBitmap()
+    var thumbBitmap by remember(note.thumbnailPath, note.modifiedAt) {
+        mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
+    }
+    LaunchedEffect(note.thumbnailPath, note.modifiedAt) {
+        thumbBitmap = if (note.thumbnailPath.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val f = File(note.thumbnailPath)
+                    if (!f.exists()) return@runCatching null
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                    BitmapFactory.decodeFile(f.absolutePath, opts)?.asImageBitmap()
+                }.getOrNull()
+            }
         } else {
             null
         }
@@ -1500,10 +1665,11 @@ private fun NoteCard(
                     .clip(RoundedCornerShape(6.dp)),
                 contentAlignment = Alignment.Center,
             ) {
+                val loadedThumb = thumbBitmap
                 when {
-                    thumbBitmap != null && !note.isLocked -> {
+                    loadedThumb != null && !note.isLocked -> {
                         Image(
-                            bitmap = thumbBitmap,
+                            bitmap = loadedThumb,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),

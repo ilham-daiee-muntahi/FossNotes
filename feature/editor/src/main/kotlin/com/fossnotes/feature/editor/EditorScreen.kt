@@ -15,7 +15,10 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -119,12 +122,15 @@ import com.fossnotes.core.designsystem.NoteinIcons
 import com.fossnotes.core.designsystem.NoteinTheme
 import com.fossnotes.core.designsystem.StrokeWidthSlider
 import com.fossnotes.core.model.AddPageMode
+import com.fossnotes.core.model.AudioAttachment
 import com.fossnotes.core.model.CanvasClipboardPayload
 import com.fossnotes.core.model.CanvasClipboardStore
 import com.fossnotes.core.model.DualLinkItem
 import com.fossnotes.core.model.EraserMode
+import com.fossnotes.core.model.ExportScope
 import com.fossnotes.core.model.ImageItem
 import com.fossnotes.core.model.PageNumberPosition
+import com.fossnotes.core.model.PaperTheme
 import com.fossnotes.core.model.QuoteMarkupItem
 import com.fossnotes.core.model.QuoteMarkupKind
 import com.fossnotes.core.model.Rect2D
@@ -211,7 +217,12 @@ fun EditorScreen(
     var showTableGridPicker by remember { mutableStateOf(false) }
     var showStickerPicker by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
+    var exportSinglePageIndex by remember { mutableStateOf<Int?>(null) }
     var showTemplateDialog by remember { mutableStateOf(false) }
+    var showAddPageMenu by remember { mutableStateOf(false) }
+    var showAddPageStudioDialog by remember { mutableStateOf(false) }
+    var splitTargetPageIds by remember { mutableStateOf<List<String>?>(null) }
+    var showMergeNotesDialog by remember { mutableStateOf(false) }
     var showMarginsDialog by remember { mutableStateOf(false) }
     var showWordStudyDialog by remember { mutableStateOf(false) }
     var showAiSheet by remember { mutableStateOf(false) }
@@ -238,6 +249,78 @@ fun EditorScreen(
     var selectedRichId by remember { mutableStateOf<String?>(null) }
     var selectedRichBounds by remember { mutableStateOf<android.graphics.RectF?>(null) }
     var showTableMoveTooltip by remember { mutableStateOf(false) }
+
+    fun shareAudioFile(audio: AudioAttachment) {
+        val file = File(audio.filePath)
+        if (!file.exists()) {
+            viewModel.showStatusMessage("Audio file not found")
+            return
+        }
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "audio/*"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, audio.title)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Share Audio"))
+        }.onFailure {
+            viewModel.showStatusMessage("Unable to share audio")
+        }
+    }
+
+    fun openOtherNoteWithLockCheck(targetNoteId: String, title: String, onAllowed: () -> Unit) {
+        if (!viewModel.isNoteLocked(targetNoteId)) {
+            onAllowed()
+            return
+        }
+        val activity = context as? FragmentActivity
+        if (activity == null) {
+            viewModel.showStatusMessage("Unlock this note from Library first")
+            return
+        }
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        val canAuth = BiometricManager.from(activity).canAuthenticate(authenticators)
+        if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
+            viewModel.showStatusMessage("Set up a device screen lock to open locked notes")
+            return
+        }
+        val prompt = BiometricPrompt(
+            activity,
+            ContextCompat.getMainExecutor(activity),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    onAllowed()
+                }
+            },
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock \"$title\"")
+            .setSubtitle("Authenticate to open locked note")
+            .setAllowedAuthenticators(authenticators)
+            .build()
+        prompt.authenticate(info)
+    }
+
+    // Push live Audio-Synced Ink Replay playhead state into FossNotesCanvasView
+    LaunchedEffect(
+        state.playingAudioId,
+        state.audioPositionMs,
+        state.activeAudioSyncMap,
+        state.settings.audioInkSyncEnabled,
+    ) {
+        val activeSync = if (
+            state.playingAudioId != null &&
+            state.settings.audioInkSyncEnabled &&
+            state.activeAudioSyncMap.isNotEmpty()
+        ) {
+            state.activeAudioSyncMap
+        } else {
+            null
+        }
+        canvasRef?.setAudioReplayState(activeSync, state.audioPositionMs)
+    }
 
     // Capture outgoing page thumbnail on page switch & auto-fade page indicator pill
     LaunchedEffect(state.currentPageIndex, state.pages.size) {
@@ -283,6 +366,24 @@ fun EditorScreen(
                 },
             )
         }
+    }
+    val addPhotoAsPageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        uri?.let {
+            viewModel.addImageUriAsPage(it) { idx -> canvasRef?.jumpToPage(idx) }
+        }
+    }
+    val addCameraAsPageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
+        if (bmp != null) {
+            viewModel.addBitmapAsPage(bmp) { idx -> canvasRef?.jumpToPage(idx) }
+        }
+    }
+    val pickPdfPagesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) viewModel.showStatusMessage("PDF not selected")
+        else viewModel.preparePdfForPageRangePicker(uri)
+    }
+    val addEntirePdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) viewModel.showStatusMessage("PDF not selected")
+        else viewModel.importEntirePdfUri(uri) { idx -> canvasRef?.jumpToPage(idx) }
     }
     val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) {
@@ -430,7 +531,10 @@ fun EditorScreen(
                                 )
                             }
                             IconButton(
-                                onClick = { showExportDialog = true },
+                                onClick = {
+                                    exportSinglePageIndex = null
+                                    showExportDialog = true
+                                },
                                 modifier = Modifier.size(38.dp),
                             ) {
                                 Icon(
@@ -481,11 +585,15 @@ fun EditorScreen(
                                 color = if (active) colors.surfaceBar else Color.Transparent,
                                 border = if (active) BorderStroke(0.5.dp, colors.pillBorder) else null,
                                 modifier = Modifier.clickable {
-                                    if (!active) viewModel.loadNote(tab.id)
+                                    if (!active) {
+                                        openOtherNoteWithLockCheck(tab.id, tab.title) {
+                                            viewModel.loadNote(tab.id)
+                                        }
+                                    }
                                 },
                             ) {
                                 Text(
-                                    text = tab.title,
+                                    text = if (tab.isLocked) "🔒 ${tab.title}" else tab.title,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     fontSize = 12.sp,
@@ -551,8 +659,12 @@ fun EditorScreen(
                                         else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
                                     ToolbarItemId.AUDIO_PLAYBACK -> {
-                                        overviewInitialTab = OverviewTab.AUDIO
-                                        showOverviewSheet = true
+                                        if (state.audioAttachments.size == 1 && state.playingAudioId == null) {
+                                            viewModel.playOrStopAudio(state.audioAttachments.first())
+                                        } else {
+                                            overviewInitialTab = OverviewTab.AUDIO
+                                            showOverviewSheet = true
+                                        }
                                     }
                                     ToolbarItemId.TABLE -> showTableGridPicker = true
                                     ToolbarItemId.RULER -> viewModel.toggleRuler()
@@ -771,13 +883,21 @@ fun EditorScreen(
                                                         longPressAnchor = LongPressAnchor(pageId, pageX, pageY, screenX, screenY)
                                                     }
 
+                                                    override fun onSyncedStrokeTapped(offsetMs: Long) {
+                                                        if (viewModel.uiState.value.playingAudioId != null) {
+                                                            viewModel.seekAudio(offsetMs)
+                                                        }
+                                                    }
+
                                                     override fun onDualLinkTapped(item: DualLinkItem) {
                                                         val currentState = viewModel.uiState.value
                                                         if (item.sourceNoteId == currentState.noteMeta?.id) {
                                                             val idx = currentState.pages.indexOfFirst { it.id == item.sourcePageId }
                                                             if (idx >= 0) view.jumpToPage(idx)
                                                         } else {
-                                                            viewModel.loadNote(item.sourceNoteId)
+                                                            openOtherNoteWithLockCheck(item.sourceNoteId, item.label.ifBlank { "Linked Note" }) {
+                                                                viewModel.loadNote(item.sourceNoteId)
+                                                            }
                                                         }
                                                     }
 
@@ -984,7 +1104,12 @@ fun EditorScreen(
                                     SplitScreenSecondaryPane(
                                         state = state,
                                         modifier = Modifier.weight(0.85f).fillMaxHeight(),
-                                        onSelectNote = viewModel::loadSplitSecondaryNote,
+                                        onSelectNote = { targetId ->
+                                            val title = state.openTabs.firstOrNull { it.id == targetId }?.title ?: "Note"
+                                            openOtherNoteWithLockCheck(targetId, title) {
+                                                viewModel.loadSplitSecondaryNote(targetId)
+                                            }
+                                        },
                                         onChangePage = viewModel::setSplitSecondaryPage,
                                         onDropSnipLink = { viewModel.dropPendingSnipAsBidiLink(intoSecondarySplit = true) },
                                         onClose = viewModel::toggleSplitScreen,
@@ -1292,42 +1417,44 @@ fun EditorScreen(
                     }
                 }
 
-                // Active Audio Recording / Playback Capsule
-                if (state.isRecordingAudio || state.playingAudioId != null) {
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = if (state.isRecordingAudio) Color(0xFFC62828) else colors.surfacePopover,
-                        border = if (!state.isRecordingAudio) BorderStroke(1.dp, colors.pillBorder) else null,
-                        shadowElevation = 6.dp,
+                // Draggable Floating Audio Recording / Playback Bar (with speed, scrubber, ink-sync & options)
+                if (state.isRecordingAudio) {
+                    FloatingAudioRecordingBar(
+                        elapsedMs = state.recordingElapsedMs,
+                        onStop = viewModel::toggleAudioRecording,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .navigationBarsPadding()
-                            .padding(bottom = 16.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (state.isRecordingAudio) {
-                                Text("● Recording (Syncing Ink)", color = Color.White, style = MaterialTheme.typography.labelLarge)
-                                TextButton(onClick = viewModel::toggleAudioRecording) {
-                                    Text("Stop", color = Color.White, fontWeight = FontWeight.Bold)
-                                }
-                            } else {
-                                Text("Playing Audio", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
-                                TextButton(onClick = viewModel::cyclePlaybackSpeed) {
-                                    Icon(Icons.Default.Speed, null, tint = colors.accentBlue, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("${state.audioPlaybackSpeed}x", color = colors.accentBlue)
-                                }
-                                IconButton(onClick = {
-                                    state.audioAttachments.firstOrNull { it.id == state.playingAudioId }?.let { viewModel.playOrStopAudio(it) }
-                                }) {
-                                    Icon(Icons.Default.Stop, contentDescription = "Stop playback", tint = colors.iconPrimary)
-                                }
-                            }
-                        }
+                            .padding(bottom = 18.dp),
+                    )
+                } else {
+                    state.playingAudio?.let { activeAudio ->
+                        FloatingAudioPlayerBar(
+                            audio = activeAudio,
+                            positionMs = state.audioPositionMs,
+                            durationMs = state.audioDurationMs,
+                            isPaused = state.audioPaused,
+                            speed = state.audioPlaybackSpeed,
+                            inkSyncEnabled = state.settings.audioInkSyncEnabled,
+                            hasSyncedStrokes = state.activeAudioSyncMap.isNotEmpty(),
+                            onTogglePlayPause = viewModel::togglePauseResumeAudio,
+                            onSeekTo = viewModel::seekAudio,
+                            onSkipBy = viewModel::skipAudioBy,
+                            onSelectSpeed = viewModel::setAudioSpeed,
+                            onToggleInkSync = viewModel::toggleAudioInkSync,
+                            onRename = { newName -> viewModel.renameAudio(activeAudio, newName) },
+                            onJumpToPage = {
+                                val idx = state.pages.indexOfFirst { it.id == activeAudio.pageId }
+                                if (idx >= 0) canvasRef?.jumpToPage(idx)
+                            },
+                            onShare = { shareAudioFile(activeAudio) },
+                            onDelete = { viewModel.deleteAudio(activeAudio) },
+                            onClose = viewModel::stopAudioPlayback,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                        )
                     }
                 }
 
@@ -1506,9 +1633,9 @@ fun EditorScreen(
                             .width(220.dp),
                     ) {
                         Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                            PopoverActionRow(NoteinIcons.Plus, "Add Page") {
+                            PopoverActionRow(NoteinIcons.Plus, "Add Page…") {
                                 showQuickAddMenu = false
-                                viewModel.addPage { idx -> canvasRef?.jumpToPage(idx) }
+                                showAddPageMenu = true
                             }
                             PopoverActionRow(Icons.Default.ContentCopy, "Duplicate Page") {
                                 showQuickAddMenu = false
@@ -1786,7 +1913,7 @@ fun EditorScreen(
         }
     }
 
-    // Page Overview Panel (Pages, Outlines, Annotations, Audio, Bookmarks + Search)
+    // Page Overview Panel (Pages w/ Drag-to-Reorder & Hold-and-Slide Multi-Select, Outlines + AI, Annotations, Audio Library, Bookmarks, Page Trash + Search)
     if (showOverviewSheet) {
         PageOverviewSheet(
             state = state,
@@ -1794,23 +1921,126 @@ fun EditorScreen(
             onDismiss = { showOverviewSheet = false },
             onRenameNote = { showRenameDialog = true },
             onJumpPage = { idx -> canvasRef?.jumpToPage(idx) },
-            onAddPage = { viewModel.addPage { idx -> canvasRef?.jumpToPage(idx) } },
+            onOpenAddPageMenu = { showAddPageMenu = true },
+            onReorderPages = viewModel::reorderPages,
             onDuplicatePage = viewModel::duplicatePage,
+            onBatchDuplicatePages = viewModel::batchDuplicatePages,
             onRotatePage = { pid -> viewModel.rotatePage(pid) { canvasRef?.invalidatePageVisual(pid) } },
             onToggleBookmark = viewModel::toggleBookmark,
-            onDeletePage = viewModel::deletePage,
+            onMovePagesToTrash = viewModel::movePagesToTrash,
+            onRestoreTrashedPage = viewModel::restorePageFromTrash,
+            onDeleteTrashedPageForever = viewModel::deleteTrashedPagePermanently,
+            onEmptyTrashedPages = viewModel::emptyTrashedPages,
+            onCopyPages = viewModel::copyPagesToClipboard,
+            onPasteCopiedPages = {
+                viewModel.pasteCopiedPages { idx -> canvasRef?.jumpToPage(idx) }
+            },
+            onOpenSplitPages = { ids -> splitTargetPageIds = ids },
+            onOpenMergeNotes = { showMergeNotesDialog = true },
+            onExportSinglePage = { idx ->
+                exportSinglePageIndex = idx
+                showExportDialog = true
+            },
             onBatchBookmark = viewModel::batchToggleBookmark,
-            onBatchDeletePages = viewModel::batchDeletePages,
-            onAddOutline = viewModel::addOutlineForCurrentPage,
+            onAddOutlineForPage = viewModel::addOutlineForPage,
+            onGenerateAiOutline = viewModel::generateAiOutline,
             onDeleteOutline = viewModel::deleteOutline,
+            onAddAnnotationForPage = viewModel::addQuickAnnotationForPage,
+            onDeleteQuote = viewModel::deleteQuote,
+            onDeleteTextBox = viewModel::deleteTextBox,
             onToggleRecordAudio = {
                 if (state.isRecordingAudio) viewModel.toggleAudioRecording()
                 else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             },
             onAttachAudio = { audioPickerLauncher.launch("audio/*") },
             onPlayAudio = viewModel::playOrStopAudio,
+            onRenameAudio = viewModel::renameAudio,
+            onShareAudio = ::shareAudioFile,
             onDeleteAudio = viewModel::deleteAudio,
             onSearchQueryChange = viewModel::searchInDocument,
+        )
+    }
+
+    // Add Page Menu Sheet (Paper Templates, Studio, Photo Library, Camera, Add Page from PDF, Add Entire PDF)
+    if (showAddPageMenu) {
+        AddPageMenuSheet(
+            currentTheme = state.currentPage?.paperTheme ?: PaperTheme.WHITE,
+            onDismiss = { showAddPageMenu = false },
+            onAddTemplatePage = { theme ->
+                viewModel.addPageWithTheme(theme) { idx -> canvasRef?.jumpToPage(idx) }
+            },
+            onOpenTemplateStudio = { showAddPageStudioDialog = true },
+            onAddFromPhotoLibrary = { addPhotoAsPageLauncher.launch("image/*") },
+            onAddFromCamera = { addCameraAsPageLauncher.launch(null) },
+            onAddPagesFromPdf = { pickPdfPagesLauncher.launch(arrayOf("application/pdf")) },
+            onAddEntirePdf = { addEntirePdfLauncher.launch(arrayOf("application/pdf")) },
+        )
+    }
+
+    // Paper Template Studio Dialog for Adding a Customized New Page
+    if (showAddPageStudioDialog) {
+        PaperTemplateStudioDialog(
+            title = "Add Custom Paper Page",
+            confirmLabel = "Add Page",
+            initialTheme = state.currentPage?.paperTheme ?: PaperTheme.WHITE,
+            onDismiss = { showAddPageStudioDialog = false },
+            onConfirm = { theme ->
+                showAddPageStudioDialog = false
+                viewModel.addPageWithTheme(theme) { idx -> canvasRef?.jumpToPage(idx) }
+            },
+        )
+    }
+
+    // Visual PDF Page Range Picker Dialog (from "Add Page from PDF")
+    state.pendingPdfPagePicker?.let { pdf ->
+        PdfPageRangePickerDialog(
+            pdfFile = pdf.localFile,
+            displayName = pdf.displayName,
+            pageCount = pdf.pdfPageCount,
+            onDismiss = viewModel::dismissPdfPageRangePicker,
+            onConfirm = { selectedIndices ->
+                viewModel.dismissPdfPageRangePicker()
+                viewModel.importPdfFilePagesIntoCurrentNote(
+                    pdfFile = pdf.localFile,
+                    selectedZeroBasedIndices = selectedIndices,
+                    onImported = { idx -> canvasRef?.jumpToPage(idx) },
+                )
+            },
+        )
+    }
+
+    // Split Selected Pages Dialog
+    splitTargetPageIds?.let { ids ->
+        SplitPagesDialog(
+            currentNoteTitle = state.noteMeta?.title ?: "Note",
+            selectedCount = ids.size,
+            totalPageCount = state.pages.size,
+            onDismiss = { splitTargetPageIds = null },
+            onConfirm = { newTitle, removeOriginals ->
+                splitTargetPageIds = null
+                viewModel.splitPagesToNewNote(ids, newTitle, removeOriginals)
+            },
+        )
+    }
+
+    // Merge Notes Dialog
+    if (showMergeNotesDialog) {
+        val currentId = state.noteMeta?.id
+        val candidates = remember(state.allActiveNotes, currentId) {
+            state.allActiveNotes.filter { it.id != currentId && !it.isLocked }
+        }
+        MergeNotesDialog(
+            currentNoteTitle = state.noteMeta?.title ?: "Note",
+            candidateNotes = candidates,
+            onDismiss = { showMergeNotesDialog = false },
+            onAppendIntoCurrent = { sourceIds ->
+                showMergeNotesDialog = false
+                viewModel.mergeNotesIntoCurrent(sourceIds)
+            },
+            onCombineIntoNewNote = { sourceIds, newTitle ->
+                showMergeNotesDialog = false
+                viewModel.mergeNotesIntoNewNote(sourceIds, newTitle)
+            },
         )
     }
 
@@ -2011,12 +2241,19 @@ fun EditorScreen(
     }
 
     if (showExportDialog) {
+        val singleIdx = exportSinglePageIndex
         ExportDialog(
             pageCount = state.pages.size,
             currentPageIndex = state.currentPageIndex,
-            onDismiss = { showExportDialog = false },
+            initialScope = if (singleIdx != null) ExportScope.SELECTED_PAGES else ExportScope.ALL_PAGES,
+            initialSelectedPages = if (singleIdx != null) setOf(singleIdx) else setOf(state.currentPageIndex),
+            onDismiss = {
+                showExportDialog = false
+                exportSinglePageIndex = null
+            },
             onExport = { options ->
                 showExportDialog = false
+                exportSinglePageIndex = null
                 val snapshot = canvasRef?.getAllStrokesSnapshot() ?: state.initialStrokesByPage
                 viewModel.exportDocument(
                     options = options,
@@ -2052,10 +2289,12 @@ fun EditorScreen(
     if (showTemplateDialog) {
         val page = state.currentPage
         if (page != null) {
-            ChangeTemplateDialog(
-                currentTheme = page.paperTheme,
+            PaperTemplateStudioDialog(
+                title = "Paper Template Studio",
+                confirmLabel = "Apply Template",
+                initialTheme = page.paperTheme,
                 onDismiss = { showTemplateDialog = false },
-                onApply = { theme ->
+                onConfirm = { theme ->
                     showTemplateDialog = false
                     viewModel.changePageTemplate(page.id, theme) { canvasRef?.invalidatePageVisual(page.id) }
                 },

@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint as AndroidPaint
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -15,11 +16,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,13 +38,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatAlignCenter
 import androidx.compose.material.icons.filled.FormatAlignLeft
@@ -50,11 +59,15 @@ import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.FormatUnderlined
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.AlertDialog
@@ -82,6 +95,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -90,22 +104,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.fossnotes.core.designsystem.InkColorPalette
 import com.fossnotes.core.model.AudioAttachment
 import com.fossnotes.core.model.ExportFormat
 import com.fossnotes.core.model.ExportOptions
 import com.fossnotes.core.model.ExportScope
+import com.fossnotes.core.model.PageClipboardStore
 import com.fossnotes.core.model.PageModel
 import com.fossnotes.core.model.PaperStyle
 import com.fossnotes.core.model.PaperTheme
@@ -114,7 +134,12 @@ import com.fossnotes.core.model.TableItem
 import com.fossnotes.core.model.TextAlignment
 import com.fossnotes.core.model.TextBoxItem
 import com.fossnotes.core.model.WatermarkConfig
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Rich Text Box Editor with formatting controls (font, size, line spacing, B/I/U, align, color)
@@ -623,11 +648,13 @@ fun StickerPickerDialog(
 fun ExportDialog(
     pageCount: Int,
     currentPageIndex: Int,
+    initialScope: ExportScope = ExportScope.ALL_PAGES,
+    initialSelectedPages: Set<Int> = setOf(currentPageIndex),
     onDismiss: () -> Unit,
     onExport: (ExportOptions) -> Unit,
 ) {
-    var scope by remember { mutableStateOf(ExportScope.ALL_PAGES) }
-    var selectedPages by remember { mutableStateOf(setOf(currentPageIndex)) }
+    var scope by remember(initialScope, initialSelectedPages) { mutableStateOf(initialScope) }
+    var selectedPages by remember(initialScope, initialSelectedPages) { mutableStateOf(initialSelectedPages) }
     var format by remember { mutableStateOf(ExportFormat.STANDARD_PDF) }
     var withBackground by remember { mutableStateOf(true) }
     var withOutline by remember { mutableStateOf(true) }
@@ -1074,10 +1101,13 @@ fun AiAssistantSheet(
 }
 
 /**
- * Section 7: Page Overview, Bookmarks & Search sheet:
- *  - Header: Select (batch multi-page actions), editable document title with pencil rename icon, blue Done button
- *  - 5 Icon Tabs: 3-column Thumbnail Grid (with top-left bookmark, bottom-right ⋮ menu, dashed + tile),
- *    Outline / TOC, Annotations / Comments, Audio Recordings, Bookmarks
+ * Upgraded Page Overview, Bookmarks, Audio Library, Page Trash & Search Sheet:
+ *  - Header: Select toggle, editable note title + pencil, Trash Bin badge button, blue Done button
+ *  - 5 Icon Tabs: Pages (3-col async thumbnail grid + drag-to-reorder handle + hold-and-slide multi-select + dashed + tile),
+ *    Outline / TOC (manual + AI Outline), Annotations (quotes + text boxes), Audio Library (timestamps, Play in Floating Bar, Add Audio), Bookmarks
+ *  - Per-page ⋮ menu: Add to Outline, Add Annotation, Duplicate, Rotate 90°, Export | Share, Move to Trash
+ *  - Multi-Select Bottom Bar: Select All/None, Copy, Paste (cross-note), Duplicate, Bookmark, Split, Merge, Move to Trash
+ *  - Recoverable Page Trash View (Restore, Delete Forever, Empty Trash)
  *  - Persistent Search bar pinned at bottom
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1088,18 +1118,33 @@ fun PageOverviewSheet(
     onDismiss: () -> Unit,
     onRenameNote: () -> Unit = {},
     onJumpPage: (Int) -> Unit,
-    onAddPage: () -> Unit,
+    onOpenAddPageMenu: () -> Unit,
+    onReorderPages: (List<String>) -> Unit = {},
     onDuplicatePage: (String) -> Unit,
+    onBatchDuplicatePages: (List<String>) -> Unit = {},
     onRotatePage: (String) -> Unit,
     onToggleBookmark: (String) -> Unit,
-    onDeletePage: (String) -> Unit,
+    onMovePagesToTrash: (Set<String>) -> Unit,
+    onRestoreTrashedPage: (String) -> Unit = {},
+    onDeleteTrashedPageForever: (String) -> Unit = {},
+    onEmptyTrashedPages: () -> Unit = {},
+    onCopyPages: (List<String>) -> Unit = {},
+    onPasteCopiedPages: () -> Unit = {},
+    onOpenSplitPages: (List<String>) -> Unit = {},
+    onOpenMergeNotes: () -> Unit = {},
+    onExportSinglePage: (Int) -> Unit = {},
     onBatchBookmark: (Set<String>) -> Unit = {},
-    onBatchDeletePages: (Set<String>) -> Unit = {},
-    onAddOutline: (String) -> Unit,
+    onAddOutlineForPage: (pageId: String, title: String) -> Unit = { _, _ -> },
+    onGenerateAiOutline: () -> Unit = {},
     onDeleteOutline: (String) -> Unit,
+    onAddAnnotationForPage: (pageId: String, text: String) -> Unit = { _, _ -> },
+    onDeleteQuote: (String) -> Unit = {},
+    onDeleteTextBox: (pageId: String, textBoxId: String) -> Unit = { _, _ -> },
     onToggleRecordAudio: () -> Unit,
     onAttachAudio: () -> Unit,
     onPlayAudio: (AudioAttachment) -> Unit,
+    onRenameAudio: (AudioAttachment, String) -> Unit = { _, _ -> },
+    onShareAudio: (AudioAttachment) -> Unit = {},
     onDeleteAudio: (AudioAttachment) -> Unit,
     onSearchQueryChange: (String) -> Unit,
 ) {
@@ -1108,6 +1153,31 @@ fun PageOverviewSheet(
     var newOutlineTitle by remember { mutableStateOf("") }
     var selectMode by remember { mutableStateOf(false) }
     var selectedPageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showPageTrash by remember { mutableStateOf(false) }
+    var annotationFilter by remember { mutableIntStateOf(0) } // 0 = All, 1 = Highlights, 2 = Text Boxes
+
+    // Local working order for buttery drag-to-reorder
+    var workingPages by remember { mutableStateOf(state.pages) }
+    LaunchedEffect(state.pages) {
+        workingPages = state.pages
+    }
+
+    // Track root-space rects of every visible page card for BOTH drag-to-reorder AND hold-and-slide multi-select
+    val cardBounds = remember { mutableStateMapOf<String, Rect>() }
+    var draggingPageId by remember { mutableStateOf<String?>(null) }
+    var dragDelta by remember { mutableStateOf(Offset.Zero) }
+    var dragPointerRoot by remember { mutableStateOf(Offset.Zero) }
+    var clipboardRevision by remember { mutableIntStateOf(0) }
+
+    // Inline quick dialogs triggered from per-page ⋮ menu & audio rename
+    var outlineTargetPage by remember { mutableStateOf<Pair<PageModel, Int>?>(null) }
+    var annotationTargetPage by remember { mutableStateOf<Pair<PageModel, Int>?>(null) }
+    var renamingAudio by remember { mutableStateOf<AudioAttachment?>(null) }
+
+    val hasCopiedPages = remember(clipboardRevision, PageClipboardStore.copiedPageIds.size) {
+        PageClipboardStore.hasPages()
+    }
+    val copiedCount = PageClipboardStore.copiedPageIds.size
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1120,20 +1190,29 @@ fun PageOverviewSheet(
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Header: Select | Editable Title + Pencil | Blue Done button
+            // Header: Select | Editable Title + Pencil | Trash Bin badge | Blue Done button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 TextButton(
                     onClick = {
-                        selectMode = !selectMode
-                        if (!selectMode) selectedPageIds = emptySet()
+                        if (showPageTrash) {
+                            showPageTrash = false
+                        } else {
+                            selectMode = !selectMode
+                            if (!selectMode) selectedPageIds = emptySet()
+                        }
                     },
+                    contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
                     Text(
-                        text = if (selectMode) "Cancel" else "Select",
+                        text = when {
+                            showPageTrash -> "Back"
+                            selectMode -> "Cancel"
+                            else -> "Select"
+                        },
                         color = colors.accentBlue,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
@@ -1145,12 +1224,12 @@ fun PageOverviewSheet(
                         .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable { onRenameNote() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
                     Text(
-                        text = state.noteMeta?.title ?: "Document",
+                        text = if (showPageTrash) "Deleted Pages" else (state.noteMeta?.title ?: "Document"),
                         color = colors.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1158,444 +1237,840 @@ fun PageOverviewSheet(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    Spacer(Modifier.width(5.dp))
-                    Icon(
-                        imageVector = androidx.compose.material.icons.Icons.Default.Edit,
-                        contentDescription = "Rename",
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(15.dp),
-                    )
+                    if (!showPageTrash) {
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Rename",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+
+                // Recoverable Page Trash toggle button with badge
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (showPageTrash) colors.drawerSelectedItemBg else Color.Transparent)
+                        .clickable {
+                            showPageTrash = !showPageTrash
+                            selectMode = false
+                            selectedPageIds = emptySet()
+                        }
+                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "Page Trash",
+                            tint = if (showPageTrash || state.trashedPages.isNotEmpty()) Color(0xFFFF6B63) else colors.textSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        if (state.trashedPages.isNotEmpty()) {
+                            Text(
+                                text = "${state.trashedPages.size}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFFF6B63),
+                            )
+                        }
+                    }
                 }
 
                 Button(
                     onClick = onDismiss,
                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
                     shape = RoundedCornerShape(18.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                     modifier = Modifier.height(34.dp),
                 ) {
                     Text("Done", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
 
-            // Batch multi-page actions bar when Select mode is active
-            if (selectMode) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.surfaceBar,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, colors.pillBorder),
+            if (showPageTrash) {
+                // Recoverable Page Trash Bin view for the current note
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("${selectedPageIds.size} selected", color = colors.textPrimary, fontSize = 13.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(
-                                enabled = selectedPageIds.isNotEmpty(),
-                                onClick = {
-                                    onBatchBookmark(selectedPageIds)
-                                    selectMode = false
-                                    selectedPageIds = emptySet()
-                                },
-                            ) { Text("Bookmark", color = colors.accentBlue) }
-                            TextButton(
-                                enabled = selectedPageIds.isNotEmpty() && selectedPageIds.size < state.pages.size,
-                                onClick = {
-                                    onBatchDeletePages(selectedPageIds)
-                                    selectMode = false
-                                    selectedPageIds = emptySet()
-                                },
-                            ) { Text("Delete", color = Color(0xFFFF6B63)) }
+                    Text(
+                        "${state.trashedPages.size} deleted page(s) in this note",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                    )
+                    if (state.trashedPages.isNotEmpty()) {
+                        TextButton(onClick = onEmptyTrashedPages) {
+                            Text("Empty Trash", color = Color(0xFFFF6B63), fontSize = 12.sp)
                         }
                     }
                 }
-            }
-
-            // 5 Icon Navigation Tabs: Thumbnails | Outline | Annotations | Audio | Bookmarks
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(colors.surfaceBar)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val tabIcons = listOf(
-                    OverviewTab.PAGES to androidx.compose.material.icons.Icons.Default.GridView,
-                    OverviewTab.OUTLINES to androidx.compose.material.icons.Icons.Default.FormatListBulleted,
-                    OverviewTab.ANNOTATIONS to androidx.compose.material.icons.Icons.Default.ChatBubbleOutline,
-                    OverviewTab.AUDIO to Icons.Default.Mic,
-                    OverviewTab.BOOKMARKS to Icons.Default.BookmarkBorder,
-                )
-                tabIcons.forEach { (tab, icon) ->
-                    val selected = activeTab == tab
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (selected) colors.segmentSelected else Color.Transparent)
-                            .clickable { activeTab = tab },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = tab.label,
-                            tint = if (selected) colors.accentBlue else colors.textSecondary,
-                            modifier = Modifier.size(20.dp),
+                Box(modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 420.dp)) {
+                    if (state.trashedPages.isEmpty()) {
+                        Text(
+                            "No deleted pages in Trash.",
+                            color = colors.textSecondary,
+                            fontSize = 13.sp,
+                            modifier = Modifier.align(Alignment.Center),
                         )
-                    }
-                }
-            }
-
-            // Search results (when searching)
-            if (state.searchQuery.isNotBlank()) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (state.searchHits.isEmpty()) {
-                        Text("No matches found.", color = colors.textSecondary, fontSize = 13.sp)
                     } else {
-                        state.searchHits.forEach { hit ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = colors.surfaceBar,
-                                modifier = Modifier.fillMaxWidth().clickable {
-                                    onJumpPage(hit.pageIndex)
-                                    onDismiss()
-                                },
-                            ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Text("Page ${hit.pageIndex + 1} · ${hit.source}", fontSize = 12.sp, color = colors.accentBlue, fontWeight = FontWeight.SemiBold)
-                                    Text(hit.snippet, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = colors.textPrimary)
+                        Column(
+                            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            state.trashedPages.forEach { trashedPage ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = colors.surfaceBar,
+                                    border = BorderStroke(0.75.dp, colors.pillBorder),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        AsyncPageThumbnail(
+                                            page = trashedPage,
+                                            pageNumber = (trashedPage.deletedFromIndex + 1).coerceAtLeast(1),
+                                            modifier = Modifier.width(46.dp).height(62.dp).clip(RoundedCornerShape(6.dp)),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            val origIdx = if (trashedPage.deletedFromIndex >= 0) "Page ${trashedPage.deletedFromIndex + 1}" else "Deleted Page"
+                                            Text(origIdx, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                            val whenText = remember(trashedPage.trashedAt) {
+                                                if (trashedPage.trashedAt > 0L) {
+                                                    SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(trashedPage.trashedAt))
+                                                } else ""
+                                            }
+                                            if (whenText.isNotBlank()) {
+                                                Text("Moved to trash $whenText", color = colors.textSecondary, fontSize = 11.sp)
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onRestoreTrashedPage(trashedPage.id) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        ) {
+                                            Icon(Icons.Default.RestoreFromTrash, null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Restore", fontSize = 12.sp)
+                                        }
+                                        IconButton(onClick = { onDeleteTrashedPageForever(trashedPage.id) }) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete Forever", tint = Color(0xFFFF6B63), modifier = Modifier.size(19.dp))
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            // Main Tab Content
-            Box(modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 420.dp)) {
-                when (activeTab) {
-                    OverviewTab.PAGES -> {
-                        androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-                            columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(3),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
+            } else {
+                // 5 Icon Navigation Tabs: Thumbnails | Outline | Annotations | Audio | Bookmarks
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surfaceBar)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val tabIcons = listOf(
+                        OverviewTab.PAGES to Icons.Default.GridView,
+                        OverviewTab.OUTLINES to Icons.Default.FormatListBulleted,
+                        OverviewTab.ANNOTATIONS to Icons.Default.ChatBubbleOutline,
+                        OverviewTab.AUDIO to Icons.Default.Mic,
+                        OverviewTab.BOOKMARKS to Icons.Default.BookmarkBorder,
+                    )
+                    tabIcons.forEach { (tab, icon) ->
+                        val selected = activeTab == tab
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (selected) colors.segmentSelected else Color.Transparent)
+                                .clickable { activeTab = tab },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            items(state.pages.size, key = { state.pages[it].id }) { idx ->
-                                val page = state.pages[idx]
-                                val isCurrent = idx == state.currentPageIndex
-                                val isChecked = page.id in selectedPageIds
-                                var menuOpen by remember(page.id) { mutableStateOf(false) }
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = tab.label,
+                                tint = if (selected) colors.accentBlue else colors.textSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
 
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(132.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(Color(page.paperTheme.backgroundColorArgb))
-                                            .border(
-                                                width = if (isCurrent || isChecked) 2.dp else 1.dp,
-                                                color = when {
-                                                    isChecked -> Color(0xFF4CAF50)
-                                                    isCurrent -> colors.accentBlue
-                                                    else -> colors.pillBorder
-                                                },
-                                                shape = RoundedCornerShape(10.dp),
-                                            )
-                                            .clickable {
-                                                if (selectMode) {
-                                                    selectedPageIds = if (isChecked) selectedPageIds - page.id else selectedPageIds + page.id
-                                                } else {
-                                                    onJumpPage(idx)
-                                                    onDismiss()
-                                                }
-                                            },
-                                    ) {
-                                        // Thumbnail image if available
-                                        if (page.thumbnailPath.isNotBlank()) {
-                                            val bmp = remember(page.thumbnailPath) {
-                                                runCatching { android.graphics.BitmapFactory.decodeFile(page.thumbnailPath) }.getOrNull()
-                                            }
-                                            if (bmp != null) {
-                                                Image(
-                                                    bitmap = bmp.asImageBitmap(),
-                                                    contentDescription = "Page ${idx + 1}",
-                                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                                    modifier = Modifier.matchParentSize(),
-                                                )
-                                            }
-                                        }
+                // Cross-note quick paste banner when clipboard has copied pages and not in selectMode
+                if (activeTab == OverviewTab.PAGES && !selectMode && hasCopiedPages) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.accentBlue.copy(alpha = 0.16f),
+                        border = BorderStroke(0.75.dp, colors.accentBlue.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                "$copiedCount copied page(s) in clipboard",
+                                color = colors.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            TextButton(
+                                onClick = {
+                                    onPasteCopiedPages()
+                                    clipboardRevision++
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            ) {
+                                Icon(Icons.Default.ContentPaste, null, tint = colors.accentBlue, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Paste Here", color = colors.accentBlue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
 
-                                        // Top-left Bookmark toggle icon
-                                        Box(
+                // Search results (when searching)
+                if (state.searchQuery.isNotBlank()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (state.searchHits.isEmpty()) {
+                            Text("No matches found.", color = colors.textSecondary, fontSize = 13.sp)
+                        } else {
+                            state.searchHits.forEach { hit ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.surfaceBar,
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        onJumpPage(hit.pageIndex)
+                                        onDismiss()
+                                    },
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text("Page ${hit.pageIndex + 1} · ${hit.source}", fontSize = 12.sp, color = colors.accentBlue, fontWeight = FontWeight.SemiBold)
+                                        Text(hit.snippet, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = colors.textPrimary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Main Tab Content
+                Box(modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 400.dp)) {
+                    when (activeTab) {
+                        OverviewTab.PAGES -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (!selectMode && workingPages.size > 1) {
+                                    Text(
+                                        "Drag ≡ handle to reorder · Hold & slide across pages to multi-select",
+                                        fontSize = 11.sp,
+                                        color = colors.textMuted,
+                                    )
+                                }
+                                androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                                    columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(3),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                                ) {
+                                    items(workingPages.size, key = { workingPages[it].id }) { idx ->
+                                        val page = workingPages[idx]
+                                        val isCurrent = idx == state.currentPageIndex && draggingPageId == null
+                                        val isChecked = page.id in selectedPageIds
+                                        val isDraggingThis = draggingPageId == page.id
+                                        var menuOpen by remember(page.id) { mutableStateOf(false) }
+
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
                                             modifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .padding(4.dp)
-                                                .size(24.dp)
-                                                .clip(CircleShape)
-                                                .background(Color.Black.copy(alpha = 0.50f))
-                                                .clickable { onToggleBookmark(page.id) },
-                                            contentAlignment = Alignment.Center,
+                                                .zIndex(if (isDraggingThis) 10f else 0f)
+                                                .graphicsLayer {
+                                                    if (isDraggingThis) {
+                                                        translationX = dragDelta.x
+                                                        translationY = dragDelta.y
+                                                        scaleX = 1.06f
+                                                        scaleY = 1.06f
+                                                        shadowElevation = 16f
+                                                    }
+                                                }
+                                                .onGloballyPositioned { coords ->
+                                                    cardBounds[page.id] = coords.boundsInRoot()
+                                                },
                                         ) {
-                                            Icon(
-                                                imageVector = if (page.bookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                                contentDescription = "Bookmark page",
-                                                tint = if (page.bookmarked) Color(0xFFFFC107) else Color.White,
-                                                modifier = Modifier.size(14.dp),
-                                            )
-                                        }
-
-                                        // Top-right selection checkmark in Select mode
-                                        if (selectMode) {
                                             Box(
                                                 modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(4.dp)
-                                                    .size(22.dp)
-                                                    .clip(CircleShape)
-                                                    .background(if (isChecked) colors.accentBlue else Color.Black.copy(alpha = 0.45f))
-                                                    .border(1.dp, Color.White, CircleShape),
-                                                contentAlignment = Alignment.Center,
+                                                    .fillMaxWidth()
+                                                    .height(132.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(Color(page.paperTheme.backgroundColorArgb))
+                                                    .border(
+                                                        width = if (isCurrent || isChecked || isDraggingThis) 2.dp else 1.dp,
+                                                        color = when {
+                                                            isDraggingThis -> colors.accentBlue
+                                                            isChecked -> Color(0xFF4CAF50)
+                                                            isCurrent -> colors.accentBlue
+                                                            else -> colors.pillBorder
+                                                        },
+                                                        shape = RoundedCornerShape(10.dp),
+                                                    )
+                                                    // Hold-and-Slide Multi-Select across page tiles!
+                                                    .pointerInput(page.id) {
+                                                        var sweepRootPos = Offset.Zero
+                                                        var sweepTargetSelected = true
+                                                        detectDragGesturesAfterLongPress(
+                                                            onDragStart = { localOffset ->
+                                                                val rect = cardBounds[page.id]
+                                                                sweepRootPos = if (rect != null) {
+                                                                    Offset(rect.left + localOffset.x, rect.top + localOffset.y)
+                                                                } else Offset.Zero
+                                                                sweepTargetSelected = if (selectMode) page.id !in selectedPageIds else true
+                                                                selectMode = true
+                                                                selectedPageIds = if (sweepTargetSelected) {
+                                                                    selectedPageIds + page.id
+                                                                } else {
+                                                                    selectedPageIds - page.id
+                                                                }
+                                                            },
+                                                            onDrag = { change, dragAmount ->
+                                                                change.consume()
+                                                                sweepRootPos += dragAmount
+                                                                val hitId = cardBounds.entries.firstOrNull { (_, r) ->
+                                                                    r.contains(sweepRootPos)
+                                                                }?.key
+                                                                if (hitId != null) {
+                                                                    selectedPageIds = if (sweepTargetSelected) {
+                                                                        selectedPageIds + hitId
+                                                                    } else {
+                                                                        selectedPageIds - hitId
+                                                                    }
+                                                                }
+                                                            },
+                                                        )
+                                                    }
+                                                    .clickable {
+                                                        if (selectMode) {
+                                                            selectedPageIds = if (isChecked) selectedPageIds - page.id else selectedPageIds + page.id
+                                                        } else {
+                                                            onJumpPage(idx)
+                                                            onDismiss()
+                                                        }
+                                                    },
                                             ) {
-                                                if (isChecked) {
+                                                // Async non-blocking thumbnail or paper template preview (Bug #12 fix)
+                                                AsyncPageThumbnail(
+                                                    page = page,
+                                                    pageNumber = idx + 1,
+                                                    modifier = Modifier.matchParentSize(),
+                                                )
+
+                                                // Top-left Bookmark toggle icon
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopStart)
+                                                        .padding(4.dp)
+                                                        .size(24.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color.Black.copy(alpha = 0.50f))
+                                                        .clickable { onToggleBookmark(page.id) },
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
                                                     Icon(
-                                                        androidx.compose.material.icons.Icons.Default.Check,
-                                                        null,
-                                                        tint = Color.White,
+                                                        imageVector = if (page.bookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                                        contentDescription = "Bookmark page",
+                                                        tint = if (page.bookmarked) Color(0xFFFFC107) else Color.White,
                                                         modifier = Modifier.size(14.dp),
                                                     )
                                                 }
-                                            }
-                                        }
 
-                                        // Bottom-right ⋮ menu per page
-                                        Box(modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp)) {
+                                                // Top-right: Selection checkbox (in Select mode) OR Drag-to-Reorder handle anytime!
+                                                if (selectMode) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .padding(4.dp)
+                                                            .size(22.dp)
+                                                            .clip(CircleShape)
+                                                            .background(if (isChecked) colors.accentBlue else Color.Black.copy(alpha = 0.45f))
+                                                            .border(1.dp, Color.White, CircleShape),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        if (isChecked) {
+                                                            Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                                        }
+                                                    }
+                                                } else if (workingPages.size > 1) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .padding(4.dp)
+                                                            .size(24.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color.Black.copy(alpha = 0.52f))
+                                                            .pointerInput(page.id) {
+                                                                detectDragGestures(
+                                                                    onDragStart = { localOffset ->
+                                                                        draggingPageId = page.id
+                                                                        dragDelta = Offset.Zero
+                                                                        val rect = cardBounds[page.id]
+                                                                        dragPointerRoot = if (rect != null) {
+                                                                            Offset(rect.right - 28f + localOffset.x, rect.top + localOffset.y)
+                                                                        } else Offset.Zero
+                                                                    },
+                                                                    onDrag = { change, dragAmount ->
+                                                                        change.consume()
+                                                                        dragDelta += dragAmount
+                                                                        dragPointerRoot += dragAmount
+                                                                        val targetId = cardBounds.entries.firstOrNull { (k, r) ->
+                                                                            k != page.id && r.contains(dragPointerRoot)
+                                                                        }?.key
+                                                                        if (targetId != null) {
+                                                                            val fromIdx = workingPages.indexOfFirst { it.id == page.id }
+                                                                            val toIdx = workingPages.indexOfFirst { it.id == targetId }
+                                                                            if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
+                                                                                val mutable = workingPages.toMutableList()
+                                                                                val moved = mutable.removeAt(fromIdx)
+                                                                                mutable.add(toIdx, moved)
+                                                                                workingPages = mutable
+                                                                                dragDelta = Offset.Zero
+                                                                            }
+                                                                        }
+                                                                    },
+                                                                    onDragEnd = {
+                                                                        val committedOrder = workingPages.map { it.id }
+                                                                        draggingPageId = null
+                                                                        dragDelta = Offset.Zero
+                                                                        onReorderPages(committedOrder)
+                                                                    },
+                                                                    onDragCancel = {
+                                                                        draggingPageId = null
+                                                                        dragDelta = Offset.Zero
+                                                                        workingPages = state.pages
+                                                                    },
+                                                                )
+                                                            },
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.DragHandle,
+                                                            contentDescription = "Drag to reorder page",
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(14.dp),
+                                                        )
+                                                    }
+                                                }
+
+                                                // Bottom-right ⋮ menu per page (Add to Outline, Add Annotation, Duplicate, Rotate, Export | Share, Move to Trash)
+                                                Box(modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp)) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(24.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color.Black.copy(alpha = 0.50f))
+                                                            .clickable { menuOpen = true },
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Default.MoreVert,
+                                                            contentDescription = "Page menu",
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(14.dp),
+                                                        )
+                                                    }
+                                                    androidx.compose.material3.DropdownMenu(
+                                                        expanded = menuOpen,
+                                                        onDismissRequest = { menuOpen = false },
+                                                        containerColor = colors.surfacePopover,
+                                                    ) {
+                                                        androidx.compose.material3.DropdownMenuItem(
+                                                            text = { Text("Add to Outline", color = colors.textPrimary) },
+                                                            leadingIcon = { Icon(Icons.Default.FormatListBulleted, null, tint = colors.iconPrimary) },
+                                                            onClick = { menuOpen = false; outlineTargetPage = page to idx },
+                                                        )
+                                                        androidx.compose.material3.DropdownMenuItem(
+                                                            text = { Text("Add Annotation", color = colors.textPrimary) },
+                                                            leadingIcon = { Icon(Icons.Default.ChatBubbleOutline, null, tint = colors.iconPrimary) },
+                                                            onClick = { menuOpen = false; annotationTargetPage = page to idx },
+                                                        )
+                                                        androidx.compose.material3.DropdownMenuItem(
+                                                            text = { Text("Duplicate", color = colors.textPrimary) },
+                                                            leadingIcon = { Icon(Icons.Default.ContentCopy, null, tint = colors.iconPrimary) },
+                                                            onClick = { menuOpen = false; onDuplicatePage(page.id) },
+                                                        )
+                                                        androidx.compose.material3.DropdownMenuItem(
+                                                            text = { Text("Rotate 90°", color = colors.textPrimary) },
+                                                            leadingIcon = { Icon(Icons.Default.RotateRight, null, tint = colors.iconPrimary) },
+                                                            onClick = { menuOpen = false; onRotatePage(page.id) },
+                                                        )
+                                                        androidx.compose.material3.DropdownMenuItem(
+                                                            text = { Text("Export | Share", color = colors.textPrimary) },
+                                                            leadingIcon = { Icon(Icons.Default.Share, null, tint = colors.iconPrimary) },
+                                                            onClick = {
+                                                                menuOpen = false
+                                                                onDismiss()
+                                                                onExportSinglePage(idx)
+                                                            },
+                                                        )
+                                                        if (workingPages.size > 1) {
+                                                            androidx.compose.material3.DropdownMenuItem(
+                                                                text = { Text("Move to Trash", color = Color(0xFFFF6B63)) },
+                                                                leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color(0xFFFF6B63)) },
+                                                                onClick = { menuOpen = false; onMovePagesToTrash(setOf(page.id)) },
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = "${idx + 1}",
+                                                fontSize = 12.sp,
+                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (isCurrent) colors.accentBlue else colors.textSecondary,
+                                            )
+                                        }
+                                    }
+
+                                    // Dashed + tile at the end of the grid -> opens Add Page Menu Sheet
+                                    item(key = "add_page_tile") {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(24.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color.Black.copy(alpha = 0.50f))
-                                                    .clickable { menuOpen = true },
+                                                    .fillMaxWidth()
+                                                    .height(132.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(colors.surfaceBar)
+                                                    .clickable { onOpenAddPageMenu() },
                                                 contentAlignment = Alignment.Center,
                                             ) {
+                                                Canvas(modifier = Modifier.matchParentSize()) {
+                                                    drawRoundRect(
+                                                        color = Color(0xFF6A6A72),
+                                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(24f, 24f),
+                                                        style = Stroke(
+                                                            width = 3f,
+                                                            pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
+                                                        ),
+                                                    )
+                                                }
                                                 Icon(
-                                                    androidx.compose.material.icons.Icons.Default.MoreVert,
-                                                    contentDescription = "Page menu",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(14.dp),
+                                                    Icons.Default.Add,
+                                                    contentDescription = "Add Page",
+                                                    tint = colors.accentBlue,
+                                                    modifier = Modifier.size(30.dp),
                                                 )
                                             }
-                                            androidx.compose.material3.DropdownMenu(
-                                                expanded = menuOpen,
-                                                onDismissRequest = { menuOpen = false },
-                                            ) {
-                                                androidx.compose.material3.DropdownMenuItem(
-                                                    text = { Text("Rotate 90°") },
-                                                    leadingIcon = { Icon(Icons.Default.RotateRight, null) },
-                                                    onClick = { menuOpen = false; onRotatePage(page.id) },
-                                                )
-                                                androidx.compose.material3.DropdownMenuItem(
-                                                    text = { Text("Duplicate Page") },
-                                                    leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
-                                                    onClick = { menuOpen = false; onDuplicatePage(page.id) },
-                                                )
-                                                if (state.pages.size > 1) {
-                                                    androidx.compose.material3.DropdownMenuItem(
-                                                        text = { Text("Delete Page", color = Color(0xFFFF6B63)) },
-                                                        leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color(0xFFFF6B63)) },
-                                                        onClick = { menuOpen = false; onDeletePage(page.id) },
-                                                    )
+                                            Spacer(Modifier.height(4.dp))
+                                            Text("Add", fontSize = 12.sp, color = colors.textSecondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        OverviewTab.OUTLINES -> {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                // AI Outline Generator Banner
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = colors.accentBlue.copy(alpha = 0.14f),
+                                    border = BorderStroke(0.75.dp, colors.accentBlue.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Smart / AI Outline", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                "Auto-extract headings & TOC from PDF or notes",
+                                                color = colors.textSecondary,
+                                                fontSize = 11.sp,
+                                            )
+                                        }
+                                        Button(
+                                            enabled = !state.outlineGenerating,
+                                            onClick = onGenerateAiOutline,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(34.dp),
+                                        ) {
+                                            if (state.outlineGenerating) {
+                                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
+                                            } else {
+                                                Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(15.dp))
+                                            }
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(if (state.outlineGenerating) "Scanning…" else "AI Outline", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedTextField(
+                                        value = newOutlineTitle,
+                                        onValueChange = { newOutlineTitle = it },
+                                        placeholder = { Text("Add outline for Page ${state.currentPageIndex + 1}", fontSize = 13.sp) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Button(onClick = {
+                                        val page = state.currentPage
+                                        if (page != null && newOutlineTitle.isNotBlank()) {
+                                            onAddOutlineForPage(page.id, newOutlineTitle.trim())
+                                            newOutlineTitle = ""
+                                        }
+                                    }) { Text("Add") }
+                                }
+                                if (state.outlines.isEmpty()) {
+                                    Text("No outlines yet. Add one manually or tap AI Outline.", color = colors.textSecondary, fontSize = 13.sp)
+                                } else {
+                                    state.outlines.forEach { o ->
+                                        val pIdx = state.pages.indexOfFirst { it.id == o.pageId }.coerceAtLeast(0)
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = colors.surfaceBar,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = (o.level * 16).dp)
+                                                .clickable { onJumpPage(pIdx); onDismiss() },
+                                        ) {
+                                            Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        if (o.isAiGenerated) {
+                                                            Icon(Icons.Default.AutoAwesome, null, tint = colors.accentBlue, modifier = Modifier.size(14.dp))
+                                                        }
+                                                        Text(o.title, fontWeight = FontWeight.Medium, color = colors.textPrimary, fontSize = 13.sp)
+                                                    }
+                                                    Text("Page ${pIdx + 1}", fontSize = 11.sp, color = colors.textSecondary)
+                                                }
+                                                IconButton(onClick = { onDeleteOutline(o.id) }) {
+                                                    Icon(Icons.Default.Delete, contentDescription = "Delete outline", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
                                                 }
                                             }
                                         }
                                     }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = "${idx + 1}",
-                                        fontSize = 12.sp,
-                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isCurrent) colors.accentBlue else colors.textSecondary,
+                                }
+                            }
+                        }
+
+                        OverviewTab.ANNOTATIONS -> {
+                            val allQuotes = state.pages.flatMapIndexed { idx, p ->
+                                state.richElementsByPage[p.id]?.quotes.orEmpty().map { idx to it }
+                            }
+                            val allTextBoxes = state.pages.flatMapIndexed { idx, p ->
+                                state.richElementsByPage[p.id]?.textBoxes.orEmpty()
+                                    .filter { it.text.isNotBlank() && it.attachmentFilePath.isBlank() }
+                                    .map { idx to it }
+                            }
+                            Column(
+                                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilterChip(
+                                        selected = annotationFilter == 0,
+                                        onClick = { annotationFilter = 0 },
+                                        label = { Text("All (${allQuotes.size + allTextBoxes.size})", fontSize = 11.sp) },
+                                    )
+                                    FilterChip(
+                                        selected = annotationFilter == 1,
+                                        onClick = { annotationFilter = 1 },
+                                        label = { Text("Highlights (${allQuotes.size})", fontSize = 11.sp) },
+                                    )
+                                    FilterChip(
+                                        selected = annotationFilter == 2,
+                                        onClick = { annotationFilter = 2 },
+                                        label = { Text("Text (${allTextBoxes.size})", fontSize = 11.sp) },
                                     )
                                 }
-                            }
-
-                            // Dashed + tile at the end of the grid to append a new page
-                            item(key = "add_page_tile") {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(132.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(colors.surfaceBar)
-                                            .clickable { onAddPage() },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Canvas(modifier = Modifier.matchParentSize()) {
-                                            drawRoundRect(
-                                                color = Color(0xFF6A6A72),
-                                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(24f, 24f),
-                                                style = Stroke(
-                                                    width = 3f,
-                                                    pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
-                                                ),
-                                            )
-                                        }
-                                        Icon(
-                                            Icons.Default.Add,
-                                            contentDescription = "Add Page",
-                                            tint = colors.accentBlue,
-                                            modifier = Modifier.size(30.dp),
-                                        )
-                                    }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text("Add", fontSize = 12.sp, color = colors.textSecondary)
-                                }
-                            }
-                        }
-                    }
-
-                    OverviewTab.OUTLINES -> {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(
-                                    value = newOutlineTitle,
-                                    onValueChange = { newOutlineTitle = it },
-                                    placeholder = { Text("Add outline for Page ${state.currentPageIndex + 1}") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Button(onClick = {
-                                    if (newOutlineTitle.isNotBlank()) {
-                                        onAddOutline(newOutlineTitle)
-                                        newOutlineTitle = ""
-                                    }
-                                }) { Text("Add") }
-                            }
-                            if (state.outlines.isEmpty()) {
-                                Text("No outlines yet.", color = colors.textSecondary, fontSize = 13.sp)
-                            } else {
-                                state.outlines.forEach { o ->
-                                    val pIdx = state.pages.indexOfFirst { it.id == o.pageId }.coerceAtLeast(0)
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = colors.surfaceBar,
-                                        modifier = Modifier.fillMaxWidth().clickable { onJumpPage(pIdx); onDismiss() },
-                                    ) {
-                                        Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(o.title, fontWeight = FontWeight.Medium, color = colors.textPrimary)
-                                                Text("Page ${pIdx + 1}", fontSize = 12.sp, color = colors.textSecondary)
+                                val showQuotes = annotationFilter == 0 || annotationFilter == 1
+                                val showTexts = annotationFilter == 0 || annotationFilter == 2
+                                if ((!showQuotes || allQuotes.isEmpty()) && (!showTexts || allTextBoxes.isEmpty())) {
+                                    Text("No annotations, highlights, or text notes yet.", color = colors.textSecondary, fontSize = 13.sp)
+                                } else {
+                                    if (showQuotes) {
+                                        allQuotes.forEach { (idx, q) ->
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = colors.surfaceBar,
+                                                modifier = Modifier.fillMaxWidth().clickable { onJumpPage(idx); onDismiss() },
+                                            ) {
+                                                Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .width(4.dp)
+                                                            .height(34.dp)
+                                                            .clip(RoundedCornerShape(2.dp))
+                                                            .background(Color(q.colorArgb or 0xFF000000.toInt())),
+                                                    )
+                                                    Spacer(Modifier.width(10.dp))
+                                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                        Text("Page ${idx + 1} · ${q.kind.displayName}", fontWeight = FontWeight.SemiBold, color = colors.accentBlue, fontSize = 12.sp)
+                                                        if (q.quotedText.isNotBlank()) Text(q.quotedText, color = colors.textPrimary, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                                        if (q.noteComment.isNotBlank()) Text(q.noteComment, color = colors.textSecondary, fontSize = 12.sp, maxLines = 2)
+                                                    }
+                                                    IconButton(onClick = { onDeleteQuote(q.id) }) {
+                                                        Icon(Icons.Default.Delete, contentDescription = "Delete annotation", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                                                    }
+                                                }
                                             }
-                                            IconButton(onClick = { onDeleteOutline(o.id) }) {
-                                                Icon(Icons.Default.Delete, contentDescription = "Delete outline", tint = colors.textSecondary)
+                                        }
+                                    }
+                                    if (showTexts) {
+                                        allTextBoxes.forEach { (idx, tb) ->
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = colors.surfaceBar,
+                                                modifier = Modifier.fillMaxWidth().clickable { onJumpPage(idx); onDismiss() },
+                                            ) {
+                                                Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                        Text("Page ${idx + 1} · Text Box", fontWeight = FontWeight.SemiBold, color = colors.accentBlue, fontSize = 12.sp)
+                                                        Text(tb.text, color = colors.textPrimary, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                                    }
+                                                    IconButton(onClick = { onDeleteTextBox(tb.pageId, tb.id) }) {
+                                                        Icon(Icons.Default.Delete, contentDescription = "Delete text box", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    OverviewTab.ANNOTATIONS -> {
-                        val allQuotes = state.pages.flatMapIndexed { idx, p ->
-                            state.richElementsByPage[p.id]?.quotes.orEmpty().map { idx to it }
-                        }
-                        Column(
-                            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (allQuotes.isEmpty()) {
-                                Text("No annotations or comments yet.", color = colors.textSecondary, fontSize = 13.sp)
-                            } else {
-                                allQuotes.forEach { (idx, q) ->
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = colors.surfaceBar,
-                                        modifier = Modifier.fillMaxWidth().clickable { onJumpPage(idx); onDismiss() },
-                                    ) {
-                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            Text("Page ${idx + 1} · ${q.kind.displayName}", fontWeight = FontWeight.SemiBold, color = colors.accentBlue, fontSize = 12.sp)
-                                            if (q.quotedText.isNotBlank()) Text(q.quotedText, color = colors.textPrimary, fontSize = 13.sp)
-                                            if (q.noteComment.isNotBlank()) Text(q.noteComment, color = colors.textSecondary, fontSize = 12.sp)
+                        OverviewTab.AUDIO -> {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = {
+                                        onToggleRecordAudio()
+                                        if (!state.isRecordingAudio) onDismiss()
+                                    }) {
+                                        Icon(if (state.isRecordingAudio) Icons.Default.Stop else Icons.Default.Mic, null, Modifier.size(17.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (state.isRecordingAudio) "Stop Recording" else "Record Audio", fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(onClick = onAttachAudio) {
+                                        Icon(Icons.Default.AudioFile, null, Modifier.size(17.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Add Audio", fontSize = 12.sp)
+                                    }
+                                }
+                                if (state.audioAttachments.isEmpty()) {
+                                    Text(
+                                        "No audio clips in this note yet. Record voice notes while writing to sync strokes automatically, or tap Add Audio.",
+                                        color = colors.textSecondary,
+                                        fontSize = 13.sp,
+                                    )
+                                } else {
+                                    val dateFmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+                                    state.audioAttachments.forEach { audio ->
+                                        val isPlaying = state.playingAudioId == audio.id
+                                        val pageNum = (state.pages.indexOfFirst { it.id == audio.pageId } + 1).coerceAtLeast(1)
+                                        val tsLabel = remember(audio.createdAt) {
+                                            if (audio.createdAt > 0L) dateFmt.format(Date(audio.createdAt)) else ""
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isPlaying) colors.accentBlue.copy(alpha = 0.14f) else colors.surfaceBar,
+                                            border = if (isPlaying) BorderStroke(1.dp, colors.accentBlue) else null,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                IconButton(onClick = {
+                                                    onPlayAudio(audio)
+                                                    if (!isPlaying) onDismiss()
+                                                }) {
+                                                    Icon(
+                                                        if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                                        contentDescription = if (isPlaying) "Stop" else "Play",
+                                                        tint = colors.accentBlue,
+                                                    )
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        audio.title,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = colors.textPrimary,
+                                                        fontSize = 13.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    val metaLine = buildString {
+                                                        append(formatAudioTime(audio.durationMs))
+                                                        append(" · Page $pageNum")
+                                                        if (tsLabel.isNotBlank()) append(" · $tsLabel")
+                                                    }
+                                                    Text(metaLine, fontSize = 11.sp, color = colors.textSecondary)
+                                                }
+                                                IconButton(onClick = { renamingAudio = audio }, modifier = Modifier.size(32.dp)) {
+                                                    Icon(Icons.Default.Edit, contentDescription = "Rename audio", tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                                                }
+                                                IconButton(onClick = { onShareAudio(audio) }, modifier = Modifier.size(32.dp)) {
+                                                    Icon(Icons.Default.Share, contentDescription = "Share audio", tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                                                }
+                                                IconButton(onClick = { onDeleteAudio(audio) }, modifier = Modifier.size(32.dp)) {
+                                                    Icon(Icons.Default.Delete, contentDescription = "Delete audio", tint = Color(0xFFFF6B63), modifier = Modifier.size(17.dp))
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    OverviewTab.AUDIO -> {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = onToggleRecordAudio) {
-                                    Icon(if (state.isRecordingAudio) Icons.Default.Stop else Icons.Default.Mic, null, Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (state.isRecordingAudio) "Stop Recording" else "Record Audio")
-                                }
-                                OutlinedButton(onClick = onAttachAudio) { Text("Attach File") }
-                            }
-                            if (state.audioAttachments.isEmpty()) {
-                                Text("No audio recordings in this note.", color = colors.textSecondary, fontSize = 13.sp)
-                            } else {
-                                state.audioAttachments.forEach { audio ->
-                                    val playing = state.playingAudioId == audio.id
-                                    Surface(shape = RoundedCornerShape(10.dp), color = colors.surfaceBar, modifier = Modifier.fillMaxWidth()) {
-                                        Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            IconButton(onClick = { onPlayAudio(audio) }) {
-                                                Icon(if (playing) Icons.Default.Stop else Icons.Default.PlayArrow, contentDescription = "Play", tint = colors.accentBlue)
-                                            }
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(audio.title, fontWeight = FontWeight.Medium, color = colors.textPrimary)
-                                                Text("${audio.durationMs / 1000}s", fontSize = 12.sp, color = colors.textSecondary)
-                                            }
-                                            IconButton(onClick = { onDeleteAudio(audio) }) {
-                                                Icon(Icons.Default.Delete, contentDescription = "Delete audio", tint = colors.textSecondary)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    OverviewTab.BOOKMARKS -> {
-                        val bookmarked = state.pages.mapIndexedNotNull { idx, p -> if (p.bookmarked) idx to p else null }
-                        Column(
-                            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (bookmarked.isEmpty()) {
-                                Text("No bookmarked pages yet. Tap the bookmark icon on any page.", color = colors.textSecondary, fontSize = 13.sp)
-                            } else {
-                                bookmarked.forEach { (idx, page) ->
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = colors.surfaceBar,
-                                        modifier = Modifier.fillMaxWidth().clickable { onJumpPage(idx); onDismiss() },
-                                    ) {
-                                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(Icons.Default.Bookmark, null, tint = Color(0xFFFFC107))
-                                            Spacer(Modifier.width(10.dp))
-                                            Text("Page ${idx + 1}", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium, color = colors.textPrimary)
-                                            IconButton(onClick = { onToggleBookmark(page.id) }) {
-                                                Icon(Icons.Default.Delete, contentDescription = "Remove bookmark", tint = colors.textSecondary)
+                        OverviewTab.BOOKMARKS -> {
+                            val bookmarked = state.pages.mapIndexedNotNull { idx, p -> if (p.bookmarked) idx to p else null }
+                            Column(
+                                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (bookmarked.isEmpty()) {
+                                    Text("No bookmarked pages yet. Tap the bookmark icon on any page.", color = colors.textSecondary, fontSize = 13.sp)
+                                } else {
+                                    bookmarked.forEach { (idx, page) ->
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = colors.surfaceBar,
+                                            modifier = Modifier.fillMaxWidth().clickable { onJumpPage(idx); onDismiss() },
+                                        ) {
+                                            Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                AsyncPageThumbnail(
+                                                    page = page,
+                                                    pageNumber = idx + 1,
+                                                    modifier = Modifier.width(38.dp).height(52.dp).clip(RoundedCornerShape(5.dp)),
+                                                )
+                                                Spacer(Modifier.width(10.dp))
+                                                Icon(Icons.Default.Bookmark, null, tint = Color(0xFFFFC107), modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("Page ${idx + 1}", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium, color = colors.textPrimary)
+                                                IconButton(onClick = { onToggleBookmark(page.id) }) {
+                                                    Icon(Icons.Default.Delete, contentDescription = "Remove bookmark", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                                                }
                                             }
                                         }
                                     }
@@ -1604,18 +2079,285 @@ fun PageOverviewSheet(
                         }
                     }
                 }
-            }
 
-            // Persistent Search Bar pinned at bottom (Section 7)
-            OutlinedTextField(
-                value = state.searchQuery,
-                onValueChange = onSearchQueryChange,
-                leadingIcon = { Icon(Icons.Default.Search, null, tint = colors.textSecondary) },
-                placeholder = { Text("Search document…", fontSize = 13.sp) },
-                singleLine = true,
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
+                // Multi-Select Bottom Action Bar (Select All, Copy, Paste, Duplicate, Bookmark, Split, Merge, Move to Trash)
+                if (selectMode && activeTab == OverviewTab.PAGES) {
+                    val orderedSelectedIds = workingPages.filter { it.id in selectedPageIds }.map { it.id }
+                    val allSelected = selectedPageIds.size == workingPages.size && workingPages.isNotEmpty()
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.surfaceBar,
+                        border = BorderStroke(1.dp, colors.pillBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "${selectedPageIds.size} of ${workingPages.size} selected",
+                                    color = colors.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                TextButton(
+                                    onClick = {
+                                        selectedPageIds = if (allSelected) emptySet() else workingPages.map { it.id }.toSet()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(28.dp),
+                                ) {
+                                    Icon(Icons.Default.SelectAll, null, tint = colors.accentBlue, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (allSelected) "Deselect All" else "Select All", color = colors.accentBlue, fontSize = 12.sp)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                OverviewBatchActionChip(
+                                    icon = Icons.Default.ContentCopy,
+                                    label = "Copy",
+                                    enabled = orderedSelectedIds.isNotEmpty(),
+                                    onClick = {
+                                        onCopyPages(orderedSelectedIds)
+                                        clipboardRevision++
+                                    },
+                                )
+                                OverviewBatchActionChip(
+                                    icon = Icons.Default.ContentPaste,
+                                    label = if (copiedCount > 0) "Paste ($copiedCount)" else "Paste",
+                                    enabled = hasCopiedPages,
+                                    onClick = {
+                                        onPasteCopiedPages()
+                                        clipboardRevision++
+                                        selectMode = false
+                                        selectedPageIds = emptySet()
+                                    },
+                                )
+                                OverviewBatchActionChip(
+                                    icon = Icons.Default.Add,
+                                    label = "Duplicate",
+                                    enabled = orderedSelectedIds.isNotEmpty(),
+                                    onClick = {
+                                        onBatchDuplicatePages(orderedSelectedIds)
+                                        selectMode = false
+                                        selectedPageIds = emptySet()
+                                    },
+                                )
+                                OverviewBatchActionChip(
+                                    icon = Icons.Default.BookmarkBorder,
+                                    label = "Bookmark",
+                                    enabled = selectedPageIds.isNotEmpty(),
+                                    onClick = {
+                                        onBatchBookmark(selectedPageIds)
+                                        selectMode = false
+                                        selectedPageIds = emptySet()
+                                    },
+                                )
+                                OverviewBatchActionChip(
+                                    icon = Icons.Default.CallSplit,
+                                    label = "Split",
+                                    enabled = orderedSelectedIds.isNotEmpty(),
+                                    onClick = {
+                                        onOpenSplitPages(orderedSelectedIds)
+                                        selectMode = false
+                                        selectedPageIds = emptySet()
+                                    },
+                                )
+                                OverviewBatchActionChip(
+                                    icon = Icons.Default.MergeType,
+                                    label = "Merge",
+                                    enabled = true,
+                                    onClick = {
+                                        onOpenMergeNotes()
+                                    },
+                                )
+                                OverviewBatchActionChip(
+                                    icon = Icons.Default.Delete,
+                                    label = "Trash",
+                                    tint = Color(0xFFFF6B63),
+                                    enabled = selectedPageIds.isNotEmpty() && selectedPageIds.size < workingPages.size,
+                                    onClick = {
+                                        onMovePagesToTrash(selectedPageIds)
+                                        selectMode = false
+                                        selectedPageIds = emptySet()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Persistent Search Bar pinned at bottom
+                OutlinedTextField(
+                    value = state.searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    leadingIcon = { Icon(Icons.Default.Search, null, tint = colors.textSecondary) },
+                    placeholder = { Text("Search document…", fontSize = 13.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+
+    // Inline Dialog: Add Specific Page to Outline
+    outlineTargetPage?.let { (page, idx) ->
+        var heading by remember(page.id) { mutableStateOf("Section — Page ${idx + 1}") }
+        AlertDialog(
+            onDismissRequest = { outlineTargetPage = null },
+            title = { Text("Add Page ${idx + 1} to Outline") },
+            text = {
+                OutlinedTextField(
+                    value = heading,
+                    onValueChange = { heading = it },
+                    label = { Text("Outline heading") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (heading.isNotBlank()) onAddOutlineForPage(page.id, heading.trim())
+                    outlineTargetPage = null
+                }) { Text("Add") }
+            },
+            dismissButton = { TextButton(onClick = { outlineTargetPage = null }) { Text("Cancel") } },
+        )
+    }
+
+    // Inline Dialog: Add Quick Annotation to Specific Page
+    annotationTargetPage?.let { (page, idx) ->
+        var noteText by remember(page.id) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { annotationTargetPage = null },
+            title = { Text("Add Annotation — Page ${idx + 1}") },
+            text = {
+                OutlinedTextField(
+                    value = noteText,
+                    onValueChange = { noteText = it },
+                    label = { Text("Annotation comment or quote") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = noteText.isNotBlank(),
+                    onClick = {
+                        onAddAnnotationForPage(page.id, noteText.trim())
+                        annotationTargetPage = null
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { annotationTargetPage = null }) { Text("Cancel") } },
+        )
+    }
+
+    // Inline Dialog: Rename Audio Clip
+    renamingAudio?.let { audio ->
+        var newName by remember(audio.id) { mutableStateOf(audio.title) }
+        AlertDialog(
+            onDismissRequest = { renamingAudio = null },
+            title = { Text("Rename Audio Clip") },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    label = { Text("Clip title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onRenameAudio(audio, newName)
+                    renamingAudio = null
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { renamingAudio = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun OverviewBatchActionChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    tint: Color? = null,
+    onClick: () -> Unit,
+) {
+    val colors = com.fossnotes.core.designsystem.NoteinTheme.colors
+    val contentTint = when {
+        !enabled -> colors.textMuted.copy(alpha = 0.45f)
+        tint != null -> tint
+        else -> colors.textPrimary
+    }
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = colors.surfacePopover,
+        border = BorderStroke(0.75.dp, if (enabled) colors.pillBorder else colors.pillBorder.copy(alpha = 0.4f)),
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Icon(icon, contentDescription = label, tint = contentTint, modifier = Modifier.size(16.dp))
+            Text(label, fontSize = 10.sp, color = contentTint, maxLines = 1)
         }
     }
 }
+
+@Composable
+private fun AsyncPageThumbnail(
+    page: PageModel,
+    pageNumber: Int,
+    modifier: Modifier = Modifier,
+) {
+    var bmp by remember(page.thumbnailPath, page.modifiedAt) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(page.thumbnailPath, page.modifiedAt) {
+        bmp = if (page.thumbnailPath.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = java.io.File(page.thumbnailPath)
+                    if (!file.exists()) return@runCatching null
+                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
+                    android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
+                }.getOrNull()
+            }
+        } else {
+            null
+        }
+    }
+    val img = bmp
+    if (img != null && !img.isRecycled) {
+        Image(
+            bitmap = img.asImageBitmap(),
+            contentDescription = "Page $pageNumber",
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            modifier = modifier,
+        )
+    } else {
+        PaperTemplatePreviewCanvas(
+            theme = page.paperTheme,
+            modifier = modifier,
+        )
+    }
+}
+

@@ -339,14 +339,109 @@ object AiAssistantService {
             generatedAt = System.currentTimeMillis(),
         )
     }
+
+    /**
+     * Generates a structured document outline (title, 0-based pageIndex, level).
+     * Uses configured BYOK LLM when an API key or localhost endpoint is set,
+     * and automatically falls back to an on-device heading & section extractor offline.
+     */
+    suspend fun generateOutline(
+        noteTitle: String,
+        pageTexts: List<Pair<Int, String>>,
+        embeddedPdfOutlines: List<Pair<String, Int>>,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+    ): List<Triple<String, Int, Int>> = withContext(Dispatchers.IO) {
+        val compactPages = pageTexts
+            .filter { it.second.isNotBlank() }
+            .take(40)
+            .joinToString("\n\n") { (idx, txt) ->
+                "=== PAGE ${idx + 1} ===\n${txt.trim().take(600)}"
+            }
+            .take(12_000)
+
+        if (compactPages.isNotBlank() && (apiKey.isNotBlank() || baseUrl.contains("localhost") || baseUrl.contains("127.0.0.1"))) {
+            val sys = "Return ONLY a JSON array of objects with keys: title (string, concise section heading <= 60 chars), pageNumber (1-based integer), level (0 for chapter/main heading, 1 for subheading). Max 25 items."
+            val reply = callChatCompletion(
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                model = model,
+                systemPrompt = sys,
+                userContent = JsonPrimitive("Create a clean table-of-contents outline for \"$noteTitle\":\n\n$compactPages"),
+            )
+            if (reply != null) {
+                val parsed = parseOutlineJson(reply, pageTexts.size.coerceAtLeast(1))
+                if (parsed.isNotEmpty()) return@withContext parsed
+            }
+        }
+
+        // Offline / heuristic fallback: prefer embedded PDF TOC if rich, else extract headings per page
+        if (embeddedPdfOutlines.isNotEmpty()) {
+            return@withContext embeddedPdfOutlines.take(40).map { (title, pIdx) ->
+                Triple(title.trim().take(72), pIdx.coerceAtLeast(0), 0)
+            }
+        }
+
+        val results = ArrayList<Triple<String, Int, Int>>()
+        val seen = HashSet<String>()
+        val headingRegex = Regex("^(chapter|unit|part|lab|exercise|section|module|\\d+\\.|[IVX]+\\.)\\s+.+", RegexOption.IGNORE_CASE)
+        for ((idx, text) in pageTexts) {
+            if (text.isBlank()) continue
+            val lines = text.lines().map { it.trim() }.filter { it.length in 3..80 }
+            val candidates = lines.filter { line ->
+                headingRegex.matches(line) ||
+                    (line.length in 4..56 && line == line.uppercase() && line.any { it.isLetter() }) ||
+                    (line.endsWith(":") && line.length <= 48)
+            }.ifEmpty { lines.take(1) }
+
+            for (cand in candidates.take(2)) {
+                val clean = cand.trimEnd(':').trim()
+                val key = "${idx}_${clean.lowercase()}"
+                if (clean.length >= 3 && seen.add(key)) {
+                    val level = if (headingRegex.matches(clean) || clean == clean.uppercase()) 0 else 1
+                    results.add(Triple(clean.take(68), idx, level))
+                }
+            }
+            if (results.size >= 32) break
+        }
+        if (results.isEmpty() && pageTexts.isNotEmpty()) {
+            results.add(Triple(noteTitle.ifBlank { "Page 1" }, 0, 0))
+        }
+        results
+    }
+
+    private fun parseOutlineJson(rawReply: String, maxPageCount: Int): List<Triple<String, Int, Int>> = runCatching {
+        val start = rawReply.indexOf('[')
+        val end = rawReply.lastIndexOf(']')
+        if (start < 0 || end <= start) return emptyList()
+        val arr = EditorHttpClient.json.parseToJsonElement(rawReply.substring(start, end + 1)).jsonArray
+        arr.mapNotNull { el ->
+            val obj = el.jsonObject
+            val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val pageNum = obj["pageNumber"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                ?: obj["page"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                ?: 1
+            val level = obj["level"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()?.coerceIn(0, 2) ?: 0
+            if (title.isBlank()) null
+            else Triple(title.take(72), (pageNum - 1).coerceIn(0, (maxPageCount - 1).coerceAtLeast(0)), level)
+        }
+    }.getOrDefault(emptyList())
 }
 
 /**
  * Scoped audio recorder & playback engine for voice notes & stroke-to-audio sync.
+ * Supports true pause/resume, scrubbing, variable playback speed, AudioFocus,
+ * safe short-recording cleanup, and metadata duration extraction.
  */
 class AudioRecorderPlayer(private val context: Context) {
     private var recorder: MediaRecorder? = null
     private var player: MediaPlayer? = null
+    private val audioManager: android.media.AudioManager? =
+        context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+    private var focusRequest: android.media.AudioFocusRequest? = null
+    private var currentSpeed: Float = 1.0f
+
     var recordingStartMs: Long = 0L
         private set
     var currentRecordingFile: File? = null
@@ -355,6 +450,51 @@ class AudioRecorderPlayer(private val context: Context) {
         private set
     var isRecording: Boolean = false
         private set
+    var isPaused: Boolean = false
+        private set
+    var activeFilePath: String? = null
+        private set
+
+    private fun requestAudioFocus() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build(),
+                    )
+                    .setOnAudioFocusChangeListener { change ->
+                        if (change == android.media.AudioManager.AUDIOFOCUS_LOSS ||
+                            change == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+                        ) {
+                            pause()
+                        }
+                    }
+                    .build()
+                focusRequest = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(null, android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            }
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                focusRequest?.let { am.abandonAudioFocusRequest(it) }
+                focusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        }
+    }
 
     fun startRecording(noteId: String, audioId: String): File? {
         stopPlayback()
@@ -362,6 +502,7 @@ class AudioRecorderPlayer(private val context: Context) {
         val dir = File(context.filesDir, "audio/$noteId").apply { mkdirs() }
         val file = File(dir, "$audioId.m4a")
         return runCatching {
+            requestAudioFocus()
             val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(context)
             } else {
@@ -382,63 +523,168 @@ class AudioRecorderPlayer(private val context: Context) {
             recordingStartMs = System.currentTimeMillis()
             isRecording = true
             file
+        }.onFailure {
+            runCatching { file.delete() }
+            abandonAudioFocus()
         }.getOrNull()
     }
 
     fun stopRecording(): Pair<File, Long>? {
         if (!isRecording) return null
         val file = currentRecordingFile
-        val duration = (System.currentTimeMillis() - recordingStartMs).coerceAtLeast(500L)
-        runCatching { recorder?.stop() }
+        val elapsed = (System.currentTimeMillis() - recordingStartMs).coerceAtLeast(0L)
+        val stoppedCleanly = runCatching { recorder?.stop() }.isSuccess
         runCatching { recorder?.release() }
         recorder = null
         isRecording = false
         currentRecordingFile = null
         currentAudioId = null
-        return if (file != null && file.exists()) file to duration else null
+        abandonAudioFocus()
+        if (file == null || !file.exists() || !stoppedCleanly || file.length() < 256L) {
+            runCatching { file?.delete() }
+            return null
+        }
+        val probed = extractDurationMs(file.absolutePath)
+        val duration = if (probed > 0L) probed else elapsed.coerceAtLeast(500L)
+        return file to duration
     }
 
     fun currentRecordingOffsetMs(): Long =
         if (isRecording) (System.currentTimeMillis() - recordingStartMs).coerceAtLeast(0L) else 0L
 
-    fun play(filePath: String, seekMs: Int = 0, speed: Float = 1f, onCompletion: () -> Unit = {}) {
+    fun play(
+        filePath: String,
+        seekMs: Int = 0,
+        speed: Float = 1f,
+        onCompletion: () -> Unit = {},
+    ): Boolean {
         stopPlayback()
         if (!File(filePath).exists()) {
             onCompletion()
-            return
+            return false
         }
+        currentSpeed = speed.coerceIn(0.5f, 2.5f)
         val started = runCatching {
+            requestAudioFocus()
             val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
                 setDataSource(filePath)
                 prepare()
-                if (seekMs > 0) seekTo(seekMs)
-                playbackParams = playbackParams.setSpeed(speed.coerceIn(0.5f, 2.0f))
-                setOnCompletionListener { onCompletion() }
+                if (seekMs > 0) seekTo(seekMs.coerceAtMost(duration.coerceAtLeast(0)))
+                runCatching { playbackParams = playbackParams.setSpeed(currentSpeed) }
+                setOnCompletionListener {
+                    isPaused = false
+                    abandonAudioFocus()
+                    onCompletion()
+                }
+                setOnErrorListener { _, _, _ ->
+                    isPaused = false
+                    abandonAudioFocus()
+                    onCompletion()
+                    true
+                }
                 start()
             }
             player = mp
+            activeFilePath = filePath
+            isPaused = false
         }.isSuccess
         if (!started) {
+            abandonAudioFocus()
             onCompletion()
+        }
+        return started
+    }
+
+    fun pause(): Boolean {
+        val mp = player ?: return false
+        return runCatching {
+            if (mp.isPlaying) {
+                mp.pause()
+                isPaused = true
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+    }
+
+    fun resume(): Boolean {
+        val mp = player ?: return false
+        return runCatching {
+            if (!mp.isPlaying) {
+                requestAudioFocus()
+                mp.start()
+                runCatching { mp.playbackParams = mp.playbackParams.setSpeed(currentSpeed) }
+                isPaused = false
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+    }
+
+    fun isCurrentlyPlaying(): Boolean = runCatching { player?.isPlaying == true }.getOrDefault(false)
+
+    fun seekTo(positionMs: Int) {
+        val mp = player ?: return
+        runCatching {
+            val clamped = positionMs.coerceIn(0, mp.duration.coerceAtLeast(0))
+            mp.seekTo(clamped)
         }
     }
 
+    fun currentPositionMs(): Long = runCatching { player?.currentPosition?.toLong()?.coerceAtLeast(0L) ?: 0L }.getOrDefault(0L)
+
+    fun durationMs(): Long = runCatching { player?.duration?.toLong()?.coerceAtLeast(0L) ?: 0L }.getOrDefault(0L)
+
     fun setPlaybackSpeed(speed: Float) {
+        currentSpeed = speed.coerceIn(0.5f, 2.5f)
         runCatching {
             player?.let { mp ->
-                if (mp.isPlaying) mp.playbackParams = mp.playbackParams.setSpeed(speed.coerceIn(0.5f, 2.0f))
+                if (mp.isPlaying) {
+                    mp.playbackParams = mp.playbackParams.setSpeed(currentSpeed)
+                }
             }
         }
     }
 
     fun stopPlayback() {
-        runCatching { player?.stop() }
+        runCatching {
+            if (player?.isPlaying == true) player?.stop()
+        }
         runCatching { player?.release() }
         player = null
+        activeFilePath = null
+        isPaused = false
+        abandonAudioFocus()
     }
 
     fun release() {
         stopRecording()
         stopPlayback()
+    }
+
+    companion object {
+        fun extractDurationMs(filePath: String): Long {
+            if (filePath.isBlank() || !File(filePath).exists()) return 0L
+            val retriever = android.media.MediaMetadataRetriever()
+            return try {
+                retriever.setDataSource(filePath)
+                retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()
+                    ?.coerceAtLeast(0L)
+                    ?: 0L
+            } catch (_: Throwable) {
+                0L
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
     }
 }
