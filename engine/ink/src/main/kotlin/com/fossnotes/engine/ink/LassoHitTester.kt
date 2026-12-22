@@ -1,10 +1,15 @@
 package com.fossnotes.engine.ink
 
+import com.fossnotes.core.model.ImageItem
 import com.fossnotes.core.model.Point2D
 import com.fossnotes.core.model.RawStrokeData
 import com.fossnotes.core.model.Rect2D
+import com.fossnotes.core.model.ShapeItem
+import com.fossnotes.core.model.TextBoxItem
+import kotlin.math.max
+import kotlin.math.min
 
-/** Pure Kotlin ray-casting lasso hit-tester with AABB pre-filtering. */
+/** Pure Kotlin ray-casting and rectangular marquee lasso hit-tester with AABB pre-filtering. */
 object LassoHitTester {
 
     fun pointInPolygon(point: Point2D, polygon: List<Point2D>): Boolean {
@@ -53,5 +58,47 @@ object LassoHitTester {
             }
         }
         return selected
+    }
+
+    fun findSelectedStrokeIdsInRect(
+        strokes: List<RawStrokeData>,
+        rect: Rect2D,
+    ): Set<String> {
+        val norm = rect.normalized()
+        if (norm.width < 2f || norm.height < 2f || strokes.isEmpty()) return emptySet()
+        val selected = LinkedHashSet<String>()
+        for (stroke in strokes) {
+            if (StrokeMaskEngine.hitTestRect(stroke, norm)) {
+                selected.add(stroke.id)
+            }
+        }
+        return selected
+    }
+
+    fun findSelectedShapeIds(shapes: List<ShapeItem>, rect: Rect2D): Set<String> {
+        val norm = rect.normalized()
+        return shapes.filter { sh ->
+            val b = Rect2D(
+                min(sh.startX, sh.endX),
+                min(sh.startY, sh.endY),
+                max(sh.startX, sh.endX),
+                max(sh.startY, sh.endY),
+            )
+            b.intersects(norm)
+        }.mapTo(LinkedHashSet()) { it.id }
+    }
+
+    fun findSelectedTextBoxIds(textBoxes: List<TextBoxItem>, rect: Rect2D): Set<String> {
+        val norm = rect.normalized()
+        return textBoxes.filter { tb ->
+            Rect2D(tb.x, tb.y, tb.x + tb.width, tb.y + tb.height).intersects(norm)
+        }.mapTo(LinkedHashSet()) { it.id }
+    }
+
+    fun findSelectedImageIds(images: List<ImageItem>, rect: Rect2D): Set<String> {
+        val norm = rect.normalized()
+        return images.filter { img ->
+            Rect2D(img.x, img.y, img.x + img.width, img.y + img.height).intersects(norm)
+        }.mapTo(LinkedHashSet()) { it.id }
     }
 }
