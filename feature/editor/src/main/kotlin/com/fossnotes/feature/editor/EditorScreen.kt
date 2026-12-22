@@ -1,11 +1,21 @@
 package com.fossnotes.feature.editor
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.RectF
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -121,6 +131,7 @@ import com.fossnotes.core.model.ToolKind
 import com.fossnotes.core.model.ToolbarItemId
 import com.fossnotes.engine.canvas.FossNotesCanvasView
 import com.fossnotes.engine.canvas.MutationDelta
+import com.fossnotes.engine.canvas.SelectedRichKind
 import kotlinx.coroutines.delay
 import java.io.File
 import java.util.UUID
@@ -173,8 +184,18 @@ fun EditorScreen(
 
     var editingTextBox by remember { mutableStateOf<Pair<TextBoxItem, Boolean>?>(null) }
     var editingTable by remember { mutableStateOf<TableItem?>(null) }
+    var showStorageRationale by remember { mutableStateOf(false) }
+    var showImageInsertSheet by remember { mutableStateOf(false) }
+    var showOverlayRationale by remember { mutableStateOf(false) }
+    var showScreenCropOverlay by remember { mutableStateOf(false) }
+    var pendingCropNormRect by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var selectedRichKind by remember { mutableStateOf<com.fossnotes.engine.canvas.SelectedRichKind?>(null) }
+    var selectedRichPageId by remember { mutableStateOf<String?>(null) }
+    var selectedRichId by remember { mutableStateOf<String?>(null) }
+    var selectedRichBounds by remember { mutableStateOf<android.graphics.RectF?>(null) }
+    var showTableMoveTooltip by remember { mutableStateOf(false) }
 
-    // Auto-fade page indicator pill after page switches (keeps idle canvas clean)
+    // Auto-fade page indicator pill after page switches
     LaunchedEffect(state.currentPageIndex, state.pages.size) {
         if (!hasSeenInitialPage) {
             hasSeenInitialPage = true
@@ -187,8 +208,46 @@ fun EditorScreen(
         }
     }
 
+    LaunchedEffect(showTableMoveTooltip) {
+        if (showTableMoveTooltip) {
+            delay(3000L)
+            showTableMoveTooltip = false
+        }
+    }
+
     val imagePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let { viewModel.insertImageFromUri(it) }
+    }
+    val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) {
+            viewModel.showStatusMessage("File not selected")
+        } else {
+            viewModel.insertFileAttachment(uri)
+        }
+    }
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
+        if (bmp != null) {
+            viewModel.insertBitmapAsImage(bmp, "Photo")
+        }
+    }
+    val storagePermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        showImageInsertSheet = true
+    }
+    val mediaProjectionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val norm = pendingCropNormRect
+        pendingCropNormRect = null
+        val fullBmp = canvasRef?.captureCurrentViewportBitmap()
+        if (fullBmp != null && norm != null) {
+            val l = (norm.left * fullBmp.width).toInt().coerceIn(0, (fullBmp.width - 1).coerceAtLeast(0))
+            val t = (norm.top * fullBmp.height).toInt().coerceIn(0, (fullBmp.height - 1).coerceAtLeast(0))
+            val w = (norm.width * fullBmp.width).toInt().coerceIn(1, (fullBmp.width - l).coerceAtLeast(1))
+            val h = (norm.height * fullBmp.height).toInt().coerceIn(1, (fullBmp.height - t).coerceAtLeast(1))
+            val cropped = Bitmap.createBitmap(fullBmp, l, t, w, h)
+            fullBmp.recycle()
+            viewModel.insertBitmapAsImage(cropped, "Screen Snip")
+        } else if (res.resultCode != android.app.Activity.RESULT_OK) {
+            viewModel.showStatusMessage("Screen capture cancelled")
+        }
     }
     val audioPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let { viewModel.attachAudioFromUri(it) }
@@ -410,8 +469,19 @@ fun EditorScreen(
                                         showShapePickerSheet = true
                                     }
                                     ToolbarItemId.STUDY_TAPE -> viewModel.selectTool(ToolKind.STUDY_TAPE)
-                                    ToolbarItemId.INSERT_IMAGE -> imagePickerLauncher.launch("image/*")
-                                    ToolbarItemId.INSERT_FILE -> imagePickerLauncher.launch("*/*")
+                                    ToolbarItemId.INSERT_IMAGE -> {
+                                        val imgPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            Manifest.permission.READ_MEDIA_IMAGES
+                                        } else {
+                                            Manifest.permission.READ_EXTERNAL_STORAGE
+                                        }
+                                        if (ContextCompat.checkSelfPermission(context, imgPerm) == PackageManager.PERMISSION_GRANTED) {
+                                            showImageInsertSheet = true
+                                        } else {
+                                            showStorageRationale = true
+                                        }
+                                    }
+                                    ToolbarItemId.INSERT_FILE -> filePickerLauncher.launch(arrayOf("*/*"))
                                     ToolbarItemId.INSERT_STICKER -> showStickerPicker = true
                                     ToolbarItemId.INSERT_AUDIO -> {
                                         if (state.isRecordingAudio) viewModel.toggleAudioRecording()
@@ -425,8 +495,10 @@ fun EditorScreen(
                                     ToolbarItemId.RULER -> viewModel.toggleRuler()
                                     ToolbarItemId.SNIP_BIDI_LINK -> viewModel.selectTool(ToolKind.SNIP_LINK)
                                     ToolbarItemId.SCREENSHOT -> {
-                                        canvasRef?.captureCurrentViewportBitmap()?.let { bmp ->
-                                            viewModel.insertBitmapAsImage(bmp, "Screenshot")
+                                        if (Settings.canDrawOverlays(context)) {
+                                            showScreenCropOverlay = true
+                                        } else {
+                                            showOverlayRationale = true
                                         }
                                     }
                                     ToolbarItemId.RECOGNIZE_PAGE -> {
@@ -497,6 +569,7 @@ fun EditorScreen(
                                                     override fun onStudyTapeToggled(shape: ShapeItem) = viewModel.saveShape(shape)
                                                     override fun onTapPlaceTextBox(pageId: String, pageX: Float, pageY: Float) {
                                                         val currentState = viewModel.uiState.value
+                                                        val now = System.currentTimeMillis()
                                                         val fresh = TextBoxItem(
                                                             id = UUID.randomUUID().toString(),
                                                             pageId = pageId,
@@ -504,18 +577,48 @@ fun EditorScreen(
                                                             text = "",
                                                             x = pageX,
                                                             y = pageY,
-                                                            createdAt = System.currentTimeMillis(),
-                                                            modifiedAt = System.currentTimeMillis(),
+                                                            createdAt = now,
+                                                            modifiedAt = now,
                                                         )
-                                                        editingTextBox = fresh to false
+                                                        viewModel.saveTextBox(fresh)
+                                                        view.selectRichElement(SelectedRichKind.TEXT_BOX, pageId, fresh.id)
                                                     }
 
                                                     override fun onTextBoxTapped(item: TextBoxItem) {
-                                                        editingTextBox = item to true
+                                                        if (selectedRichKind == SelectedRichKind.TEXT_BOX && selectedRichId == item.id) {
+                                                            editingTextBox = item to true
+                                                        } else {
+                                                            view.selectRichElement(SelectedRichKind.TEXT_BOX, item.pageId, item.id)
+                                                        }
+                                                    }
+
+                                                    override fun onTextBoxUpdated(item: TextBoxItem) {
+                                                        viewModel.saveTextBox(item)
                                                     }
 
                                                     override fun onTableTapped(item: TableItem) {
-                                                        editingTable = item
+                                                        if (selectedRichKind == SelectedRichKind.TABLE && selectedRichId == item.id) {
+                                                            editingTable = item
+                                                        } else {
+                                                            view.selectRichElement(SelectedRichKind.TABLE, item.pageId, item.id)
+                                                            showTableMoveTooltip = true
+                                                        }
+                                                    }
+
+                                                    override fun onTableUpdated(item: TableItem) {
+                                                        viewModel.saveTable(item)
+                                                    }
+
+                                                    override fun onRichElementSelected(
+                                                        kind: SelectedRichKind?,
+                                                        pageId: String?,
+                                                        elementId: String?,
+                                                        screenBounds: RectF?,
+                                                    ) {
+                                                        selectedRichKind = kind
+                                                        selectedRichPageId = pageId
+                                                        selectedRichId = elementId
+                                                        selectedRichBounds = screenBounds
                                                     }
 
                                                     override fun onDualLinkTapped(item: DualLinkItem) {
@@ -784,6 +887,72 @@ fun EditorScreen(
                                 Icon(Icons.Default.Delete, contentDescription = "Delete selection", tint = colors.iconPrimary)
                             }
                         }
+                    }
+                }
+
+                // Selected Text Box Floating Bar (Section 8)
+                if (selectedRichKind == SelectedRichKind.TEXT_BOX && selectedRichPageId != null && selectedRichId != null) {
+                    val selectedTb = state.richElementsByPage[selectedRichPageId]?.textBoxes
+                        ?.firstOrNull { it.id == selectedRichId }
+                    if (selectedTb != null) {
+                        TextBoxFloatingBar(
+                            item = selectedTb,
+                            onUpdate = viewModel::saveTextBox,
+                            onEditFull = { editingTextBox = selectedTb to true },
+                            onCut = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("FossNotes Text", selectedTb.text))
+                                viewModel.deleteTextBox(selectedTb.pageId, selectedTb.id)
+                                canvasRef?.selectRichElement(null, null, null)
+                                viewModel.showStatusMessage("Cut · Press and hold to paste")
+                            },
+                            onDuplicate = {
+                                val copy = viewModel.duplicateTextBox(selectedTb)
+                                canvasRef?.selectRichElement(SelectedRichKind.TEXT_BOX, copy.pageId, copy.id)
+                            },
+                            onDelete = {
+                                viewModel.deleteTextBox(selectedTb.pageId, selectedTb.id)
+                                canvasRef?.selectRichElement(null, null, null)
+                            },
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 60.dp, start = 12.dp, end = 12.dp),
+                        )
+                    }
+                }
+
+                // Selected Table Floating Bar (Section 10)
+                if (selectedRichKind == SelectedRichKind.TABLE && selectedRichPageId != null && selectedRichId != null) {
+                    val selectedTbl = state.richElementsByPage[selectedRichPageId]?.tables
+                        ?.firstOrNull { it.id == selectedRichId }
+                    if (selectedTbl != null) {
+                        TableFloatingBar(
+                            table = selectedTbl,
+                            showMoveTooltip = showTableMoveTooltip,
+                            onUpdate = viewModel::saveTable,
+                            onUpdateDimensions = { r, c -> viewModel.updateTableDimensions(selectedTbl, r, c) },
+                            onResizeToFitContent = { viewModel.resizeTableToFitContent(selectedTbl) },
+                            onEditCells = { editingTable = selectedTbl },
+                            onCut = {
+                                val summary = selectedTbl.cells.joinToString("\n") { it.joinToString("\t") }
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("FossNotes Table", summary))
+                                viewModel.deleteTable(selectedTbl.pageId, selectedTbl.id)
+                                canvasRef?.selectRichElement(null, null, null)
+                                viewModel.showStatusMessage("Cut · Press and hold to paste")
+                            },
+                            onDuplicate = {
+                                val copy = viewModel.duplicateTable(selectedTbl)
+                                canvasRef?.selectRichElement(SelectedRichKind.TABLE, copy.pageId, copy.id)
+                            },
+                            onDelete = {
+                                viewModel.deleteTable(selectedTbl.pageId, selectedTbl.id)
+                                canvasRef?.selectRichElement(null, null, null)
+                            },
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 60.dp, start = 12.dp, end = 12.dp),
+                        )
                     }
                 }
 
@@ -1057,10 +1226,12 @@ fun EditorScreen(
                                 viewModel.selectTool(ToolKind.ANNOTATION)
                                 showAnnotationSheet = true
                             }
-                            PopoverActionRow(Icons.Default.Screenshot, "Screenshot") {
+                            PopoverActionRow(Icons.Default.Screenshot, "Screen Capture") {
                                 showToolbarMoreMenu = false
-                                canvasRef?.captureCurrentViewportBitmap()?.let { bmp ->
-                                    viewModel.insertBitmapAsImage(bmp, "Screenshot")
+                                if (Settings.canDrawOverlays(context)) {
+                                    showScreenCropOverlay = true
+                                } else {
+                                    showOverlayRationale = true
                                 }
                             }
                             PopoverActionRow(Icons.Default.PanTool, "Hand / Pan") {
@@ -1099,6 +1270,47 @@ fun EditorScreen(
                     }
                 }
             }
+        }
+
+        // Section 12: Full-Screen Dimmed Screen Capture Crop Overlay
+        if (showScreenCropOverlay) {
+            ScreenCaptureCropOverlay(
+                onCancel = { showScreenCropOverlay = false },
+                onConfirm = { normRect ->
+                    showScreenCropOverlay = false
+                    pendingCropNormRect = normRect
+                    val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                    if (mpm != null) {
+                        runCatching {
+                            mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+                        }.onFailure {
+                            val fullBmp = canvasRef?.captureCurrentViewportBitmap()
+                            pendingCropNormRect = null
+                            if (fullBmp != null) {
+                                val l = (normRect.left * fullBmp.width).toInt().coerceIn(0, (fullBmp.width - 1).coerceAtLeast(0))
+                                val t = (normRect.top * fullBmp.height).toInt().coerceIn(0, (fullBmp.height - 1).coerceAtLeast(0))
+                                val w = (normRect.width * fullBmp.width).toInt().coerceIn(1, (fullBmp.width - l).coerceAtLeast(1))
+                                val h = (normRect.height * fullBmp.height).toInt().coerceIn(1, (fullBmp.height - t).coerceAtLeast(1))
+                                val cropped = Bitmap.createBitmap(fullBmp, l, t, w, h)
+                                fullBmp.recycle()
+                                viewModel.insertBitmapAsImage(cropped, "Screen Snip")
+                            }
+                        }
+                    } else {
+                        val fullBmp = canvasRef?.captureCurrentViewportBitmap()
+                        pendingCropNormRect = null
+                        if (fullBmp != null) {
+                            val l = (normRect.left * fullBmp.width).toInt().coerceIn(0, (fullBmp.width - 1).coerceAtLeast(0))
+                            val t = (normRect.top * fullBmp.height).toInt().coerceIn(0, (fullBmp.height - 1).coerceAtLeast(0))
+                            val w = (normRect.width * fullBmp.width).toInt().coerceIn(1, (fullBmp.width - l).coerceAtLeast(1))
+                            val h = (normRect.height * fullBmp.height).toInt().coerceIn(1, (fullBmp.height - t).coerceAtLeast(1))
+                            val cropped = Bitmap.createBitmap(fullBmp, l, t, w, h)
+                            fullBmp.recycle()
+                            viewModel.insertBitmapAsImage(cropped, "Screen Snip")
+                        }
+                    }
+                },
+            )
         }
 
         SnackbarHost(
@@ -1258,18 +1470,21 @@ fun EditorScreen(
         }
     }
 
-    // Page Overview Panel (Pages, Outlines, Audio, Bookmarks + Search)
+    // Page Overview Panel (Pages, Outlines, Annotations, Audio, Bookmarks + Search)
     if (showOverviewSheet) {
         PageOverviewSheet(
             state = state,
             initialTab = overviewInitialTab,
             onDismiss = { showOverviewSheet = false },
+            onRenameNote = { showRenameDialog = true },
             onJumpPage = { idx -> canvasRef?.jumpToPage(idx) },
             onAddPage = { viewModel.addPage { idx -> canvasRef?.jumpToPage(idx) } },
             onDuplicatePage = viewModel::duplicatePage,
             onRotatePage = { pid -> viewModel.rotatePage(pid) { canvasRef?.invalidatePageVisual(pid) } },
             onToggleBookmark = viewModel::toggleBookmark,
             onDeletePage = viewModel::deletePage,
+            onBatchBookmark = viewModel::batchToggleBookmark,
+            onBatchDeletePages = viewModel::batchDeletePages,
             onAddOutline = viewModel::addOutlineForCurrentPage,
             onDeleteOutline = viewModel::deleteOutline,
             onToggleRecordAudio = {
@@ -1296,19 +1511,20 @@ fun EditorScreen(
             onDelete = if (existing) {
                 {
                     viewModel.deleteTextBox(tb.pageId, tb.id)
+                    canvasRef?.selectRichElement(null, null, null)
                     editingTextBox = null
                 }
             } else null,
         )
     }
 
-    // Table Grid Picker & Table Cell Editor
+    // Interactive Table Dimension Picker & Table Cell Editor (Section 10)
     if (showTableGridPicker) {
-        TableGridPickerDialog(
+        InteractiveTableDimensionPickerDialog(
             onDismiss = { showTableGridPicker = false },
             onInsert = { rows, cols ->
                 showTableGridPicker = false
-                val page = state.currentPage ?: return@TableGridPickerDialog
+                val page = state.currentPage ?: return@InteractiveTableDimensionPickerDialog
                 val tbl = TableItem(
                     id = UUID.randomUUID().toString(),
                     pageId = page.id,
@@ -1323,7 +1539,8 @@ fun EditorScreen(
                     createdAt = System.currentTimeMillis(),
                 )
                 viewModel.saveTable(tbl)
-                editingTable = tbl
+                canvasRef?.selectRichElement(SelectedRichKind.TABLE, page.id, tbl.id)
+                showTableMoveTooltip = true
             },
         )
     }
@@ -1338,7 +1555,67 @@ fun EditorScreen(
             },
             onDelete = {
                 viewModel.deleteTable(tbl.pageId, tbl.id)
+                canvasRef?.selectRichElement(null, null, null)
                 editingTable = null
+            },
+        )
+    }
+
+    // Section 9: Storage access rationale + Insert Image Popover (3-col Recent Images, Photo Library, Take Photo)
+    if (showStorageRationale) {
+        StorageAccessRationaleDialog(
+            onDismiss = {
+                showStorageRationale = false
+                showImageInsertSheet = true
+            },
+            onContinue = {
+                showStorageRationale = false
+                val imgPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    Manifest.permission.READ_MEDIA_IMAGES
+                } else {
+                    Manifest.permission.READ_EXTERNAL_STORAGE
+                }
+                storagePermissionLauncher.launch(imgPerm)
+            },
+        )
+    }
+
+    if (showImageInsertSheet) {
+        InsertImagePopoverSheet(
+            onDismiss = { showImageInsertSheet = false },
+            onPickImageUri = { uri -> viewModel.insertImageFromUri(uri) },
+            onOpenPhotoLibrary = { imagePickerLauncher.launch("image/*") },
+            onTakePhoto = { cameraLauncher.launch(null) },
+        )
+    }
+
+    // Section 11: Recognize Page ([T]) OCR Modal
+    if (state.ocrModalVisible) {
+        RecognizePageModal(
+            loading = state.ocrModalLoading,
+            recognizedText = state.ocrModalText,
+            onDismiss = viewModel::dismissOcrModal,
+            onCopied = { viewModel.showStatusMessage("Recognized text copied") },
+            onInsertAsTextBox = viewModel::insertRecognizedTextAsTextBox,
+        )
+    }
+
+    // Section 12: Overlay permission rationale for Floating Screen Capture / Snipping Tool
+    if (showOverlayRationale) {
+        OverlayPermissionRationaleDialog(
+            onDismiss = { showOverlayRationale = false },
+            onOpenOverlaySettings = {
+                showOverlayRationale = false
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:${context.packageName}"),
+                )
+                runCatching { context.startActivity(intent) }
+                    .onFailure { showScreenCropOverlay = true }
+            },
+            onSnipInAppNow = {
+                showOverlayRationale = false
+                showScreenCropOverlay = true
             },
         )
     }

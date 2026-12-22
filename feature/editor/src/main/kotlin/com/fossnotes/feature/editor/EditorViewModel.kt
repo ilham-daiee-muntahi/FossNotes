@@ -700,31 +700,139 @@ class EditorViewModel @Inject constructor(
 
     // OCR, Dictionary, Translation & AI
     fun recognizePageBitmap(bitmap: Bitmap) {
-        val page = _uiState.value.currentPage ?: return
-        val layerId = _uiState.value.activeLayerId
         viewModelScope.launch {
-            _uiState.update { it.copy(statusMessage = "Recognizing page text…") }
+            _uiState.update { it.copy(ocrModalVisible = true, ocrModalLoading = true, ocrModalText = "") }
             val text = PageOcrService.recognizeBitmap(bitmap)
             bitmap.recycle()
-            if (text.isBlank()) {
-                _uiState.update { it.copy(statusMessage = "No text detected on page") }
-                return@launch
+            _uiState.update {
+                it.copy(
+                    ocrModalLoading = false,
+                    ocrModalText = text,
+                    currentPageExtractedText = text.ifBlank { it.currentPageExtractedText },
+                )
             }
-            val tb = TextBoxItem(
-                id = UUID.randomUUID().toString(),
-                pageId = page.id,
-                layerId = layerId,
-                text = text,
-                x = 80f,
-                y = 80f,
-                width = 620f,
-                height = 280f,
-                backgroundColorArgb = 0xEEFFFDF7.toInt(),
-                createdAt = System.currentTimeMillis(),
-                modifiedAt = System.currentTimeMillis(),
-            )
-            saveTextBox(tb)
-            _uiState.update { it.copy(currentPageExtractedText = text, statusMessage = "Recognized text added to page") }
+        }
+    }
+
+    fun insertRecognizedTextAsTextBox(text: String) {
+        val page = _uiState.value.currentPage ?: return
+        if (text.isBlank()) return
+        val tb = TextBoxItem(
+            id = UUID.randomUUID().toString(),
+            pageId = page.id,
+            layerId = _uiState.value.activeLayerId,
+            text = text,
+            x = 80f,
+            y = 80f,
+            width = 620f,
+            height = 280f,
+            backgroundColorArgb = 0xEEFFFDF7.toInt(),
+            createdAt = System.currentTimeMillis(),
+            modifiedAt = System.currentTimeMillis(),
+        )
+        saveTextBox(tb)
+        _uiState.update { it.copy(statusMessage = "Inserted recognized text") }
+    }
+
+    fun duplicateTextBox(item: TextBoxItem): TextBoxItem {
+        val now = System.currentTimeMillis()
+        val copy = item.copy(
+            id = UUID.randomUUID().toString(),
+            x = item.x + 28f,
+            y = item.y + 28f,
+            isLocked = false,
+            createdAt = now,
+            modifiedAt = now,
+        )
+        saveTextBox(copy)
+        _uiState.update { it.copy(statusMessage = "Text box duplicated") }
+        return copy
+    }
+
+    fun duplicateTable(table: TableItem): TableItem {
+        val copy = table.copy(
+            id = UUID.randomUUID().toString(),
+            x = table.x + 28f,
+            y = table.y + 28f,
+            isLocked = false,
+            createdAt = System.currentTimeMillis(),
+        )
+        saveTable(copy)
+        _uiState.update { it.copy(statusMessage = "Table duplicated") }
+        return copy
+    }
+
+    fun updateTableDimensions(table: TableItem, newRows: Int, newCols: Int): TableItem {
+        val rCount = newRows.coerceIn(1, 16)
+        val cCount = newCols.coerceIn(1, 12)
+        val newCells = List(rCount) { r ->
+            List(cCount) { c -> table.cells.getOrNull(r)?.getOrNull(c).orEmpty() }
+        }
+        val rowH = (table.height / table.rows.coerceAtLeast(1)).coerceIn(32f, 120f)
+        val colW = (table.width / table.cols.coerceAtLeast(1)).coerceIn(60f, 220f)
+        val updated = table.copy(
+            rows = rCount,
+            cols = cCount,
+            cells = newCells,
+            width = (colW * cCount).coerceIn(160f, 1100f),
+            height = (rowH * rCount).coerceIn(90f, 1200f),
+        )
+        saveTable(updated)
+        return updated
+    }
+
+    fun resizeTableToFitContent(table: TableItem): TableItem {
+        val maxCellChars = table.cells.flatten().maxOfOrNull { it.length } ?: 0
+        val colW = (maxCellChars * 11f + 36f).coerceIn(72f, 200f)
+        val rowH = (table.fontSizeSp * 2.5f + 12f).coerceIn(38f, 76f)
+        val updated = table.copy(
+            width = (colW * table.cols.coerceAtLeast(1)).coerceIn(180f, 960f),
+            height = (rowH * table.rows.coerceAtLeast(1)).coerceIn(96f, 960f),
+        )
+        saveTable(updated)
+        _uiState.update { it.copy(statusMessage = "Resized table to fit content") }
+        return updated
+    }
+
+    fun insertFileAttachment(uri: Uri) {
+        val page = _uiState.value.currentPage ?: return
+        val mime = context.contentResolver.getType(uri).orEmpty()
+        if (mime.startsWith("image/")) {
+            insertImageFromUri(uri)
+            return
+        }
+        val fileName = runCatching {
+            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment ?: "Attached File"
+
+        val tb = TextBoxItem(
+            id = UUID.randomUUID().toString(),
+            pageId = page.id,
+            layerId = _uiState.value.activeLayerId,
+            text = "📎 $fileName",
+            x = 120f,
+            y = 140f,
+            width = 360f,
+            height = 76f,
+            fontSizeSp = 15f,
+            textColorArgb = 0xFF1A1C1E.toInt(),
+            backgroundColorArgb = 0xFFE8F0FE.toInt(),
+            createdAt = System.currentTimeMillis(),
+            modifiedAt = System.currentTimeMillis(),
+        )
+        saveTextBox(tb)
+        _uiState.update { it.copy(statusMessage = "Attached $fileName") }
+    }
+
+    fun batchToggleBookmark(pageIds: Set<String>) {
+        for (pid in pageIds) toggleBookmark(pid)
+    }
+
+    fun batchDeletePages(pageIds: Set<String>) {
+        for (pid in pageIds) {
+            if (_uiState.value.pages.size > 1) deletePage(pid)
         }
     }
 
