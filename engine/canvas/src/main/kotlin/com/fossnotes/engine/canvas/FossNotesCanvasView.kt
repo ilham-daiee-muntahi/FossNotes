@@ -18,10 +18,14 @@ import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesFinishedListener
 import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke
+import com.fossnotes.core.model.CanvasClipboardPayload
+import com.fossnotes.core.model.CanvasClipboardStore
 import com.fossnotes.core.model.DisplayTransform
 import com.fossnotes.core.model.DualLinkItem
 import com.fossnotes.core.model.EraserMode
 import com.fossnotes.core.model.HighlighterTipStyle
+import com.fossnotes.core.model.ImageItem
+import com.fossnotes.core.model.LaserMode
 import com.fossnotes.core.model.LassoMode
 import com.fossnotes.core.model.PageLayer
 import com.fossnotes.core.model.PageModel
@@ -48,13 +52,17 @@ import com.fossnotes.engine.ink.StrokeMaskEngine
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 enum class SelectedRichKind {
     TEXT_BOX,
     TABLE,
+    IMAGE,
     SHAPE,
 }
 
@@ -62,7 +70,8 @@ enum class SelectedRichKind {
  * Modular FossNotes canvas view host stacking:
  *  1) DryCanvasView — GPU RenderNode cached paper, PDF background, rich elements & committed ink
  *  2) InProgressStrokesView — Jetpack Ink front-buffer wet ink
- *  3) SelectionOverlayView — Lasso, Eraser ring, Shape/Snip/Annotation previews, Rich element resize handles, Ruler+Protractor, Mini Map
+ *  3) SelectionOverlayView — Lasso (with move & 4-corner resize), Eraser ring, Laser pointer,
+ *     Shape/Snip/Annotation previews, Rich element resize & rotate handles, Ruler+Protractor, Mini Map
  */
 @SuppressLint("ViewConstructor")
 class FossNotesCanvasView(
@@ -77,22 +86,52 @@ class FossNotesCanvasView(
         fun onViewportChanged(pageIndex: Int, zoom: Float, offsetX: Float, offsetY: Float)
         fun onSwipeUpAddPage() {}
         fun onShapeCreated(shape: ShapeItem) {}
+        fun onShapeUpdated(shape: ShapeItem) {}
         fun onStudyTapeToggled(shape: ShapeItem) {}
         fun onTapPlaceTextBox(pageId: String, pageX: Float, pageY: Float) {}
         fun onTextBoxTapped(item: TextBoxItem) {}
         fun onTextBoxUpdated(item: TextBoxItem) {}
         fun onTableTapped(item: TableItem) {}
         fun onTableUpdated(item: TableItem) {}
+        fun onImageTapped(item: ImageItem) {}
+        fun onImageUpdated(item: ImageItem) {}
         fun onRichElementSelected(kind: SelectedRichKind?, pageId: String?, elementId: String?, screenBounds: RectF?) {}
         fun onDualLinkTapped(item: DualLinkItem) {}
         fun onAnnotationCreated(quote: QuoteMarkupItem) {}
         fun onDeleteShape(shapeId: String) {}
         fun onDeleteQuote(quoteId: String) {}
         fun onRegionSnipped(pageId: String, pageRect: Rect2D, croppedBitmap: Bitmap?, isCircleToAsk: Boolean) {}
+        fun onPageLongPressed(pageId: String, pageX: Float, pageY: Float, screenX: Float, screenY: Float) {}
+        fun onSyncedStrokeTapped(offsetMs: Long) {}
+        fun onRichElementsBatchUpdated(
+            pageId: String,
+            shapes: List<ShapeItem>,
+            textBoxes: List<TextBoxItem>,
+            images: List<ImageItem>,
+        ) {}
+        fun onRichElementsBatchCreated(
+            pageId: String,
+            shapes: List<ShapeItem>,
+            textBoxes: List<TextBoxItem>,
+            images: List<ImageItem>,
+        ) {}
+        fun onRichElementsBatchDeleted(
+            pageId: String,
+            shapeIds: Set<String>,
+            textBoxIds: Set<String>,
+            imageIds: Set<String>,
+        ) {}
+        fun onRichElementCreatedFromPaste(
+            pageId: String,
+            textBox: TextBoxItem? = null,
+            table: TableItem? = null,
+            image: ImageItem? = null,
+        ) {}
     }
 
     var callbacks: Callbacks? = null
     var pdfPageBitmapProvider: ((Int) -> Bitmap?)? = null
+    var pagePdfBitmapProvider: ((PageModel) -> Bitmap?)? = null
 
     val viewport = ViewportController()
     val pageCache = RenderNodePageCache(maxEntries = 32)
@@ -142,13 +181,28 @@ class FossNotesCanvasView(
     private var swipeUpToAddPageEnabled: Boolean = true
     private var showMiniMapEnabled: Boolean = true
 
-    // Selected rich element (TextBox / Table) direct manipulation state
+    // Laser Pointer state
+    private data class LaserSample(val pageId: String, val pageX: Float, val pageY: Float, val timeMs: Long)
+    private var laserMode: LaserMode = LaserMode.TRAIL
+    private var laserColorArgb: Int = 0xFFFF1744.toInt()
+    private var laserFadeSeconds: Float = 2.0f
+    private val laserTrail = ArrayList<LaserSample>()
+    private var laserPointerDown: Boolean = false
+
+    // Audio-Synced Ink Replay state
+    private var audioSyncOffsets: Map<String, Long>? = null
+    private var audioPlayheadMs: Long = -1L
+
+    // Selected rich element (TextBox / Table / Image / Shape) direct manipulation state
     private var selectedRichKind: SelectedRichKind? = null
     private var selectedRichPageId: String? = null
     private var selectedRichId: String? = null
-    private var richDragMode: Int = 0 // 0=none, 1=move, 2..9=8 resize handles (TL,T,TR,R,BR,B,BL,L)
+    private var richDragMode: Int = 0 // 0=none, 1=move, 2..9=8 resize handles (TL,T,TR,R,BR,B,BL,L), 10=rotate
     private var richDragStartScreen: Point2D? = null
     private var richDragOrigRect: Rect2D? = null
+    private var richDragOrigRotation: Float = 0f
+    private var richDragStartAngle: Float = 0f
+    private var activeRotationBadgeDeg: Int? = null
     private var richDragMoved: Boolean = false
 
     // Ruler & Protractor state
@@ -171,6 +225,9 @@ class FossNotesCanvasView(
     private var bottomOverscrollAccum = 0f
     private var lastSwipeAddTriggerMs = 0L
 
+    // Pending jumpToPage target when page list hasn't bound yet
+    private var pendingJumpPageIndex: Int? = null
+
     // Active wet stroke tracking
     private val activeStrokeMeta = HashMap<InProgressStrokeId, PendingStrokeMeta>()
     private var currentWetStrokeId: InProgressStrokeId? = null
@@ -186,7 +243,7 @@ class FossNotesCanvasView(
     private var dragBoxStartPage: Point2D? = null
     private var dragBoxEndPage: Point2D? = null
 
-    // Eraser gesture state (supports multi-page erasing & area selection eraser)
+    // Eraser gesture state (supports multi-page erasing & area selection eraser + cancel rollback)
     private var lastEraserPageId: String? = null
     private var lastEraserPagePoint: Point2D? = null
     private var eraserCursorScreen: Point2D? = null
@@ -198,21 +255,31 @@ class FossNotesCanvasView(
     private val pendingDeletedStrokes = ArrayList<RawStrokeData>()
     private val pendingDeletedShapeIds = LinkedHashSet<String>()
     private val pendingDeletedQuoteIds = LinkedHashSet<String>()
+    private val pendingDeletedShapesBackup = ArrayList<ShapeItem>()
+    private val pendingDeletedQuotesBackup = ArrayList<QuoteMarkupItem>()
 
-    // Lasso gesture state
+    // Unified Lasso gesture & multi-element selection state (strokes + shapes + text boxes + images)
     private var lassoPageId: String? = null
     private val lassoScreenPath = ArrayList<Point2D>()
     private val lassoPagePath = ArrayList<Point2D>()
     private var lassoRectStartPage: Point2D? = null
     private var lassoRectEndPage: Point2D? = null
     private var selectedPageId: String? = null
-    private var selectedIds: Set<String> = emptySet()
-    private var isDraggingSelection: Boolean = false
+    private var selectedIds: Set<String> = emptySet() // selected stroke IDs
+    private var selectedShapeIds: Set<String> = emptySet()
+    private var selectedTextBoxIds: Set<String> = emptySet()
+    private var selectedImageIds: Set<String> = emptySet()
+    private var lassoDragMode: Int = 0 // 0=none, 1=move, 2=scaleTL, 3=scaleTR, 4=scaleBR, 5=scaleBL
     private var dragStartScreen: Point2D? = null
+    private var lassoOrigPageBounds: Rect2D? = null
     private val dragBeforeTransforms = LinkedHashMap<String, DisplayTransform>()
     private val dragCurrentTransforms = LinkedHashMap<String, DisplayTransform>()
+    private val dragBeforeShapes = LinkedHashMap<String, ShapeItem>()
+    private val dragBeforeTextBoxes = LinkedHashMap<String, TextBoxItem>()
+    private val dragBeforeImages = LinkedHashMap<String, ImageItem>()
     private var dragAccumDx: Float = 0f
     private var dragAccumDy: Float = 0f
+    private var dragLastScale: Float = 1f
 
     private var lastReportedPageIndex: Int = -1
     private var hasFittedInitialViewport: Boolean = false
@@ -231,6 +298,7 @@ class FossNotesCanvasView(
 
     init {
         BrushRegistry.init(context)
+        wetInkView.textureBitmapStore = BrushRegistry.textureBitmapStore()
         setBackgroundColor(Color.TRANSPARENT)
         addView(dryView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(wetInkView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -298,6 +366,7 @@ class FossNotesCanvasView(
 
         if (isNewNote) {
             boundNoteId = noteId
+            pendingJumpPageIndex = null
             undoRedo.clear()
             pageCache.trimMemory()
             pageCache.clearStrokeCache()
@@ -306,6 +375,9 @@ class FossNotesCanvasView(
                 strokesByPage[pid] = list.toMutableList()
             }
             clearSelection()
+            selectRichElement(null, null, null)
+            laserTrail.clear()
+            laserPointerDown = false
             initialPageIndex = savedPageIndex.coerceIn(0, (newPages.size - 1).coerceAtLeast(0))
             if (savedZoom > 0.1f && (savedOffsetX != 0f || savedOffsetY != 0f)) {
                 initialZoom = savedZoom
@@ -345,6 +417,13 @@ class FossNotesCanvasView(
                     pageCache.invalidatePage(p.id)
                     anyInvalidated = true
                 }
+            }
+            val pending = pendingJumpPageIndex
+            if (pending != null && pending in newPages.indices) {
+                pendingJumpPageIndex = null
+                viewport.jumpToPage(pending)
+                notifyViewportChanged()
+                anyInvalidated = true
             }
             if (anyInvalidated) {
                 dryView.invalidate()
@@ -406,9 +485,15 @@ class FossNotesCanvasView(
         newShapeLineStyle: StrokeLineStyle = shapeLineStyle,
         newShapeFillEnabled: Boolean = shapeFillEnabled,
         newShapeStrokeWidth: Float = shapeStrokeWidth,
+        newLaserMode: LaserMode = laserMode,
+        newLaserColorArgb: Int = laserColorArgb,
+        newLaserFadeSeconds: Float = laserFadeSeconds,
     ) {
         if (toolKind != ToolKind.LASSO && activeTool == ToolKind.LASSO) {
             clearSelection()
+        }
+        if (toolKind != ToolKind.LASER && activeTool == ToolKind.LASER) {
+            laserPointerDown = false
         }
         activeTool = toolKind
         activeShapeKind = shapeKind
@@ -436,13 +521,24 @@ class FossNotesCanvasView(
         shapeLineStyle = newShapeLineStyle
         shapeFillEnabled = newShapeFillEnabled
         shapeStrokeWidth = newShapeStrokeWidth
+        laserMode = newLaserMode
+        laserColorArgb = newLaserColorArgb
+        laserFadeSeconds = newLaserFadeSeconds.coerceIn(0.5f, 6f)
         gestureRouter.activeTool = if (readingModeEnabled) ToolKind.HAND else toolKind
+        gestureRouter.suppressInkLongPress = newHoldToErase
+    }
+
+    fun setAudioReplayState(syncOffsets: Map<String, Long>?, playheadMs: Long) {
+        audioSyncOffsets = syncOffsets
+        audioPlayheadMs = playheadMs
+        dryView.invalidate()
     }
 
     fun selectRichElement(kind: SelectedRichKind?, pageId: String?, elementId: String?) {
         selectedRichKind = kind
         selectedRichPageId = pageId
         selectedRichId = elementId
+        activeRotationBadgeDeg = null
         overlayView.invalidate()
         callbacks?.onRichElementSelected(kind, pageId, elementId, getSelectedRichScreenBounds())
     }
@@ -458,12 +554,33 @@ class FossNotesCanvasView(
                 ?.let { Rect2D(it.x, it.y, it.x + it.width, it.y + it.height) }
             SelectedRichKind.TABLE -> rich.tables.firstOrNull { it.id == id }
                 ?.let { Rect2D(it.x, it.y, it.x + it.width, it.y + it.height) }
+            SelectedRichKind.IMAGE -> rich.images.firstOrNull { it.id == id }?.let { img ->
+                val base = Rect2D(img.x, img.y, img.x + img.width, img.y + img.height)
+                if (abs(img.rotationDeg) > 0.1f) {
+                    DisplayTransform.fromRotationAround(img.rotationDeg, base.centerX, base.centerY)
+                        .mapBoundingBox(base)
+                } else {
+                    base
+                }
+            }
             SelectedRichKind.SHAPE -> rich.shapes.firstOrNull { it.id == id }
                 ?.let { Rect2D(min(it.startX, it.endX), min(it.startY, it.endY), max(it.startX, it.endX), max(it.startY, it.endY)) }
         } ?: return null
         val sb = tr.mapBoundingBox(pageRect)
         return RectF(sb.left, sb.top, sb.right, sb.bottom)
     }
+
+    private fun getSelectedImageUnrotatedScreenRect(): Pair<RectF, Float>? {
+        if (selectedRichKind != SelectedRichKind.IMAGE) return null
+        val pid = selectedRichPageId ?: return null
+        val id = selectedRichId ?: return null
+        val img = richByPage[pid]?.images?.firstOrNull { it.id == id } ?: return null
+        val tr = viewport.pageToScreenTransform(pid) ?: return null
+        val sb = tr.mapBoundingBox(Rect2D(img.x, img.y, img.x + img.width, img.y + img.height))
+        return RectF(sb.left, sb.top, sb.right, sb.bottom) to img.rotationDeg
+    }
+
+    fun getSelectionScreenBounds(): RectF? = computeSelectionScreenBounds()
 
     fun setEditorOptions(
         darkInversion: Boolean,
@@ -543,6 +660,11 @@ class FossNotesCanvasView(
     }
 
     fun jumpToPage(pageIndex: Int) {
+        if (pageIndex !in pages.indices) {
+            pendingJumpPageIndex = pageIndex
+            return
+        }
+        pendingJumpPageIndex = null
         viewport.jumpToPage(pageIndex)
         dryView.invalidate()
         overlayView.invalidate()
@@ -559,42 +681,376 @@ class FossNotesCanvasView(
         handleMutationDelta(delta)
     }
 
+    private fun totalSelectedCount(): Int =
+        selectedIds.size + selectedShapeIds.size + selectedTextBoxIds.size + selectedImageIds.size
+
     fun deleteSelection() {
         val pageId = selectedPageId ?: return
-        if (selectedIds.isEmpty()) return
-        val targets = strokesByPage[pageId]?.filter { it.id in selectedIds }.orEmpty()
-        if (targets.isEmpty()) return
-        val delta = undoRedo.execute(CanvasCommand.DeleteStrokes(targets), strokesByPage)
+        if (totalSelectedCount() == 0) return
+
+        if (selectedIds.isNotEmpty()) {
+            val targets = strokesByPage[pageId]?.filter { it.id in selectedIds }.orEmpty()
+            if (targets.isNotEmpty()) {
+                val delta = undoRedo.execute(CanvasCommand.DeleteStrokes(targets), strokesByPage)
+                handleMutationDelta(delta)
+            }
+        }
+        val rich = richByPage[pageId]
+        val sIds = selectedShapeIds.toSet()
+        val tbIds = selectedTextBoxIds.toSet()
+        val imgIds = selectedImageIds.toSet()
+        if (rich != null && (sIds.isNotEmpty() || tbIds.isNotEmpty() || imgIds.isNotEmpty())) {
+            richByPage[pageId] = rich.copy(
+                shapes = rich.shapes.filter { it.id !in sIds },
+                textBoxes = rich.textBoxes.filter { it.id !in tbIds },
+                images = rich.images.filter { it.id !in imgIds },
+            )
+            pageCache.invalidatePage(pageId)
+            dryView.invalidate()
+            callbacks?.onRichElementsBatchDeleted(pageId, sIds, tbIds, imgIds)
+        }
         clearSelection()
-        handleMutationDelta(delta)
     }
 
     fun recolorSelection(colorArgb: Int) {
         val pageId = selectedPageId ?: return
-        if (selectedIds.isEmpty()) return
-        val before = LinkedHashMap<String, Int>()
-        val after = LinkedHashMap<String, Int>()
-        for (s in strokesByPage[pageId].orEmpty()) {
-            if (s.id in selectedIds) {
-                before[s.id] = s.brushColorArgb
-                after[s.id] = colorArgb
+        if (totalSelectedCount() == 0) return
+
+        if (selectedIds.isNotEmpty()) {
+            val before = LinkedHashMap<String, Int>()
+            val after = LinkedHashMap<String, Int>()
+            for (s in strokesByPage[pageId].orEmpty()) {
+                if (s.id in selectedIds) {
+                    before[s.id] = s.brushColorArgb
+                    after[s.id] = colorArgb
+                }
+            }
+            if (before.isNotEmpty()) {
+                val delta = undoRedo.execute(CanvasCommand.RecolorStrokes(pageId, before, after), strokesByPage)
+                handleMutationDelta(delta)
             }
         }
-        if (before.isEmpty()) return
-        val delta = undoRedo.execute(CanvasCommand.RecolorStrokes(pageId, before, after), strokesByPage)
-        handleMutationDelta(delta)
+
+        val rich = richByPage[pageId]
+        if (rich != null && (selectedShapeIds.isNotEmpty() || selectedTextBoxIds.isNotEmpty())) {
+            val updatedShapes = ArrayList<ShapeItem>()
+            val newShapesList = rich.shapes.map { sh ->
+                if (sh.id in selectedShapeIds) {
+                    val fillAlpha = (sh.fillColorArgb ushr 24) and 0xFF
+                    val nextFill = if (fillAlpha > 0) (colorArgb and 0x00FFFFFF) or (fillAlpha shl 24) else 0
+                    sh.copy(strokeColorArgb = colorArgb, fillColorArgb = nextFill).also { updatedShapes.add(it) }
+                } else {
+                    sh
+                }
+            }
+            val updatedTextBoxes = ArrayList<TextBoxItem>()
+            val newTextBoxList = rich.textBoxes.map { tb ->
+                if (tb.id in selectedTextBoxIds) {
+                    tb.copy(textColorArgb = colorArgb).also { updatedTextBoxes.add(it) }
+                } else {
+                    tb
+                }
+            }
+            if (updatedShapes.isNotEmpty() || updatedTextBoxes.isNotEmpty()) {
+                richByPage[pageId] = rich.copy(shapes = newShapesList, textBoxes = newTextBoxList)
+                pageCache.invalidatePage(pageId)
+                dryView.invalidate()
+                callbacks?.onRichElementsBatchUpdated(pageId, updatedShapes, updatedTextBoxes, emptyList())
+            }
+        }
+    }
+
+    fun duplicateSelection() {
+        val pageId = selectedPageId ?: return
+        if (totalSelectedCount() == 0) return
+        val offset = 32f
+        val now = System.currentTimeMillis()
+
+        val newStrokeIds = LinkedHashSet<String>()
+        if (selectedIds.isNotEmpty()) {
+            val clonedStrokes = strokesByPage[pageId].orEmpty()
+                .filter { it.id in selectedIds }
+                .map { s ->
+                    val nid = UUID.randomUUID().toString()
+                    newStrokeIds.add(nid)
+                    s.copy(
+                        id = nid,
+                        creationTimeMs = now,
+                        transform = s.transform.translated(offset, offset),
+                    )
+                }
+            if (clonedStrokes.isNotEmpty()) {
+                val delta = undoRedo.execute(CanvasCommand.AddStrokes(clonedStrokes), strokesByPage)
+                handleMutationDelta(delta)
+            }
+        }
+
+        val newShapeIds = LinkedHashSet<String>()
+        val newTextBoxIds = LinkedHashSet<String>()
+        val newImageIds = LinkedHashSet<String>()
+        val rich = richByPage[pageId]
+        if (rich != null && (selectedShapeIds.isNotEmpty() || selectedTextBoxIds.isNotEmpty() || selectedImageIds.isNotEmpty())) {
+            val addedShapes = rich.shapes.filter { it.id in selectedShapeIds }.map { sh ->
+                val nid = UUID.randomUUID().toString()
+                newShapeIds.add(nid)
+                sh.copy(
+                    id = nid,
+                    startX = sh.startX + offset,
+                    startY = sh.startY + offset,
+                    endX = sh.endX + offset,
+                    endY = sh.endY + offset,
+                    createdAt = now,
+                )
+            }
+            val addedTextBoxes = rich.textBoxes.filter { it.id in selectedTextBoxIds }.map { tb ->
+                val nid = UUID.randomUUID().toString()
+                newTextBoxIds.add(nid)
+                tb.copy(id = nid, x = tb.x + offset, y = tb.y + offset, createdAt = now)
+            }
+            val addedImages = rich.images.filter { it.id in selectedImageIds }.map { img ->
+                val nid = UUID.randomUUID().toString()
+                newImageIds.add(nid)
+                img.copy(id = nid, x = img.x + offset, y = img.y + offset, createdAt = now)
+            }
+            if (addedShapes.isNotEmpty() || addedTextBoxes.isNotEmpty() || addedImages.isNotEmpty()) {
+                richByPage[pageId] = rich.copy(
+                    shapes = rich.shapes + addedShapes,
+                    textBoxes = rich.textBoxes + addedTextBoxes,
+                    images = rich.images + addedImages,
+                )
+                pageCache.invalidatePage(pageId)
+                dryView.invalidate()
+                callbacks?.onRichElementsBatchCreated(pageId, addedShapes, addedTextBoxes, addedImages)
+            }
+        }
+
+        selectedIds = newStrokeIds
+        selectedShapeIds = newShapeIds
+        selectedTextBoxIds = newTextBoxIds
+        selectedImageIds = newImageIds
+        callbacks?.onSelectionChanged(totalSelectedCount())
+        overlayView.invalidate()
+    }
+
+    fun copySelectionToClipboard(): Boolean {
+        val pageId = selectedPageId ?: return false
+        val bounds = computeSelectionPageBounds() ?: return false
+        val strokes = strokesByPage[pageId].orEmpty().filter { it.id in selectedIds }
+        val rich = richByPage[pageId]
+        val shapes = rich?.shapes?.filter { it.id in selectedShapeIds }.orEmpty()
+        val textBoxes = rich?.textBoxes?.filter { it.id in selectedTextBoxIds }.orEmpty()
+        val images = rich?.images?.filter { it.id in selectedImageIds }.orEmpty()
+        if (strokes.isEmpty() && shapes.isEmpty() && textBoxes.isEmpty() && images.isEmpty()) return false
+        CanvasClipboardStore.set(
+            CanvasClipboardPayload.LassoGroupPayload(
+                originBounds = bounds,
+                strokes = strokes,
+                shapes = shapes,
+                textBoxes = textBoxes,
+                images = images,
+            ),
+        )
+        return true
+    }
+
+    fun cutSelectionToClipboard(): Boolean {
+        if (!copySelectionToClipboard()) return false
+        deleteSelection()
+        return true
+    }
+
+    fun renderSelectionAsTransparentBitmap(maxSidePx: Int = 1024): Bitmap? {
+        val pageId = selectedPageId ?: return null
+        val bounds = computeSelectionPageBounds()?.expanded(12f) ?: return null
+        if (bounds.width < 2f || bounds.height < 2f) return null
+        val scale = (maxSidePx.toFloat() / max(bounds.width, bounds.height)).coerceIn(0.25f, 2f)
+        val bmpW = (bounds.width * scale).toInt().coerceAtLeast(1)
+        val bmpH = (bounds.height * scale).toInt().coerceAtLeast(1)
+        val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.scale(scale, scale)
+        canvas.translate(-bounds.left, -bounds.top)
+
+        val rich = richByPage[pageId]
+        if (rich != null) {
+            for (img in rich.images) {
+                if (img.id in selectedImageIds) RichElementPainter.drawImageOrSticker(canvas, img)
+            }
+            for (sh in rich.shapes) {
+                if (sh.id in selectedShapeIds) RichElementPainter.drawShape(canvas, sh, darkInvert = false)
+            }
+            for (tb in rich.textBoxes) {
+                if (tb.id in selectedTextBoxIds) RichElementPainter.drawTextBox(canvas, tb, darkInvert = false)
+            }
+        }
+        val selStrokes = strokesByPage[pageId].orEmpty().filter { it.id in selectedIds }
+        if (selStrokes.isNotEmpty()) {
+            val visibleIds = layers.filter { it.visible }.mapTo(LinkedHashSet()) { it.id }
+            pageCache.drawStrokesList(
+                canvas = canvas,
+                strokes = selStrokes,
+                visibleLayerIds = visibleIds,
+                layerOrder = layers.map { it.id },
+                darkInvert = false,
+            )
+        }
+        return bmp
+    }
+
+    fun pasteClipboardAt(pageId: String, pageX: Float, pageY: Float): Boolean {
+        val payload = CanvasClipboardStore.current ?: return false
+        val now = System.currentTimeMillis()
+        val targetLayer = activeLayerId.ifEmpty { layers.firstOrNull()?.id.orEmpty() }
+        val rich = richByPage[pageId] ?: PageRichElements()
+
+        return when (payload) {
+            is CanvasClipboardPayload.TextBoxPayload -> {
+                val tb = payload.item.copy(
+                    id = UUID.randomUUID().toString(),
+                    pageId = pageId,
+                    layerId = targetLayer,
+                    x = (pageX - payload.item.width * 0.5f).coerceAtLeast(16f),
+                    y = (pageY - payload.item.height * 0.5f).coerceAtLeast(16f),
+                    isLocked = false,
+                    createdAt = now,
+                )
+                richByPage[pageId] = rich.copy(textBoxes = rich.textBoxes + tb)
+                pageCache.invalidatePage(pageId)
+                dryView.invalidate()
+                callbacks?.onRichElementCreatedFromPaste(pageId, textBox = tb)
+                selectRichElement(SelectedRichKind.TEXT_BOX, pageId, tb.id)
+                true
+            }
+            is CanvasClipboardPayload.TablePayload -> {
+                val tbl = payload.item.copy(
+                    id = UUID.randomUUID().toString(),
+                    pageId = pageId,
+                    layerId = targetLayer,
+                    x = (pageX - payload.item.width * 0.5f).coerceAtLeast(16f),
+                    y = (pageY - payload.item.height * 0.5f).coerceAtLeast(16f),
+                    isLocked = false,
+                    createdAt = now,
+                )
+                richByPage[pageId] = rich.copy(tables = rich.tables + tbl)
+                pageCache.invalidatePage(pageId)
+                dryView.invalidate()
+                callbacks?.onRichElementCreatedFromPaste(pageId, table = tbl)
+                selectRichElement(SelectedRichKind.TABLE, pageId, tbl.id)
+                true
+            }
+            is CanvasClipboardPayload.ImagePayload -> {
+                val img = payload.item.copy(
+                    id = UUID.randomUUID().toString(),
+                    pageId = pageId,
+                    layerId = targetLayer,
+                    x = (pageX - payload.item.width * 0.5f).coerceAtLeast(16f),
+                    y = (pageY - payload.item.height * 0.5f).coerceAtLeast(16f),
+                    isLocked = false,
+                    createdAt = now,
+                )
+                richByPage[pageId] = rich.copy(images = rich.images + img)
+                pageCache.invalidatePage(pageId)
+                dryView.invalidate()
+                callbacks?.onRichElementCreatedFromPaste(pageId, image = img)
+                selectRichElement(SelectedRichKind.IMAGE, pageId, img.id)
+                true
+            }
+            is CanvasClipboardPayload.LassoGroupPayload -> {
+                val dx = pageX - payload.originBounds.centerX
+                val dy = pageY - payload.originBounds.centerY
+                val pastedStrokeIds = LinkedHashSet<String>()
+                if (payload.strokes.isNotEmpty()) {
+                    val cloned = payload.strokes.map { s ->
+                        val nid = UUID.randomUUID().toString()
+                        pastedStrokeIds.add(nid)
+                        s.copy(
+                            id = nid,
+                            pageId = pageId,
+                            layerId = targetLayer,
+                            creationTimeMs = now,
+                            transform = s.transform.translated(dx, dy),
+                        )
+                    }
+                    val delta = undoRedo.execute(CanvasCommand.AddStrokes(cloned), strokesByPage)
+                    handleMutationDelta(delta)
+                }
+                val addedShapes = payload.shapes.map { sh ->
+                    sh.copy(
+                        id = UUID.randomUUID().toString(),
+                        pageId = pageId,
+                        layerId = targetLayer,
+                        startX = sh.startX + dx,
+                        startY = sh.startY + dy,
+                        endX = sh.endX + dx,
+                        endY = sh.endY + dy,
+                        createdAt = now,
+                    )
+                }
+                val addedTextBoxes = payload.textBoxes.map { tb ->
+                    tb.copy(
+                        id = UUID.randomUUID().toString(),
+                        pageId = pageId,
+                        layerId = targetLayer,
+                        x = tb.x + dx,
+                        y = tb.y + dy,
+                        createdAt = now,
+                    )
+                }
+                val addedImages = payload.images.map { img ->
+                    img.copy(
+                        id = UUID.randomUUID().toString(),
+                        pageId = pageId,
+                        layerId = targetLayer,
+                        x = img.x + dx,
+                        y = img.y + dy,
+                        createdAt = now,
+                    )
+                }
+                if (addedShapes.isNotEmpty() || addedTextBoxes.isNotEmpty() || addedImages.isNotEmpty()) {
+                    richByPage[pageId] = rich.copy(
+                        shapes = rich.shapes + addedShapes,
+                        textBoxes = rich.textBoxes + addedTextBoxes,
+                        images = rich.images + addedImages,
+                    )
+                    pageCache.invalidatePage(pageId)
+                    dryView.invalidate()
+                    callbacks?.onRichElementsBatchCreated(pageId, addedShapes, addedTextBoxes, addedImages)
+                }
+                selectedPageId = pageId
+                selectedIds = pastedStrokeIds
+                selectedShapeIds = addedShapes.mapTo(LinkedHashSet()) { it.id }
+                selectedTextBoxIds = addedTextBoxes.mapTo(LinkedHashSet()) { it.id }
+                selectedImageIds = addedImages.mapTo(LinkedHashSet()) { it.id }
+                callbacks?.onSelectionChanged(totalSelectedCount())
+                overlayView.invalidate()
+                true
+            }
+        }
     }
 
     fun clearSelection() {
         selectedPageId = null
         selectedIds = emptySet()
+        selectedShapeIds = emptySet()
+        selectedTextBoxIds = emptySet()
+        selectedImageIds = emptySet()
         lassoPageId = null
         lassoScreenPath.clear()
         lassoPagePath.clear()
-        isDraggingSelection = false
+        lassoDragMode = 0
+        lassoOrigPageBounds = null
+        dragBeforeTransforms.clear()
+        dragCurrentTransforms.clear()
+        dragBeforeShapes.clear()
+        dragBeforeTextBoxes.clear()
+        dragBeforeImages.clear()
         callbacks?.onSelectionChanged(0)
         overlayView.invalidate()
     }
+
+    private fun resolvePdfBitmap(page: PageModel): Bitmap? =
+        pagePdfBitmapProvider?.invoke(page)
+            ?: if (page.pdfPageIndex >= 0) pdfPageBitmapProvider?.invoke(page.pdfPageIndex) else null
 
     fun renderPageThumbnail(pageId: String, maxSidePx: Int = 256): Bitmap? {
         val page = pages.firstOrNull { it.id == pageId } ?: return null
@@ -617,7 +1073,7 @@ class FossNotesCanvasView(
         canvas.scale(scale, scale)
         val visibleIds = layers.filter { it.visible }.mapTo(LinkedHashSet()) { it.id }
         val order = layers.map { it.id }
-        val pdfBmp = if (page.pdfPageIndex >= 0) pdfPageBitmapProvider?.invoke(page.pdfPageIndex) else null
+        val pdfBmp = resolvePdfBitmap(page)
         pageCache.drawPageDirect(
             canvas = canvas,
             pageW = pageW,
@@ -672,6 +1128,8 @@ class FossNotesCanvasView(
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        cancelHoldToEraseTimer()
+        gestureRouter.cancelLongPressTimer()
         if (finishedListenerAttached) {
             wetInkView.removeFinishedStrokesListener(this)
             finishedListenerAttached = false
@@ -689,7 +1147,7 @@ class FossNotesCanvasView(
         if (ruler.visible && handleRulerTouch(event)) {
             return true
         }
-        // 3. Direct move / 8-handle resize of a selected Text Box or Table
+        // 3. Direct move / 8-handle resize / rotation of a selected Text Box, Table, Image, or Shape
         if (!readingModeEnabled && selectedRichKind != null && handleSelectedRichTouch(event)) {
             return true
         }
@@ -701,18 +1159,34 @@ class FossNotesCanvasView(
         val pid = selectedRichPageId ?: return false
         val id = selectedRichId ?: return false
         val rich = richByPage[pid] ?: return false
-        val box = getSelectedRichScreenBounds() ?: return false
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
         val handleHitRadius = 22f * density
 
         val isLocked = when (kind) {
             SelectedRichKind.TEXT_BOX -> rich.textBoxes.firstOrNull { it.id == id }?.isLocked == true
             SelectedRichKind.TABLE -> rich.tables.firstOrNull { it.id == id }?.isLocked == true
+            SelectedRichKind.IMAGE -> rich.images.firstOrNull { it.id == id }?.isLocked == true
             SelectedRichKind.SHAPE -> false
         }
 
+        val imgScreenPair = if (kind == SelectedRichKind.IMAGE) getSelectedImageUnrotatedScreenRect() else null
+        val box = imgScreenPair?.first ?: getSelectedRichScreenBounds() ?: return false
+        val rotDeg = imgScreenPair?.second ?: 0f
+
         val x = event.x
         val y = event.y
+
+        // Transform touch into local unrotated screen coords for rotated images
+        val localPt = if (abs(rotDeg) > 0.1f) {
+            val rad = Math.toRadians(-rotDeg.toDouble())
+            val cosA = cos(rad).toFloat()
+            val sinA = sin(rad).toFloat()
+            val rx = x - box.centerX()
+            val ry = y - box.centerY()
+            Point2D(box.centerX() + rx * cosA - ry * sinA, box.centerY() + rx * sinA + ry * cosA)
+        } else {
+            Point2D(x, y)
+        }
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -729,23 +1203,31 @@ class FossNotesCanvasView(
                 )
                 var hitMode = 0
                 if (!isLocked) {
-                    handles.forEachIndexed { idx, h ->
-                        if (hypot((x - h.x).toDouble(), (y - h.y).toDouble()) <= handleHitRadius) {
-                            hitMode = idx + 2
+                    // Check bottom rotation handle for IMAGE first
+                    if (kind == SelectedRichKind.IMAGE) {
+                        val rotX = box.centerX()
+                        val rotY = box.bottom + 28f * density
+                        if (hypot((localPt.x - rotX).toDouble(), (localPt.y - rotY).toDouble()) <= handleHitRadius * 1.1f) {
+                            hitMode = 10
                         }
                     }
-                    // Also check top-left move grip pill slightly outside top-left corner
+                    if (hitMode == 0) {
+                        handles.forEachIndexed { idx, h ->
+                            if (hypot((localPt.x - h.x).toDouble(), (localPt.y - h.y).toDouble()) <= handleHitRadius) {
+                                hitMode = idx + 2
+                            }
+                        }
+                    }
                     val gripX = box.left - 14f * density
                     val gripY = box.top - 14f * density
-                    if (hitMode == 0 && hypot((x - gripX).toDouble(), (y - gripY).toDouble()) <= handleHitRadius) {
+                    if (hitMode == 0 && hypot((localPt.x - gripX).toDouble(), (localPt.y - gripY).toDouble()) <= handleHitRadius) {
                         hitMode = 1
                     }
                 }
-                if (hitMode == 0 && box.contains(x, y)) {
+                if (hitMode == 0 && box.contains(localPt.x, localPt.y)) {
                     hitMode = 1
                 }
                 if (hitMode == 0) {
-                    // Tapped outside the selected element -> deselect and let gestureRouter handle normal tap/draw
                     selectRichElement(null, null, null)
                     return false
                 }
@@ -754,12 +1236,17 @@ class FossNotesCanvasView(
                         ?.let { Rect2D(it.x, it.y, it.x + it.width, it.y + it.height) }
                     SelectedRichKind.TABLE -> rich.tables.firstOrNull { it.id == id }
                         ?.let { Rect2D(it.x, it.y, it.x + it.width, it.y + it.height) }
-                    SelectedRichKind.SHAPE -> null
+                    SelectedRichKind.IMAGE -> rich.images.firstOrNull { it.id == id }
+                        ?.let { Rect2D(it.x, it.y, it.x + it.width, it.y + it.height) }
+                    SelectedRichKind.SHAPE -> rich.shapes.firstOrNull { it.id == id }
+                        ?.let { Rect2D(it.startX, it.startY, it.endX, it.endY) }
                 } ?: return false
 
                 richDragMode = hitMode
                 richDragStartScreen = Point2D(x, y)
                 richDragOrigRect = origRect
+                richDragOrigRotation = rotDeg
+                richDragStartAngle = Math.toDegrees(atan2((y - box.centerY()).toDouble(), (x - box.centerX()).toDouble())).toFloat()
                 richDragMoved = false
                 return true
             }
@@ -774,41 +1261,141 @@ class FossNotesCanvasView(
                 }
                 if (!richDragMoved || isLocked) return true
 
-                val dx = (x - start.x) / viewport.zoom.coerceAtLeast(0.15f)
-                val dy = (y - start.y) / viewport.zoom.coerceAtLeast(0.15f)
-                val minW = if (kind == SelectedRichKind.TABLE) 160f else 90f
-                val minH = if (kind == SelectedRichKind.TABLE) 90f else 54f
+                val zoom = viewport.zoom.coerceAtLeast(0.15f)
+                val screenDx = x - start.x
+                val screenDy = y - start.y
 
-                var l = orig.left
-                var t = orig.top
-                var r = orig.right
-                var b = orig.bottom
-                when (richDragMode) {
-                    1 -> { l += dx; r += dx; t += dy; b += dy }
-                    2 -> { l = min(orig.right - minW, orig.left + dx); t = min(orig.bottom - minH, orig.top + dy) }
-                    3 -> { t = min(orig.bottom - minH, orig.top + dy) }
-                    4 -> { r = max(orig.left + minW, orig.right + dx); t = min(orig.bottom - minH, orig.top + dy) }
-                    5 -> { r = max(orig.left + minW, orig.right + dx) }
-                    6 -> { r = max(orig.left + minW, orig.right + dx); b = max(orig.top + minH, orig.bottom + dy) }
-                    7 -> { b = max(orig.top + minH, orig.bottom + dy) }
-                    8 -> { l = min(orig.right - minW, orig.left + dx); b = max(orig.top + minH, orig.bottom + dy) }
-                    9 -> { l = min(orig.right - minW, orig.left + dx) }
+                if (kind == SelectedRichKind.IMAGE && richDragMode == 10) {
+                    val curAngle = Math.toDegrees(atan2((y - box.centerY()).toDouble(), (x - box.centerX()).toDouble())).toFloat()
+                    var nextAngle = (richDragOrigRotation + (curAngle - richDragStartAngle)) % 360f
+                    if (nextAngle < 0f) nextAngle += 360f
+                    // Snap to nearest 15° increment within ±4°
+                    val nearest15 = (nextAngle / 15f).roundToInt() * 15f
+                    if (abs(nextAngle - nearest15) <= 4f) {
+                        nextAngle = nearest15 % 360f
+                    }
+                    activeRotationBadgeDeg = nextAngle.roundToInt() % 360
+                    val updatedList = rich.images.map { img ->
+                        if (img.id == id) img.copy(rotationDeg = nextAngle) else img
+                    }
+                    richByPage[pid] = rich.copy(images = updatedList)
+                    pageCache.invalidatePage(pid)
+                    dryView.invalidate()
+                    overlayView.invalidate()
+                    callbacks?.onRichElementSelected(kind, pid, id, getSelectedRichScreenBounds())
+                    return true
                 }
 
-                when (kind) {
-                    SelectedRichKind.TEXT_BOX -> {
-                        val updatedList = rich.textBoxes.map { tb ->
-                            if (tb.id == id) tb.copy(x = l, y = t, width = r - l, height = b - t) else tb
-                        }
-                        richByPage[pid] = rich.copy(textBoxes = updatedList)
+                // For resize on rotated image, project delta onto local image axes
+                val (dx, dy) = if (kind == SelectedRichKind.IMAGE && richDragMode in 2..9 && abs(richDragOrigRotation) > 0.1f) {
+                    val rad = Math.toRadians(-richDragOrigRotation.toDouble())
+                    val cosA = cos(rad).toFloat()
+                    val sinA = sin(rad).toFloat()
+                    ((screenDx * cosA - screenDy * sinA) / zoom) to ((screenDx * sinA + screenDy * cosA) / zoom)
+                } else {
+                    (screenDx / zoom) to (screenDy / zoom)
+                }
+
+                val minW = when (kind) {
+                    SelectedRichKind.TABLE -> 160f
+                    SelectedRichKind.IMAGE -> 48f
+                    SelectedRichKind.SHAPE -> 16f
+                    SelectedRichKind.TEXT_BOX -> 90f
+                }
+                val minH = when (kind) {
+                    SelectedRichKind.TABLE -> 90f
+                    SelectedRichKind.IMAGE -> 48f
+                    SelectedRichKind.SHAPE -> 16f
+                    SelectedRichKind.TEXT_BOX -> 54f
+                }
+
+                if (kind == SelectedRichKind.SHAPE) {
+                    val normOrig = orig.normalized()
+                    var l = normOrig.left
+                    var t = normOrig.top
+                    var r = normOrig.right
+                    var b = normOrig.bottom
+                    when (richDragMode) {
+                        1 -> { l += dx; r += dx; t += dy; b += dy }
+                        2 -> { l = min(normOrig.right - minW, normOrig.left + dx); t = min(normOrig.bottom - minH, normOrig.top + dy) }
+                        3 -> { t = min(normOrig.bottom - minH, normOrig.top + dy) }
+                        4 -> { r = max(normOrig.left + minW, normOrig.right + dx); t = min(normOrig.bottom - minH, normOrig.top + dy) }
+                        5 -> { r = max(normOrig.left + minW, normOrig.right + dx) }
+                        6 -> { r = max(normOrig.left + minW, normOrig.right + dx); b = max(normOrig.top + minH, normOrig.bottom + dy) }
+                        7 -> { b = max(normOrig.top + minH, normOrig.bottom + dy) }
+                        8 -> { l = min(normOrig.right - minW, normOrig.left + dx); b = max(normOrig.top + minH, normOrig.bottom + dy) }
+                        9 -> { l = min(normOrig.right - minW, normOrig.left + dx) }
                     }
-                    SelectedRichKind.TABLE -> {
-                        val updatedList = rich.tables.map { tbl ->
-                            if (tbl.id == id) tbl.copy(x = l, y = t, width = r - l, height = b - t) else tbl
+                    val flipX = orig.left > orig.right
+                    val flipY = orig.top > orig.bottom
+                    val updatedList = rich.shapes.map { sh ->
+                        if (sh.id == id) {
+                            sh.copy(
+                                startX = if (flipX) r else l,
+                                startY = if (flipY) b else t,
+                                endX = if (flipX) l else r,
+                                endY = if (flipY) t else b,
+                            )
+                        } else {
+                            sh
                         }
-                        richByPage[pid] = rich.copy(tables = updatedList)
                     }
-                    SelectedRichKind.SHAPE -> Unit
+                    richByPage[pid] = rich.copy(shapes = updatedList)
+                } else {
+                    var l = orig.left
+                    var t = orig.top
+                    var r = orig.right
+                    var b = orig.bottom
+                    val preserveAspect = kind == SelectedRichKind.IMAGE &&
+                        (rich.images.firstOrNull { it.id == id }?.lockAspectRatio == true) &&
+                        richDragMode in setOf(2, 4, 6, 8)
+                    val aspect = (orig.width / orig.height.coerceAtLeast(1f)).coerceIn(0.1f, 10f)
+
+                    when (richDragMode) {
+                        1 -> { l += dx; r += dx; t += dy; b += dy }
+                        2 -> {
+                            l = min(orig.right - minW, orig.left + dx)
+                            t = if (preserveAspect) orig.bottom - (orig.right - l) / aspect else min(orig.bottom - minH, orig.top + dy)
+                        }
+                        3 -> { t = min(orig.bottom - minH, orig.top + dy) }
+                        4 -> {
+                            r = max(orig.left + minW, orig.right + dx)
+                            t = if (preserveAspect) orig.bottom - (r - orig.left) / aspect else min(orig.bottom - minH, orig.top + dy)
+                        }
+                        5 -> { r = max(orig.left + minW, orig.right + dx) }
+                        6 -> {
+                            r = max(orig.left + minW, orig.right + dx)
+                            b = if (preserveAspect) orig.top + (r - orig.left) / aspect else max(orig.top + minH, orig.bottom + dy)
+                        }
+                        7 -> { b = max(orig.top + minH, orig.bottom + dy) }
+                        8 -> {
+                            l = min(orig.right - minW, orig.left + dx)
+                            b = if (preserveAspect) orig.top + (orig.right - l) / aspect else max(orig.top + minH, orig.bottom + dy)
+                        }
+                        9 -> { l = min(orig.right - minW, orig.left + dx) }
+                    }
+
+                    when (kind) {
+                        SelectedRichKind.TEXT_BOX -> {
+                            val updatedList = rich.textBoxes.map { tb ->
+                                if (tb.id == id) tb.copy(x = l, y = t, width = r - l, height = b - t) else tb
+                            }
+                            richByPage[pid] = rich.copy(textBoxes = updatedList)
+                        }
+                        SelectedRichKind.TABLE -> {
+                            val updatedList = rich.tables.map { tbl ->
+                                if (tbl.id == id) tbl.copy(x = l, y = t, width = r - l, height = b - t) else tbl
+                            }
+                            richByPage[pid] = rich.copy(tables = updatedList)
+                        }
+                        SelectedRichKind.IMAGE -> {
+                            val updatedList = rich.images.map { img ->
+                                if (img.id == id) img.copy(x = l, y = t, width = (r - l).coerceAtLeast(minW), height = (b - t).coerceAtLeast(minH)) else img
+                            }
+                            richByPage[pid] = rich.copy(images = updatedList)
+                        }
+                        SelectedRichKind.SHAPE -> Unit
+                    }
                 }
                 pageCache.invalidatePage(pid)
                 dryView.invalidate()
@@ -823,6 +1410,7 @@ class FossNotesCanvasView(
                 richDragMode = 0
                 richDragStartScreen = null
                 richDragOrigRect = null
+                activeRotationBadgeDeg = null
                 richDragMoved = false
 
                 val curRich = richByPage[pid] ?: return true
@@ -830,16 +1418,18 @@ class FossNotesCanvasView(
                     when (kind) {
                         SelectedRichKind.TEXT_BOX -> curRich.textBoxes.firstOrNull { it.id == id }?.let { callbacks?.onTextBoxUpdated(it) }
                         SelectedRichKind.TABLE -> curRich.tables.firstOrNull { it.id == id }?.let { callbacks?.onTableUpdated(it) }
-                        SelectedRichKind.SHAPE -> Unit
+                        SelectedRichKind.IMAGE -> curRich.images.firstOrNull { it.id == id }?.let { callbacks?.onImageUpdated(it) }
+                        SelectedRichKind.SHAPE -> curRich.shapes.firstOrNull { it.id == id }?.let { callbacks?.onShapeUpdated(it) }
                     }
                 } else if (!wasMoved) {
-                    // Single tap on an already-selected Text Box or Table opens its editor
                     when (kind) {
                         SelectedRichKind.TEXT_BOX -> curRich.textBoxes.firstOrNull { it.id == id }?.let { callbacks?.onTextBoxTapped(it) }
                         SelectedRichKind.TABLE -> curRich.tables.firstOrNull { it.id == id }?.let { callbacks?.onTableTapped(it) }
+                        SelectedRichKind.IMAGE -> curRich.images.firstOrNull { it.id == id }?.let { callbacks?.onImageTapped(it) }
                         SelectedRichKind.SHAPE -> Unit
                     }
                 }
+                overlayView.invalidate()
                 callbacks?.onRichElementSelected(kind, pid, id, getSelectedRichScreenBounds())
                 return true
             }
@@ -981,6 +1571,31 @@ class FossNotesCanvasView(
         tryHandleElementTap(pageId, pagePt, effectiveTool)
     }
 
+    override fun onLongPress(screenX: Float, screenY: Float) {
+        if (readingModeEnabled) return
+        val pageId = viewport.findPageIdAtScreen(screenX, screenY) ?: return
+        val pagePt = viewport.screenToPage(pageId, screenX, screenY) ?: return
+        if (activeTool == ToolKind.SHAPE) {
+            val rich = richByPage[pageId]
+            if (rich != null) {
+                val hitShape = rich.shapes.asReversed().firstOrNull { sh ->
+                    StrokeMaskEngine.hitTestShape(sh, pagePt, pagePt, 18f) ||
+                        Rect2D(
+                            min(sh.startX, sh.endX),
+                            min(sh.startY, sh.endY),
+                            max(sh.startX, sh.endX),
+                            max(sh.startY, sh.endY),
+                        ).expanded(10f).contains(pagePt.x, pagePt.y)
+                }
+                if (hitShape != null) {
+                    selectRichElement(SelectedRichKind.SHAPE, pageId, hitShape.id)
+                    return
+                }
+            }
+        }
+        callbacks?.onPageLongPressed(pageId, pagePt.x, pagePt.y, screenX, screenY)
+    }
+
     override fun onToolDown(event: MotionEvent, pointerId: Int, predicted: MotionEvent?, forceEraser: Boolean) {
         if (readingModeEnabled) return
         val tool = if (forceEraser) ToolKind.ERASER else activeTool
@@ -990,7 +1605,7 @@ class FossNotesCanvasView(
         val pageId = viewport.findPageIdAtScreen(sx, sy) ?: pages.getOrNull(viewport.currentPageIndex())?.id ?: return
         val pagePt = viewport.screenToPage(pageId, sx, sy)
 
-        // Check tap on interactive rich elements (Study Tape reveal/hide, Dual Link jump, TextBox/Table edit)
+        // Check tap on interactive rich elements (Study Tape reveal/hide, Dual Link jump, TextBox/Table/Image select)
         if (pagePt != null && (tool == ToolKind.HAND || tool == ToolKind.TEXT_BOX || tool == ToolKind.STUDY_TAPE)) {
             if (tryHandleElementTap(pageId, pagePt, tool)) return
         }
@@ -1011,6 +1626,17 @@ class FossNotesCanvasView(
         }
 
         when {
+            tool == ToolKind.LASER -> {
+                if (pagePt != null) {
+                    laserPointerDown = true
+                    if (laserMode == LaserMode.SPOTLIGHT) {
+                        laserTrail.clear()
+                    }
+                    laserTrail.add(LaserSample(pageId, pagePt.x, pagePt.y, System.currentTimeMillis()))
+                    overlayView.invalidate()
+                }
+            }
+
             tool.isInkTool -> {
                 val transform = viewport.pageToScreenTransform(pageId) ?: return
                 val page = pages.firstOrNull { it.id == pageId } ?: return
@@ -1079,13 +1705,37 @@ class FossNotesCanvasView(
 
             tool == ToolKind.LASSO -> {
                 val existingBox = computeSelectionScreenBounds()
-                if (lassoMode != LassoMode.SNIP && existingBox != null && existingBox.contains(sx, sy)) {
-                    isDraggingSelection = true
+                val density = resources.displayMetrics.density.coerceAtLeast(1f)
+                val cornerHitR = 24f * density
+                var hitMode = 0
+                if (lassoMode != LassoMode.SNIP && existingBox != null) {
+                    val corners = listOf(
+                        Point2D(existingBox.left, existingBox.top), // 2: TL
+                        Point2D(existingBox.right, existingBox.top), // 3: TR
+                        Point2D(existingBox.right, existingBox.bottom), // 4: BR
+                        Point2D(existingBox.left, existingBox.bottom), // 5: BL
+                    )
+                    corners.forEachIndexed { cIdx, c ->
+                        if (hypot((sx - c.x).toDouble(), (sy - c.y).toDouble()) <= cornerHitR) {
+                            hitMode = cIdx + 2
+                        }
+                    }
+                    if (hitMode == 0 && existingBox.contains(sx, sy)) {
+                        hitMode = 1
+                    }
+                }
+                if (hitMode != 0) {
+                    lassoDragMode = hitMode
                     dragStartScreen = Point2D(sx, sy)
+                    lassoOrigPageBounds = computeSelectionPageBounds()
                     dragAccumDx = 0f
                     dragAccumDy = 0f
+                    dragLastScale = 1f
                     dragBeforeTransforms.clear()
                     dragCurrentTransforms.clear()
+                    dragBeforeShapes.clear()
+                    dragBeforeTextBoxes.clear()
+                    dragBeforeImages.clear()
                     val pid = selectedPageId
                     if (pid != null) {
                         for (s in strokesByPage[pid].orEmpty()) {
@@ -1093,6 +1743,12 @@ class FossNotesCanvasView(
                                 dragBeforeTransforms[s.id] = s.transform
                                 dragCurrentTransforms[s.id] = s.transform
                             }
+                        }
+                        val rich = richByPage[pid]
+                        if (rich != null) {
+                            for (sh in rich.shapes) if (sh.id in selectedShapeIds) dragBeforeShapes[sh.id] = sh
+                            for (tb in rich.textBoxes) if (tb.id in selectedTextBoxIds) dragBeforeTextBoxes[tb.id] = tb
+                            for (img in rich.images) if (img.id in selectedImageIds) dragBeforeImages[img.id] = img
                         }
                     }
                 } else {
@@ -1143,6 +1799,23 @@ class FossNotesCanvasView(
         }
 
         when {
+            tool == ToolKind.LASER -> {
+                val pid = viewport.findPageIdAtScreen(sx, sy) ?: pages.getOrNull(viewport.currentPageIndex())?.id ?: return
+                val pt = viewport.screenToPage(pid, sx, sy) ?: return
+                val now = System.currentTimeMillis()
+                if (laserMode == LaserMode.SPOTLIGHT) {
+                    laserTrail.clear()
+                    laserTrail.add(LaserSample(pid, pt.x, pt.y, now))
+                } else {
+                    val last = laserTrail.lastOrNull()
+                    if (last == null || last.pageId != pid || hypot((pt.x - last.pageX).toDouble(), (pt.y - last.pageY).toDouble()) > 3.0) {
+                        laserTrail.add(LaserSample(pid, pt.x, pt.y, now))
+                        if (laserTrail.size > 240) laserTrail.removeAt(0)
+                    }
+                }
+                overlayView.invalidate()
+            }
+
             tool.isInkTool -> {
                 holdStartScreen?.let { start ->
                     val thresholdPx = 12f * resources.displayMetrics.density
@@ -1176,20 +1849,108 @@ class FossNotesCanvasView(
             }
 
             tool == ToolKind.LASSO -> {
-                if (isDraggingSelection) {
+                if (lassoDragMode != 0) {
                     val start = dragStartScreen ?: return
                     val pid = selectedPageId ?: return
-                    val totalDx = (sx - start.x) / viewport.zoom
-                    val totalDy = (sy - start.y) / viewport.zoom
-                    dragAccumDx = totalDx
-                    dragAccumDy = totalDy
-                    val list = strokesByPage[pid] ?: return
-                    for (i in list.indices) {
-                        val s = list[i]
-                        val orig = dragBeforeTransforms[s.id] ?: continue
-                        val updated = orig.translated(totalDx, totalDy)
-                        dragCurrentTransforms[s.id] = updated
-                        list[i] = s.copy(transform = updated)
+                    val origBox = lassoOrigPageBounds ?: return
+                    val zoom = viewport.zoom.coerceAtLeast(0.15f)
+
+                    if (lassoDragMode == 1) {
+                        // Translate all selected strokes + rich elements
+                        val totalDx = (sx - start.x) / zoom
+                        val totalDy = (sy - start.y) / zoom
+                        dragAccumDx = totalDx
+                        dragAccumDy = totalDy
+                        val list = strokesByPage[pid]
+                        if (list != null) {
+                            for (i in list.indices) {
+                                val s = list[i]
+                                val orig = dragBeforeTransforms[s.id] ?: continue
+                                val updated = orig.translated(totalDx, totalDy)
+                                dragCurrentTransforms[s.id] = updated
+                                list[i] = s.copy(transform = updated)
+                            }
+                        }
+                        val rich = richByPage[pid]
+                        if (rich != null && (dragBeforeShapes.isNotEmpty() || dragBeforeTextBoxes.isNotEmpty() || dragBeforeImages.isNotEmpty())) {
+                            richByPage[pid] = rich.copy(
+                                shapes = rich.shapes.map { sh ->
+                                    val orig = dragBeforeShapes[sh.id] ?: return@map sh
+                                    orig.copy(
+                                        startX = orig.startX + totalDx,
+                                        startY = orig.startY + totalDy,
+                                        endX = orig.endX + totalDx,
+                                        endY = orig.endY + totalDy,
+                                    )
+                                },
+                                textBoxes = rich.textBoxes.map { tb ->
+                                    val orig = dragBeforeTextBoxes[tb.id] ?: return@map tb
+                                    orig.copy(x = orig.x + totalDx, y = orig.y + totalDy)
+                                },
+                                images = rich.images.map { img ->
+                                    val orig = dragBeforeImages[img.id] ?: return@map img
+                                    orig.copy(x = orig.x + totalDx, y = orig.y + totalDy)
+                                },
+                            )
+                        }
+                    } else {
+                        // Proportional corner scale anchored at opposite corner of origBox
+                        val curPagePt = viewport.screenToPage(pid, sx, sy) ?: return
+                        val (anchorX, anchorY, cornerX, cornerY) = when (lassoDragMode) {
+                            2 -> floatArrayOf(origBox.right, origBox.bottom, origBox.left, origBox.top)
+                            3 -> floatArrayOf(origBox.left, origBox.bottom, origBox.right, origBox.top)
+                            4 -> floatArrayOf(origBox.left, origBox.top, origBox.right, origBox.bottom)
+                            else -> floatArrayOf(origBox.right, origBox.top, origBox.left, origBox.bottom)
+                        }
+                        val origDist = hypot((cornerX - anchorX).toDouble(), (cornerY - anchorY).toDouble()).toFloat().coerceAtLeast(12f)
+                        val curDist = hypot((curPagePt.x - anchorX).toDouble(), (curPagePt.y - anchorY).toDouble()).toFloat()
+                        val scale = (curDist / origDist).coerceIn(0.15f, 6.0f)
+                        dragLastScale = scale
+
+                        val list = strokesByPage[pid]
+                        if (list != null) {
+                            for (i in list.indices) {
+                                val s = list[i]
+                                val orig = dragBeforeTransforms[s.id] ?: continue
+                                val updated = orig.scaled(scale, anchorX, anchorY)
+                                dragCurrentTransforms[s.id] = updated
+                                list[i] = s.copy(transform = updated)
+                            }
+                        }
+                        val rich = richByPage[pid]
+                        if (rich != null && (dragBeforeShapes.isNotEmpty() || dragBeforeTextBoxes.isNotEmpty() || dragBeforeImages.isNotEmpty())) {
+                            richByPage[pid] = rich.copy(
+                                shapes = rich.shapes.map { sh ->
+                                    val orig = dragBeforeShapes[sh.id] ?: return@map sh
+                                    orig.copy(
+                                        startX = anchorX + (orig.startX - anchorX) * scale,
+                                        startY = anchorY + (orig.startY - anchorY) * scale,
+                                        endX = anchorX + (orig.endX - anchorX) * scale,
+                                        endY = anchorY + (orig.endY - anchorY) * scale,
+                                        strokeWidth = (orig.strokeWidth * scale).coerceIn(1f, 36f),
+                                    )
+                                },
+                                textBoxes = rich.textBoxes.map { tb ->
+                                    val orig = dragBeforeTextBoxes[tb.id] ?: return@map tb
+                                    orig.copy(
+                                        x = anchorX + (orig.x - anchorX) * scale,
+                                        y = anchorY + (orig.y - anchorY) * scale,
+                                        width = (orig.width * scale).coerceAtLeast(64f),
+                                        height = (orig.height * scale).coerceAtLeast(40f),
+                                        fontSizeSp = (orig.fontSizeSp * scale).coerceIn(8f, 96f),
+                                    )
+                                },
+                                images = rich.images.map { img ->
+                                    val orig = dragBeforeImages[img.id] ?: return@map img
+                                    orig.copy(
+                                        x = anchorX + (orig.x - anchorX) * scale,
+                                        y = anchorY + (orig.y - anchorY) * scale,
+                                        width = (orig.width * scale).coerceAtLeast(36f),
+                                        height = (orig.height * scale).coerceAtLeast(36f),
+                                    )
+                                },
+                            )
+                        }
                     }
                     pageCache.invalidatePage(pid)
                     dryView.invalidate()
@@ -1232,6 +1993,11 @@ class FossNotesCanvasView(
         }
 
         when {
+            tool == ToolKind.LASER -> {
+                laserPointerDown = false
+                overlayView.invalidate()
+            }
+
             tool.isInkTool -> {
                 val strokeId = currentWetStrokeId ?: return
                 wetInkView.finishStroke(event, pointerId, strokeId)
@@ -1292,6 +2058,8 @@ class FossNotesCanvasView(
                 pendingDeletedStrokes.clear()
                 pendingDeletedShapeIds.clear()
                 pendingDeletedQuoteIds.clear()
+                pendingDeletedShapesBackup.clear()
+                pendingDeletedQuotesBackup.clear()
                 lastEraserPageId = null
                 lastEraserPagePoint = null
                 eraserCursorScreen = null
@@ -1299,29 +2067,65 @@ class FossNotesCanvasView(
             }
 
             tool == ToolKind.LASSO -> {
-                if (isDraggingSelection) {
+                if (lassoDragMode != 0) {
                     val pid = selectedPageId
-                    if (pid != null && (abs(dragAccumDx) > 0.5f || abs(dragAccumDy) > 0.5f)) {
-                        val delta = undoRedo.execute(
-                            CanvasCommand.TransformStrokes(
+                    val changed = abs(dragAccumDx) > 0.5f || abs(dragAccumDy) > 0.5f || abs(dragLastScale - 1f) > 0.005f
+                    if (pid != null && changed) {
+                        if (dragBeforeTransforms.isNotEmpty()) {
+                            val delta = undoRedo.execute(
+                                CanvasCommand.TransformStrokes(
+                                    pageId = pid,
+                                    before = LinkedHashMap(dragBeforeTransforms),
+                                    after = LinkedHashMap(dragCurrentTransforms),
+                                ),
+                                strokesByPage,
+                            )
+                            callbacks?.onStrokesChanged(delta)
+                            callbacks?.onHistoryStateChanged(undoRedo.canUndo, undoRedo.canRedo)
+                        }
+                        val rich = richByPage[pid]
+                        if (rich != null && (dragBeforeShapes.isNotEmpty() || dragBeforeTextBoxes.isNotEmpty() || dragBeforeImages.isNotEmpty())) {
+                            callbacks?.onRichElementsBatchUpdated(
                                 pageId = pid,
-                                before = LinkedHashMap(dragBeforeTransforms),
-                                after = LinkedHashMap(dragCurrentTransforms),
-                            ),
-                            strokesByPage,
-                        )
-                        callbacks?.onStrokesChanged(delta)
-                        callbacks?.onHistoryStateChanged(undoRedo.canUndo, undoRedo.canRedo)
+                                shapes = rich.shapes.filter { it.id in dragBeforeShapes.keys },
+                                textBoxes = rich.textBoxes.filter { it.id in dragBeforeTextBoxes.keys },
+                                images = rich.images.filter { it.id in dragBeforeImages.keys },
+                            )
+                        }
                     }
-                    isDraggingSelection = false
+                    lassoDragMode = 0
                     dragStartScreen = null
+                    lassoOrigPageBounds = null
+                    dragBeforeTransforms.clear()
+                    dragCurrentTransforms.clear()
+                    dragBeforeShapes.clear()
+                    dragBeforeTextBoxes.clear()
+                    dragBeforeImages.clear()
+                    overlayView.invalidate()
                 } else {
                     val pid = lassoPageId
                     if (pid != null) {
                         val visibleLayerIds = layers.filter { it.visible }.mapTo(HashSet()) { it.id }
-                        val candidates = strokesByPage[pid].orEmpty().filter {
-                            visibleLayerIds.isEmpty() || it.layerId.isEmpty() || it.layerId in visibleLayerIds
+                        // Active-layer filtering: if active layer is visible, operate on active layer; else visible layers
+                        val targetLayerIds: Set<String> = when {
+                            activeLayerId.isNotEmpty() && (visibleLayerIds.isEmpty() || activeLayerId in visibleLayerIds) -> setOf(activeLayerId)
+                            else -> visibleLayerIds
                         }
+                        fun layerAllowed(lid: String): Boolean =
+                            targetLayerIds.isEmpty() || lid.isEmpty() || lid in targetLayerIds
+
+                        val candidates = strokesByPage[pid].orEmpty().filter { layerAllowed(it.layerId) }
+                        val rich = richByPage[pid]
+                        val shapeCandidates = if (lassoIncludeShapes && rich != null) {
+                            rich.shapes.filter { layerAllowed(it.layerId) }
+                        } else emptyList()
+                        val textBoxCandidates = if (lassoIncludeTextBoxes && rich != null) {
+                            rich.textBoxes.filter { layerAllowed(it.layerId) && !it.isLocked }
+                        } else emptyList()
+                        val imageCandidates = if (lassoIncludeImages && rich != null) {
+                            rich.images.filter { layerAllowed(it.layerId) && !it.isLocked }
+                        } else emptyList()
+
                         when (lassoMode) {
                             LassoMode.SNIP -> {
                                 val s = lassoRectStartPage
@@ -1339,35 +2143,32 @@ class FossNotesCanvasView(
                                 val e = lassoRectEndPage
                                 if (s != null && e != null) {
                                     val rect = Rect2D(min(s.x, e.x), min(s.y, e.y), max(s.x, e.x), max(s.y, e.y))
-                                    val hit = LassoHitTester.findSelectedStrokeIdsInRect(candidates, rect)
-                                    selectedPageId = if (hit.isNotEmpty()) pid else null
-                                    selectedIds = hit
-                                    callbacks?.onSelectionChanged(hit.size)
-                                    if (hit.isEmpty()) {
-                                        val rich = richByPage[pid]
-                                        if (rich != null && lassoIncludeTextBoxes) {
-                                            rich.textBoxes.firstOrNull {
-                                                Rect2D(it.x, it.y, it.x + it.width, it.y + it.height).intersects(rect)
-                                            }?.let { selectRichElement(SelectedRichKind.TEXT_BOX, pid, it.id) }
-                                        }
-                                    }
+                                    val hitStrokes = LassoHitTester.findSelectedStrokeIdsInRect(candidates, rect)
+                                    val hitShapes = LassoHitTester.findSelectedShapeIds(shapeCandidates, rect)
+                                    val hitTextBoxes = LassoHitTester.findSelectedTextBoxIds(textBoxCandidates, rect)
+                                    val hitImages = LassoHitTester.findSelectedImageIds(imageCandidates, rect)
+                                    val count = hitStrokes.size + hitShapes.size + hitTextBoxes.size + hitImages.size
+                                    selectedPageId = if (count > 0) pid else null
+                                    selectedIds = hitStrokes
+                                    selectedShapeIds = hitShapes
+                                    selectedTextBoxIds = hitTextBoxes
+                                    selectedImageIds = hitImages
+                                    callbacks?.onSelectionChanged(count)
                                 }
                             }
                             LassoMode.FREE -> {
                                 if (lassoPagePath.size >= 3) {
-                                    val hit = LassoHitTester.findSelectedStrokeIds(candidates, lassoPagePath)
-                                    selectedPageId = if (hit.isNotEmpty()) pid else null
-                                    selectedIds = hit
-                                    callbacks?.onSelectionChanged(hit.size)
-                                    if (hit.isEmpty()) {
-                                        val rect = Rect2D.fromPoints(lassoPagePath)
-                                        val rich = richByPage[pid]
-                                        if (rich != null && lassoIncludeTextBoxes) {
-                                            rich.textBoxes.firstOrNull {
-                                                Rect2D(it.x, it.y, it.x + it.width, it.y + it.height).intersects(rect)
-                                            }?.let { selectRichElement(SelectedRichKind.TEXT_BOX, pid, it.id) }
-                                        }
-                                    }
+                                    val hitStrokes = LassoHitTester.findSelectedStrokeIds(candidates, lassoPagePath)
+                                    val hitShapes = LassoHitTester.findSelectedShapeIds(shapeCandidates, lassoPagePath)
+                                    val hitTextBoxes = LassoHitTester.findSelectedTextBoxIds(textBoxCandidates, lassoPagePath)
+                                    val hitImages = LassoHitTester.findSelectedImageIds(imageCandidates, lassoPagePath)
+                                    val count = hitStrokes.size + hitShapes.size + hitTextBoxes.size + hitImages.size
+                                    selectedPageId = if (count > 0) pid else null
+                                    selectedIds = hitStrokes
+                                    selectedShapeIds = hitShapes
+                                    selectedTextBoxIds = hitTextBoxes
+                                    selectedImageIds = hitImages
+                                    callbacks?.onSelectionChanged(count)
                                 }
                             }
                         }
@@ -1464,33 +2265,50 @@ class FossNotesCanvasView(
     override fun onToolCancel(pointerId: Int) {
         cancelHoldToEraseTimer()
         holdEraseActive = false
+        laserPointerDown = false
         val strokeId = currentWetStrokeId
         if (strokeId != null) {
             wetInkView.cancelStroke(strokeId)
             activeStrokeMeta.remove(strokeId)
             currentWetStrokeId = null
         }
-        // Rollback uncommitted lasso drag mutations
-        if (isDraggingSelection) {
+        // Rollback uncommitted lasso drag/scale mutations (strokes + rich elements)
+        if (lassoDragMode != 0) {
             val pid = selectedPageId
-            if (pid != null && dragBeforeTransforms.isNotEmpty()) {
-                val list = strokesByPage[pid]
-                if (list != null) {
-                    for (i in list.indices) {
-                        val orig = dragBeforeTransforms[list[i].id] ?: continue
-                        list[i] = list[i].copy(transform = orig)
+            if (pid != null) {
+                if (dragBeforeTransforms.isNotEmpty()) {
+                    val list = strokesByPage[pid]
+                    if (list != null) {
+                        for (i in list.indices) {
+                            val orig = dragBeforeTransforms[list[i].id] ?: continue
+                            list[i] = list[i].copy(transform = orig)
+                        }
                     }
-                    pageCache.invalidatePage(pid)
-                    dryView.invalidate()
                 }
+                val rich = richByPage[pid]
+                if (rich != null && (dragBeforeShapes.isNotEmpty() || dragBeforeTextBoxes.isNotEmpty() || dragBeforeImages.isNotEmpty())) {
+                    richByPage[pid] = rich.copy(
+                        shapes = rich.shapes.map { dragBeforeShapes[it.id] ?: it },
+                        textBoxes = rich.textBoxes.map { dragBeforeTextBoxes[it.id] ?: it },
+                        images = rich.images.map { dragBeforeImages[it.id] ?: it },
+                    )
+                }
+                pageCache.invalidatePage(pid)
+                dryView.invalidate()
             }
             dragBeforeTransforms.clear()
             dragCurrentTransforms.clear()
-            isDraggingSelection = false
+            dragBeforeShapes.clear()
+            dragBeforeTextBoxes.clear()
+            dragBeforeImages.clear()
+            lassoDragMode = 0
             dragStartScreen = null
+            lassoOrigPageBounds = null
         }
-        // Rollback uncommitted eraser mutations across all affected pages
-        if (pendingMaskBeforeByPage.isNotEmpty() || pendingDeletedStrokes.isNotEmpty()) {
+        // Rollback uncommitted eraser mutations across all affected pages (strokes + masks + shapes + quotes)
+        if (pendingMaskBeforeByPage.isNotEmpty() || pendingDeletedStrokes.isNotEmpty() ||
+            pendingDeletedShapesBackup.isNotEmpty() || pendingDeletedQuotesBackup.isNotEmpty()
+        ) {
             val touchedPages = LinkedHashSet<String>()
             for ((pid, beforeMap) in pendingMaskBeforeByPage) {
                 val list = strokesByPage[pid] ?: continue
@@ -1506,6 +2324,20 @@ class FossNotesCanvasView(
                 if (list.none { it.id == deleted.id }) list.add(deleted)
                 touchedPages.add(deleted.pageId)
             }
+            for (sh in pendingDeletedShapesBackup) {
+                val rich = richByPage[sh.pageId] ?: PageRichElements()
+                if (rich.shapes.none { it.id == sh.id }) {
+                    richByPage[sh.pageId] = rich.copy(shapes = rich.shapes + sh)
+                    touchedPages.add(sh.pageId)
+                }
+            }
+            for (q in pendingDeletedQuotesBackup) {
+                val rich = richByPage[q.pageId] ?: PageRichElements()
+                if (rich.quotes.none { it.id == q.id }) {
+                    richByPage[q.pageId] = rich.copy(quotes = rich.quotes + q)
+                    touchedPages.add(q.pageId)
+                }
+            }
             for (pid in touchedPages) {
                 pageCache.invalidatePage(pid)
             }
@@ -1516,6 +2348,8 @@ class FossNotesCanvasView(
         pendingDeletedStrokes.clear()
         pendingDeletedShapeIds.clear()
         pendingDeletedQuoteIds.clear()
+        pendingDeletedShapesBackup.clear()
+        pendingDeletedQuotesBackup.clear()
         lastEraserPageId = null
         lastEraserPagePoint = null
         eraserSelectionPageId = null
@@ -1553,6 +2387,8 @@ class FossNotesCanvasView(
         pendingDeletedStrokes.clear()
         pendingDeletedShapeIds.clear()
         pendingDeletedQuoteIds.clear()
+        pendingDeletedShapesBackup.clear()
+        pendingDeletedQuotesBackup.clear()
 
         if (!forceStrokeOrPixel && eraserMode == EraserMode.SELECTION && pagePt != null) {
             eraserSelectionPageId = pageId
@@ -1594,7 +2430,12 @@ class FossNotesCanvasView(
             pageId = pageId,
             layerId = activeLayerId.ifEmpty { layers.firstOrNull()?.id.orEmpty() },
             creationTimeMs = System.currentTimeMillis(),
-            brushFamilyId = BrushRegistry.brushFamilyIdFor(tool),
+            brushFamilyId = BrushRegistry.brushFamilyIdFor(
+                toolKind = tool,
+                lineStyle = strokeLineStyle,
+                pencilMode = pencilMode,
+                highlighterTipStyle = highlighterTipStyle,
+            ),
             brushSize = activeBrushSize,
             brushColorArgb = activeColorArgb,
             points = pts,
@@ -1604,6 +2445,21 @@ class FossNotesCanvasView(
     }
 
     private fun tryHandleElementTap(pageId: String, pt: Point2D, tool: ToolKind): Boolean {
+        // 0. Tap on Audio-Synced stroke to seek playback
+        val syncs = audioSyncOffsets
+        if (syncs != null && syncs.isNotEmpty() && (tool == ToolKind.HAND || readingModeEnabled)) {
+            val hitRadius = (24f / viewport.zoom.coerceAtLeast(0.25f)).coerceIn(14f, 44f)
+            val syncedStroke = strokesByPage[pageId].orEmpty().asReversed().firstOrNull { s ->
+                s.id in syncs && StrokeMaskEngine.hitTestWholeStroke(s, pt, pt, hitRadius)
+            }
+            if (syncedStroke != null) {
+                syncs[syncedStroke.id]?.let { offsetMs ->
+                    callbacks?.onSyncedStrokeTapped(offsetMs)
+                    return true
+                }
+            }
+        }
+
         val rich = richByPage[pageId] ?: return false
         // 1. Check Dual Links
         for (link in rich.dualLinks.asReversed()) {
@@ -1627,7 +2483,7 @@ class FossNotesCanvasView(
                 }
             }
         }
-        // 3. Check TextBox & Table selection / edit
+        // 3. Check TextBox, Table & Image selection / edit
         if (tool == ToolKind.TEXT_BOX || tool == ToolKind.HAND) {
             for (tb in rich.textBoxes.asReversed()) {
                 if (pt.x in tb.x..(tb.x + tb.width) && pt.y in tb.y..(tb.y + tb.height)) {
@@ -1645,6 +2501,28 @@ class FossNotesCanvasView(
                         callbacks?.onTableTapped(table)
                     } else {
                         selectRichElement(SelectedRichKind.TABLE, pageId, table.id)
+                    }
+                    return true
+                }
+            }
+            for (img in rich.images.asReversed()) {
+                val cx = img.x + img.width * 0.5f
+                val cy = img.y + img.height * 0.5f
+                val localPt = if (abs(img.rotationDeg) > 0.1f) {
+                    val rad = Math.toRadians(-img.rotationDeg.toDouble())
+                    val cosA = cos(rad).toFloat()
+                    val sinA = sin(rad).toFloat()
+                    val rx = pt.x - cx
+                    val ry = pt.y - cy
+                    Point2D(cx + rx * cosA - ry * sinA, cy + rx * sinA + ry * cosA)
+                } else {
+                    pt
+                }
+                if (localPt.x in img.x..(img.x + img.width) && localPt.y in img.y..(img.y + img.height)) {
+                    if (selectedRichKind == SelectedRichKind.IMAGE && selectedRichId == img.id) {
+                        callbacks?.onImageTapped(img)
+                    } else {
+                        selectRichElement(SelectedRichKind.IMAGE, pageId, img.id)
                     }
                     return true
                 }
@@ -1756,7 +2634,9 @@ class FossNotesCanvasView(
                 val isTape = shape.kind == ShapeKind.STUDY_TAPE
                 val eligible = layerVisible && if (eraseTapeOnly) isTape else true
                 if (eligible && StrokeMaskEngine.hitTestShape(shape, p0, p1, pageRadius)) {
-                    pendingDeletedShapeIds.add(shape.id)
+                    if (pendingDeletedShapeIds.add(shape.id)) {
+                        pendingDeletedShapesBackup.add(shape)
+                    }
                     shapesChanged = true
                 } else {
                     remaining.add(shape)
@@ -1781,7 +2661,9 @@ class FossNotesCanvasView(
             var quotesChanged = false
             for (q in currentRich.quotes) {
                 if (q.rects.any { it.intersects(capBounds) }) {
-                    pendingDeletedQuoteIds.add(q.id)
+                    if (pendingDeletedQuoteIds.add(q.id)) {
+                        pendingDeletedQuotesBackup.add(q)
+                    }
                     quotesChanged = true
                 } else {
                     remainingQuotes.add(q)
@@ -1800,14 +2682,22 @@ class FossNotesCanvasView(
             if (effectiveMode == EraserMode.PIXEL) {
                 val beforeMap = pendingMaskBeforeByPage.getOrPut(pageId) { LinkedHashMap() }
                 val afterMap = pendingMaskAfterByPage.getOrPut(pageId) { LinkedHashMap() }
-                for (i in list.indices) {
-                    val s = list[i]
+                val iter = list.listIterator()
+                while (iter.hasNext()) {
+                    val s = iter.next()
                     if (visibleLayers.isNotEmpty() && s.layerId.isNotEmpty() && s.layerId !in visibleLayers) continue
                     if (eraseHighlighterOnly && !s.isHighlighter()) continue
                     val updatedMasks = StrokeMaskEngine.eraseWithCapsule(s, p0, p1, pageRadius) ?: continue
-                    beforeMap.putIfAbsent(s.id, s.masks)
-                    afterMap[s.id] = updatedMasks
-                    list[i] = s.copy(masks = updatedMasks)
+                    if (StrokeMaskEngine.isFullyErased(updatedMasks)) {
+                        val originalMasks = beforeMap.remove(s.id) ?: s.masks
+                        afterMap.remove(s.id)
+                        pendingDeletedStrokes.add(s.copy(masks = originalMasks))
+                        iter.remove()
+                    } else {
+                        beforeMap.putIfAbsent(s.id, s.masks)
+                        afterMap[s.id] = updatedMasks
+                        iter.set(s.copy(masks = updatedMasks))
+                    }
                     pageCache.invalidateStroke(s.id)
                     changed = true
                 }
@@ -1845,7 +2735,9 @@ class FossNotesCanvasView(
                 val layerVisible = visibleLayers.isEmpty() || shape.layerId.isEmpty() || shape.layerId in visibleLayers
                 val eligible = layerVisible && if (eraseTapeOnly) shape.kind == ShapeKind.STUDY_TAPE else true
                 if (eligible && StrokeMaskEngine.isShapeInRect(shape, rect)) {
-                    pendingDeletedShapeIds.add(shape.id)
+                    if (pendingDeletedShapeIds.add(shape.id)) {
+                        pendingDeletedShapesBackup.add(shape)
+                    }
                     shapesChanged = true
                 } else {
                     remaining.add(shape)
@@ -1853,6 +2745,27 @@ class FossNotesCanvasView(
             }
             if (shapesChanged) {
                 richByPage[pageId] = rich.copy(shapes = remaining)
+                changed = true
+            }
+        }
+
+        // Also erase Quote/Highlight markups inside selection rect
+        val curRich = richByPage[pageId]
+        if (curRich != null && curRich.quotes.isNotEmpty() && !eraseTapeOnly) {
+            val remainingQuotes = ArrayList<QuoteMarkupItem>(curRich.quotes.size)
+            var quotesChanged = false
+            for (q in curRich.quotes) {
+                if (q.rects.any { it.intersects(rect) }) {
+                    if (pendingDeletedQuoteIds.add(q.id)) {
+                        pendingDeletedQuotesBackup.add(q)
+                    }
+                    quotesChanged = true
+                } else {
+                    remainingQuotes.add(q)
+                }
+            }
+            if (quotesChanged) {
+                richByPage[pageId] = curRich.copy(quotes = remainingQuotes)
                 changed = true
             }
         }
@@ -1889,19 +2802,59 @@ class FossNotesCanvasView(
         callbacks?.onHistoryStateChanged(undoRedo.canUndo, undoRedo.canRedo)
     }
 
-    private fun computeSelectionScreenBounds(): RectF? {
+    private fun computeSelectionPageBounds(): Rect2D? {
         val pid = selectedPageId ?: return null
-        if (selectedIds.isEmpty()) return null
-        val transform = viewport.pageToScreenTransform(pid) ?: return null
+        if (totalSelectedCount() == 0) return null
         var union: Rect2D? = null
-        for (s in strokesByPage[pid].orEmpty()) {
-            if (s.id in selectedIds) {
-                val b = s.computeWorldBounds()
-                union = union?.union(b) ?: b
+        if (selectedIds.isNotEmpty()) {
+            for (s in strokesByPage[pid].orEmpty()) {
+                if (s.id in selectedIds) {
+                    val b = s.computeWorldBounds()
+                    union = union?.union(b) ?: b
+                }
             }
         }
-        val box = union ?: return null
-        val screenBox = transform.mapBoundingBox(box).expanded(12f)
+        val rich = richByPage[pid]
+        if (rich != null) {
+            if (selectedShapeIds.isNotEmpty()) {
+                for (sh in rich.shapes) {
+                    if (sh.id in selectedShapeIds) {
+                        val b = Rect2D(
+                            min(sh.startX, sh.endX),
+                            min(sh.startY, sh.endY),
+                            max(sh.startX, sh.endX),
+                            max(sh.startY, sh.endY),
+                        )
+                        union = union?.union(b) ?: b
+                    }
+                }
+            }
+            if (selectedTextBoxIds.isNotEmpty()) {
+                for (tb in rich.textBoxes) {
+                    if (tb.id in selectedTextBoxIds) {
+                        val b = Rect2D(tb.x, tb.y, tb.x + tb.width, tb.y + tb.height)
+                        union = union?.union(b) ?: b
+                    }
+                }
+            }
+            if (selectedImageIds.isNotEmpty()) {
+                for (img in rich.images) {
+                    if (img.id in selectedImageIds) {
+                        val b = Rect2D(img.x, img.y, img.x + img.width, img.y + img.height)
+                        union = union?.union(b) ?: b
+                    }
+                }
+            }
+        }
+        return union
+    }
+
+    private fun computeSelectionScreenBounds(): RectF? {
+        val pid = selectedPageId ?: return null
+        val box = computeSelectionPageBounds() ?: return null
+        val transform = viewport.pageToScreenTransform(pid) ?: return null
+        val pad = 10f * resources.displayMetrics.density.coerceAtLeast(1f)
+        val screenBox = transform.mapBoundingBox(box).expanded(pad)
         return RectF(screenBox.left, screenBox.top, screenBox.right, screenBox.bottom)
     }
 
@@ -1975,7 +2928,7 @@ class FossNotesCanvasView(
                     page.paperTheme.backgroundColorArgb,
                     darkInversionEnabled,
                 )
-                val pdfBmp = if (page.pdfPageIndex >= 0) pdfPageBitmapProvider?.invoke(page.pdfPageIndex) else null
+                val pdfBmp = resolvePdfBitmap(page)
                 pageCache.drawPage(
                     canvas = canvas,
                     page = page,
@@ -1990,6 +2943,8 @@ class FossNotesCanvasView(
                     currentZoom = viewport.zoom,
                     darkInvert = darkInvert,
                     bypassRenderNodeCache = bypassCache,
+                    audioSyncOffsets = audioSyncOffsets,
+                    audioPlayheadMs = audioPlayheadMs,
                 )
 
                 if (!viewport.isUnbounded) {
@@ -2065,10 +3020,29 @@ class FossNotesCanvasView(
             textSize = 20f
             textAlign = Paint.Align.CENTER
         }
+        private val laserGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val laserCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val laserDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xDD1A1C20.toInt()
+            style = Paint.Style.FILL
+        }
         private val pathScratch = Path()
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+            val density = resources.displayMetrics.density.coerceAtLeast(1f)
+
             // Lasso Free path
             if (lassoScreenPath.size >= 2) {
                 pathScratch.reset()
@@ -2091,53 +3065,104 @@ class FossNotesCanvasView(
                     canvas.drawRoundRect(rect, 8f, 8f, lassoPaint)
                 }
             }
+            // Active Lasso selection box with 4 proportional corner resize handles
             computeSelectionScreenBounds()?.let { box ->
                 canvas.drawRoundRect(box, 10f, 10f, selectionRectPaint)
+                val hr = 7f * density
+                val corners = listOf(
+                    box.left to box.top,
+                    box.right to box.top,
+                    box.right to box.bottom,
+                    box.left to box.bottom,
+                )
+                for ((cx, cy) in corners) {
+                    canvas.drawCircle(cx, cy, hr, richHandleFillPaint)
+                    canvas.drawCircle(cx, cy, hr, richBorderPaint)
+                }
             }
-            // Selected TextBox / Table direct-manipulation frame + 8 handles + top-left move grip
-            getSelectedRichScreenBounds()?.let { box ->
-                val density = resources.displayMetrics.density.coerceAtLeast(1f)
+
+            // Selected TextBox / Table / Image / Shape direct-manipulation frame + 8 handles + rotate handle
+            if (selectedRichKind != null) {
                 val pid = selectedRichPageId
                 val id = selectedRichId
                 val rich = if (pid != null) richByPage[pid] else null
                 val isLocked = when (selectedRichKind) {
                     SelectedRichKind.TEXT_BOX -> rich?.textBoxes?.firstOrNull { it.id == id }?.isLocked == true
                     SelectedRichKind.TABLE -> rich?.tables?.firstOrNull { it.id == id }?.isLocked == true
+                    SelectedRichKind.IMAGE -> rich?.images?.firstOrNull { it.id == id }?.isLocked == true
                     else -> false
                 }
-                canvas.drawRect(box, richBorderPaint)
-                val hr = 6.5f * density
-                if (!isLocked) {
-                    val pts = listOf(
-                        box.left to box.top,
-                        box.centerX() to box.top,
-                        box.right to box.top,
-                        box.right to box.centerY(),
-                        box.right to box.bottom,
-                        box.centerX() to box.bottom,
-                        box.left to box.bottom,
-                        box.left to box.centerY(),
-                    )
-                    for ((hx, hy) in pts) {
-                        canvas.drawCircle(hx, hy, hr, richHandleFillPaint)
-                        canvas.drawCircle(hx, hy, hr, richBorderPaint)
+                val imgPair = if (selectedRichKind == SelectedRichKind.IMAGE) getSelectedImageUnrotatedScreenRect() else null
+                val box = imgPair?.first ?: getSelectedRichScreenBounds()
+                val rotDeg = imgPair?.second ?: 0f
+
+                if (box != null) {
+                    canvas.save()
+                    if (abs(rotDeg) > 0.1f) {
+                        canvas.rotate(rotDeg, box.centerX(), box.centerY())
                     }
-                    // Top-left move & select-all grip badge
-                    val gripR = 12f * density
-                    val gx = box.left - 12f * density
-                    val gy = box.top - 12f * density
-                    canvas.drawCircle(gx, gy, gripR, richGripBgPaint)
-                    richGripTextPaint.textSize = 13f * density
-                    canvas.drawText("✥", gx, gy + 4.5f * density, richGripTextPaint)
-                } else {
-                    val gripR = 12f * density
-                    val gx = box.left - 12f * density
-                    val gy = box.top - 12f * density
-                    canvas.drawCircle(gx, gy, gripR, richGripBgPaint)
-                    richGripTextPaint.textSize = 12f * density
-                    canvas.drawText("🔒", gx, gy + 4.5f * density, richGripTextPaint)
+                    canvas.drawRect(box, richBorderPaint)
+                    val hr = 6.5f * density
+                    if (!isLocked) {
+                        val pts = listOf(
+                            box.left to box.top,
+                            box.centerX() to box.top,
+                            box.right to box.top,
+                            box.right to box.centerY(),
+                            box.right to box.bottom,
+                            box.centerX() to box.bottom,
+                            box.left to box.bottom,
+                            box.left to box.centerY(),
+                        )
+                        for ((hx, hy) in pts) {
+                            canvas.drawCircle(hx, hy, hr, richHandleFillPaint)
+                            canvas.drawCircle(hx, hy, hr, richBorderPaint)
+                        }
+                        val gripR = 12f * density
+                        val gx = box.left - 12f * density
+                        val gy = box.top - 12f * density
+                        canvas.drawCircle(gx, gy, gripR, richGripBgPaint)
+                        richGripTextPaint.textSize = 13f * density
+                        canvas.drawText("✥", gx, gy + 4.5f * density, richGripTextPaint)
+
+                        // Bottom rotation handle for Images
+                        if (selectedRichKind == SelectedRichKind.IMAGE) {
+                            val rotStemY = box.bottom + 28f * density
+                            canvas.drawLine(box.centerX(), box.bottom, box.centerX(), rotStemY - 12f * density, richBorderPaint)
+                            canvas.drawCircle(box.centerX(), rotStemY, 13f * density, richGripBgPaint)
+                            richGripTextPaint.textSize = 13f * density
+                            canvas.drawText("↻", box.centerX(), rotStemY + 4.5f * density, richGripTextPaint)
+                        }
+                    } else {
+                        val gripR = 12f * density
+                        val gx = box.left - 12f * density
+                        val gy = box.top - 12f * density
+                        canvas.drawCircle(gx, gy, gripR, richGripBgPaint)
+                        richGripTextPaint.textSize = 12f * density
+                        canvas.drawText("🔒", gx, gy + 4.5f * density, richGripTextPaint)
+                    }
+                    canvas.restore()
+
+                    // Live rotation angle pill above image while dragging rotation handle
+                    activeRotationBadgeDeg?.let { deg ->
+                        val label = "${deg}°"
+                        richGripTextPaint.textSize = 13f * density
+                        val tw = richGripTextPaint.measureText(label) + 20f * density
+                        val th = 26f * density
+                        val bx = box.centerX()
+                        val by = box.top - 28f * density
+                        val pill = RectF(bx - tw * 0.5f, by - th * 0.5f, bx + tw * 0.5f, by + th * 0.5f)
+                        canvas.drawRoundRect(pill, th * 0.5f, th * 0.5f, badgeBgPaint)
+                        canvas.drawText(label, bx, by + 4.5f * density, richGripTextPaint)
+                    }
                 }
             }
+
+            // Laser Pointer Trail / Spotlight Dot
+            if (laserTrail.isNotEmpty()) {
+                drawLaserOverlay(canvas, density)
+            }
+
             eraserCursorScreen?.let { pt ->
                 val r = eraserScreenRadiusPx()
                 canvas.drawCircle(pt.x, pt.y, r, eraserFillPaint)
@@ -2239,6 +3264,76 @@ class FossNotesCanvasView(
             // Infinite Canvas Mini Map
             if (viewport.isUnbounded && showMiniMapEnabled && width > 240 && height > 280) {
                 drawMiniMap(canvas)
+            }
+        }
+
+        private fun drawLaserOverlay(canvas: Canvas, density: Float) {
+            val now = System.currentTimeMillis()
+            val fadeMs = (laserFadeSeconds * 1000f).toLong().coerceAtLeast(500L)
+            if (laserMode == LaserMode.SPOTLIGHT) {
+                val head = laserTrail.lastOrNull() ?: return
+                val age = if (laserPointerDown) 0L else (now - head.timeMs)
+                if (age >= fadeMs) {
+                    laserTrail.clear()
+                    return
+                }
+                val alphaFrac = (1f - age.toFloat() / fadeMs).coerceIn(0f, 1f)
+                val tr = viewport.pageToScreenTransform(head.pageId) ?: return
+                val p = tr.mapPoint(head.pageX, head.pageY)
+                val rgb = laserColorArgb and 0x00FFFFFF
+                // Outer soft halo
+                laserDotPaint.color = rgb or (((alphaFrac * 70f).toInt().coerceIn(0, 255)) shl 24)
+                canvas.drawCircle(p.x, p.y, 22f * density, laserDotPaint)
+                // Mid neon ring
+                laserDotPaint.color = rgb or (((alphaFrac * 165f).toInt().coerceIn(0, 255)) shl 24)
+                canvas.drawCircle(p.x, p.y, 11f * density, laserDotPaint)
+                // Bright white core
+                laserDotPaint.color = 0x00FFFFFF or (((alphaFrac * 255f).toInt().coerceIn(0, 255)) shl 24)
+                canvas.drawCircle(p.x, p.y, 5f * density, laserDotPaint)
+                if (!laserPointerDown) postInvalidateOnAnimation()
+            } else {
+                laserTrail.removeAll { now - it.timeMs >= fadeMs }
+                if (laserTrail.isEmpty()) return
+                val rgb = laserColorArgb and 0x00FFFFFF
+                if (laserTrail.size == 1) {
+                    val s = laserTrail[0]
+                    val tr = viewport.pageToScreenTransform(s.pageId)
+                    if (tr != null) {
+                        val p = tr.mapPoint(s.pageX, s.pageY)
+                        val alphaFrac = (1f - (now - s.timeMs).toFloat() / fadeMs).coerceIn(0f, 1f)
+                        laserDotPaint.color = rgb or (((alphaFrac * 180f).toInt().coerceIn(0, 255)) shl 24)
+                        canvas.drawCircle(p.x, p.y, 10f * density, laserDotPaint)
+                    }
+                } else {
+                    for (i in 1 until laserTrail.size) {
+                        val a = laserTrail[i - 1]
+                        val b = laserTrail[i]
+                        if (a.pageId != b.pageId) continue
+                        val tr = viewport.pageToScreenTransform(b.pageId) ?: continue
+                        val p0 = tr.mapPoint(a.pageX, a.pageY)
+                        val p1 = tr.mapPoint(b.pageX, b.pageY)
+                        val alphaFrac = (1f - (now - b.timeMs).toFloat() / fadeMs).coerceIn(0f, 1f)
+                        laserGlowPaint.strokeWidth = 11f * density * (0.4f + 0.6f * alphaFrac)
+                        laserGlowPaint.color = rgb or (((alphaFrac * 130f).toInt().coerceIn(0, 255)) shl 24)
+                        canvas.drawLine(p0.x, p0.y, p1.x, p1.y, laserGlowPaint)
+
+                        laserCorePaint.strokeWidth = 4f * density * (0.4f + 0.6f * alphaFrac)
+                        laserCorePaint.color = 0x00FFFFFF or (((alphaFrac * 240f).toInt().coerceIn(0, 255)) shl 24)
+                        canvas.drawLine(p0.x, p0.y, p1.x, p1.y, laserCorePaint)
+                    }
+                    // Leading glowing tip
+                    val head = laserTrail.last()
+                    val tr = viewport.pageToScreenTransform(head.pageId)
+                    if (tr != null) {
+                        val p = tr.mapPoint(head.pageX, head.pageY)
+                        val alphaFrac = (1f - (now - head.timeMs).toFloat() / fadeMs).coerceIn(0f, 1f)
+                        laserDotPaint.color = rgb or (((alphaFrac * 160f).toInt().coerceIn(0, 255)) shl 24)
+                        canvas.drawCircle(p.x, p.y, 9f * density, laserDotPaint)
+                        laserDotPaint.color = 0x00FFFFFF or (((alphaFrac * 255f).toInt().coerceIn(0, 255)) shl 24)
+                        canvas.drawCircle(p.x, p.y, 4f * density, laserDotPaint)
+                    }
+                }
+                postInvalidateOnAnimation()
             }
         }
 

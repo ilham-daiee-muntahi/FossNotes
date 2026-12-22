@@ -53,7 +53,7 @@ object LassoHitTester {
                     }
                 }
             }
-            if (totalSamples > 0 && insideSamples * 2 >= totalSamples) {
+            if (totalSamples > 0 && (insideSamples * 3 >= totalSamples || insideSamples >= 3)) {
                 selected.add(stroke.id)
             }
         }
@@ -75,6 +75,21 @@ object LassoHitTester {
         return selected
     }
 
+    private fun rectMatchesPolygon(rect: Rect2D, polygon: List<Point2D>, polyBounds: Rect2D): Boolean {
+        if (!rect.intersects(polyBounds)) return false
+        val cx = rect.centerX
+        val cy = rect.centerY
+        if (pointInPolygon(Point2D(cx, cy), polygon)) return true
+        val corners = listOf(
+            Point2D(rect.left, rect.top),
+            Point2D(rect.right, rect.top),
+            Point2D(rect.right, rect.bottom),
+            Point2D(rect.left, rect.bottom),
+        )
+        if (corners.any { pointInPolygon(it, polygon) }) return true
+        return polygon.any { rect.contains(it.x, it.y) }
+    }
+
     fun findSelectedShapeIds(shapes: List<ShapeItem>, rect: Rect2D): Set<String> {
         val norm = rect.normalized()
         return shapes.filter { sh ->
@@ -88,6 +103,20 @@ object LassoHitTester {
         }.mapTo(LinkedHashSet()) { it.id }
     }
 
+    fun findSelectedShapeIds(shapes: List<ShapeItem>, polygon: List<Point2D>): Set<String> {
+        if (polygon.size < 3 || shapes.isEmpty()) return emptySet()
+        val polyBounds = Rect2D.fromPoints(polygon)
+        return shapes.filter { sh ->
+            val b = Rect2D(
+                min(sh.startX, sh.endX),
+                min(sh.startY, sh.endY),
+                max(sh.startX, sh.endX),
+                max(sh.startY, sh.endY),
+            )
+            rectMatchesPolygon(b, polygon, polyBounds)
+        }.mapTo(LinkedHashSet()) { it.id }
+    }
+
     fun findSelectedTextBoxIds(textBoxes: List<TextBoxItem>, rect: Rect2D): Set<String> {
         val norm = rect.normalized()
         return textBoxes.filter { tb ->
@@ -95,10 +124,26 @@ object LassoHitTester {
         }.mapTo(LinkedHashSet()) { it.id }
     }
 
+    fun findSelectedTextBoxIds(textBoxes: List<TextBoxItem>, polygon: List<Point2D>): Set<String> {
+        if (polygon.size < 3 || textBoxes.isEmpty()) return emptySet()
+        val polyBounds = Rect2D.fromPoints(polygon)
+        return textBoxes.filter { tb ->
+            rectMatchesPolygon(Rect2D(tb.x, tb.y, tb.x + tb.width, tb.y + tb.height), polygon, polyBounds)
+        }.mapTo(LinkedHashSet()) { it.id }
+    }
+
     fun findSelectedImageIds(images: List<ImageItem>, rect: Rect2D): Set<String> {
         val norm = rect.normalized()
         return images.filter { img ->
             Rect2D(img.x, img.y, img.x + img.width, img.y + img.height).intersects(norm)
+        }.mapTo(LinkedHashSet()) { it.id }
+    }
+
+    fun findSelectedImageIds(images: List<ImageItem>, polygon: List<Point2D>): Set<String> {
+        if (polygon.size < 3 || images.isEmpty()) return emptySet()
+        val polyBounds = Rect2D.fromPoints(polygon)
+        return images.filter { img ->
+            rectMatchesPolygon(Rect2D(img.x, img.y, img.x + img.width, img.y + img.height), polygon, polyBounds)
         }.mapTo(LinkedHashSet()) { it.id }
     }
 }

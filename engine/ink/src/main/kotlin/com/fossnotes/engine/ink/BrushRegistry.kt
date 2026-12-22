@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Color
 import androidx.ink.brush.Brush
 import androidx.ink.brush.StockBrushes
+import androidx.ink.brush.StockTextureBitmapStore
+import androidx.ink.brush.TextureBitmapStore
 import com.fossnotes.core.model.HighlighterTipStyle
 import com.fossnotes.core.model.PencilMode
 import com.fossnotes.core.model.RawStrokeData
@@ -15,22 +17,33 @@ import com.fossnotes.engine.ink.notein.NoteinBrushFamilyLoader
 /**
  * Jetpack Ink 1.0.0 brush registry mapping FossNotes [ToolKind] presets and tool modifiers
  * (Calligraphy, Rainbow Pencil, Flat/Round Highlighter, Solid/Dashed/Dotted line styles)
- * to procedural stock & bundled Notein brush families.
+ * to procedural stock & bundled Notein brush families with live texture binding.
  */
 object BrushRegistry {
 
     @Volatile
     private var noteinLoader: NoteinBrushFamilyLoader? = null
 
+    @Volatile
+    private var stockTextureStore: StockTextureBitmapStore? = null
+
+    private val combinedTextureStore = TextureBitmapStore { clientTextureId ->
+        noteinLoader?.textureByKey(clientTextureId) ?: stockTextureStore?.get(clientTextureId)
+    }
+
     fun init(context: Context) {
         if (noteinLoader == null) {
             synchronized(this) {
                 if (noteinLoader == null) {
-                    noteinLoader = NoteinBrushFamilyLoader(context.applicationContext)
+                    val appCtx = context.applicationContext
+                    noteinLoader = NoteinBrushFamilyLoader(appCtx)
+                    stockTextureStore = StockTextureBitmapStore(appCtx.resources)
                 }
             }
         }
     }
+
+    fun textureBitmapStore(): TextureBitmapStore = combinedTextureStore
 
     fun brushFamilyIdFor(
         toolKind: ToolKind,
@@ -51,7 +64,7 @@ object BrushRegistry {
                 RawStrokeData.BRUSH_PENCIL
             }
             ToolKind.HIGHLIGHTER -> if (highlighterTipStyle == HighlighterTipStyle.ROUND) {
-                "fossnotes-highlighter-round-v1"
+                RawStrokeData.BRUSH_HIGHLIGHTER_ROUND
             } else {
                 RawStrokeData.BRUSH_HIGHLIGHTER
             }
@@ -107,7 +120,7 @@ object BrushRegistry {
                     )
                 } else {
                     val translucent = Color.argb(
-                        ((Color.alpha(colorArgb) * 0.72f).toInt()).coerceIn(40, 255),
+                        ((Color.alpha(colorArgb) * 0.78f).toInt()).coerceIn(20, 255),
                         Color.red(colorArgb),
                         Color.green(colorArgb),
                         Color.blue(colorArgb),
@@ -124,7 +137,9 @@ object BrushRegistry {
                 val customFamily = runCatching {
                     noteinLoader?.getBrushFamily(NoteinBrushFamilyIds.INK_RAINBOW_BRUSH_FAMILY_ID_V2)
                 }.getOrNull()
-                val rainbowFallbackColor = if (customFamily != null) colorArgb else 0xFFFF6D00.toInt()
+                val rainbowFallbackColor = if (customFamily != null) colorArgb else {
+                    Color.argb(Color.alpha(colorArgb).coerceAtLeast(25), 0xFF, 0x6D, 0x00)
+                }
                 Brush.createWithColorIntArgb(
                     family = customFamily ?: StockBrushes.pressurePen(),
                     colorIntArgb = rainbowFallbackColor,
@@ -138,9 +153,11 @@ object BrushRegistry {
                 size = safeSize.coerceAtLeast(6f),
                 epsilon = safeEps,
             )
-            "fossnotes-highlighter-round-v1" -> {
+            RawStrokeData.BRUSH_HIGHLIGHTER_ROUND -> {
+                val inAlpha = Color.alpha(colorArgb)
+                val effectiveAlpha = if (inAlpha >= 245) 110 else inAlpha.coerceIn(15, 255)
                 val translucent = Color.argb(
-                    ((Color.alpha(colorArgb).takeIf { it < 200 } ?: 110)).coerceIn(50, 140),
+                    effectiveAlpha,
                     Color.red(colorArgb),
                     Color.green(colorArgb),
                     Color.blue(colorArgb),

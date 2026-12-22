@@ -178,14 +178,18 @@ object StrokeMaskEngine {
 
         fun includePointHit(center: Point2D) {
             val proj = ((center.x - a.x) * dx + (center.y - a.y) * dy) / lenSq
-            val closestX = a.x + proj.coerceIn(0f, 1f) * dx
-            val closestY = a.y + proj.coerceIn(0f, 1f) * dy
-            val perpSq = (center.x - closestX) * (center.x - closestX) + (center.y - closestY) * (center.y - closestY)
+            val lineX = a.x + proj * dx
+            val lineY = a.y + proj * dy
+            val perpSq = (center.x - lineX) * (center.x - lineX) + (center.y - lineY) * (center.y - lineY)
             val rSq = radius * radius
             if (perpSq <= rSq) {
                 val chordHalfU = sqrt((rSq - perpSq).coerceAtLeast(0f)) / segLen
-                minU = min(minU, (proj - chordHalfU).coerceIn(0f, 1f))
-                maxU = max(maxU, (proj + chordHalfU).coerceIn(0f, 1f))
+                val u0 = proj - chordHalfU
+                val u1 = proj + chordHalfU
+                if (u1 >= 0f && u0 <= 1f) {
+                    minU = min(minU, u0.coerceIn(0f, 1f))
+                    maxU = max(maxU, u1.coerceIn(0f, 1f))
+                }
             }
         }
 
@@ -194,15 +198,15 @@ object StrokeMaskEngine {
 
         // Check mid-capsule samples for long fast eraser swipes crossing a long segment
         val capsuleLen = hypot((p1.x - p0.x).toDouble(), (p1.y - p0.y).toDouble()).toFloat()
-        if (capsuleLen > radius * 0.5f) {
-            val steps = (capsuleLen / max(radius * 0.5f, 4f)).toInt().coerceIn(2, 24)
+        if (capsuleLen > radius * 0.45f) {
+            val steps = (capsuleLen / max(radius * 0.45f, 4f)).toInt().coerceIn(2, 128)
             for (s in 1 until steps) {
                 val frac = s.toFloat() / steps
                 includePointHit(Point2D(p0.x + (p1.x - p0.x) * frac, p0.y + (p1.y - p0.y) * frac))
             }
         }
 
-        return if (minU <= maxU) minU to maxU else 0f to 1f
+        return if (minU <= maxU) minU to maxU else 0f to 0f
     }
 
     fun hitTestWholeStroke(
@@ -288,15 +292,23 @@ object StrokeMaskEngine {
         )
         if (!expanded.intersects(capsuleBounds)) return false
 
+        // Line-like shapes only test the actual line segment (not empty bounding box corners)
+        val isLineLike = shape.kind.name == "LINE" ||
+            shape.kind.name == "ARROW" ||
+            shape.kind.name == "DOUBLE_ARROW" ||
+            shape.kind.name == "CURVED_LINE"
+        if (isLineLike) {
+            val sPt = Point2D(shape.startX, shape.startY)
+            val ePt = Point2D(shape.endX, shape.endY)
+            return segmentToSegmentDistance(sPt, ePt, p0, p1) <= pad
+        }
+
         // Filled shapes & study tape hit anywhere inside bounding rect
         val hasFill = (shape.fillColorArgb ushr 24) > 0 || shape.kind.name == "STUDY_TAPE"
         if (hasFill) {
             if (expanded.contains(p0.x, p0.y) || expanded.contains(p1.x, p1.y)) return true
         }
-        // Check diagonal (lines/arrows) and bounding box edges
-        val sPt = Point2D(shape.startX, shape.startY)
-        val ePt = Point2D(shape.endX, shape.endY)
-        if (segmentToSegmentDistance(sPt, ePt, p0, p1) <= pad) return true
+        // Closed unfilled shapes hit only along perimeter edges (not hollow interior)
         val tl = Point2D(left, top)
         val tr = Point2D(right, top)
         val br = Point2D(right, bottom)

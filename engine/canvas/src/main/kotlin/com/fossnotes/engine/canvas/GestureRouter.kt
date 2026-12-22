@@ -27,13 +27,17 @@ class GestureRouter(
         fun onToolUp(event: MotionEvent, pointerId: Int, forceEraser: Boolean)
         fun onToolCancel(pointerId: Int)
         fun onSingleTap(screenX: Float, screenY: Float) {}
+        fun onLongPress(screenX: Float, screenY: Float) {}
     }
 
     var activeTool: ToolKind = ToolKind.FOUNTAIN
     var stylusOnlyMode: Boolean = false
     var undoGestureEnabled: Boolean = true
+    var suppressInkLongPress: Boolean = false
 
     private val predictor: MotionEventPredictor = MotionEventPredictor.newInstance(hostView)
+    private val host: View = hostView
+    private val density: Float = context.resources.displayMetrics.density.coerceAtLeast(1f)
 
     private var activeToolPointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var activeForceEraser: Boolean = false
@@ -46,16 +50,42 @@ class GestureRouter(
     private var multiTapMovedTooMuch: Boolean = false
     private var multiTapStartX: Float = 0f
     private var multiTapStartY: Float = 0f
+    private var longPressTriggered: Boolean = false
+    private var longPressRunnable: Runnable? = null
 
     private val scaleDetector = ScaleGestureDetector(
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
+                cancelLongPressTimer()
                 listener.onZoom(detector.scaleFactor, detector.focusX, detector.focusY)
                 return true
             }
         },
     )
+
+    fun cancelLongPressTimer() {
+        longPressRunnable?.let { host.removeCallbacks(it) }
+        longPressRunnable = null
+    }
+
+    private fun scheduleLongPressTimer(sx: Float, sy: Float, isInkStream: Boolean) {
+        cancelLongPressTimer()
+        if (isInkStream && suppressInkLongPress) return
+        if (activeTool == ToolKind.ERASER || activeTool == ToolKind.LASER) return
+        val runnable = Runnable {
+            longPressTriggered = true
+            if (activeToolPointerId != MotionEvent.INVALID_POINTER_ID) {
+                listener.onToolCancel(activeToolPointerId)
+                activeToolPointerId = MotionEvent.INVALID_POINTER_ID
+                activeForceEraser = false
+            }
+            isPanning = false
+            listener.onLongPress(sx, sy)
+        }
+        longPressRunnable = runnable
+        host.postDelayed(runnable, 520L)
+    }
 
     fun onTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
@@ -79,6 +109,7 @@ class GestureRouter(
                 multiTapMovedTooMuch = false
                 multiTapStartX = event.x
                 multiTapStartY = event.y
+                longPressTriggered = false
 
                 val shouldUseTool = activeTool != ToolKind.HAND && (isStylus || !stylusOnlyMode)
                 if (shouldUseTool) {
@@ -88,15 +119,20 @@ class GestureRouter(
                     val predicted = if (isStylus) predictor.predict() else null
                     listener.onToolDown(event, pointerId, predicted, activeForceEraser)
                     predicted?.recycle()
+                    if (!activeForceEraser) {
+                        scheduleLongPressTimer(event.x, event.y, isInkStream = activeTool.isInkTool)
+                    }
                 } else {
                     isPanning = true
                     lastPanX = event.x
                     lastPanY = event.y
+                    scheduleLongPressTimer(event.x, event.y, isInkStream = false)
                 }
                 return true
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                cancelLongPressTimer()
                 multiTapMaxPointers = maxOf(multiTapMaxPointers, event.pointerCount)
                 // Second finger cancels an in-progress finger stroke (palm rejection / pinch intent).
                 if (activeToolPointerId != MotionEvent.INVALID_POINTER_ID) {
@@ -115,8 +151,11 @@ class GestureRouter(
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (hypot((event.x - multiTapStartX).toDouble(), (event.y - multiTapStartY).toDouble()) > 28.0) {
+                if (longPressTriggered) return true
+                val slop = 14.0 * density
+                if (hypot((event.x - multiTapStartX).toDouble(), (event.y - multiTapStartY).toDouble()) > slop) {
                     multiTapMovedTooMuch = true
+                    cancelLongPressTimer()
                 }
                 if (activeToolPointerId != MotionEvent.INVALID_POINTER_ID) {
                     val idx = event.findPointerIndex(activeToolPointerId)
@@ -142,6 +181,7 @@ class GestureRouter(
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
+                cancelLongPressTimer()
                 val liftedId = event.getPointerId(pointerIndex)
                 if (liftedId == activeToolPointerId) {
                     listener.onToolUp(event, liftedId, activeForceEraser)
@@ -165,6 +205,13 @@ class GestureRouter(
             }
 
             MotionEvent.ACTION_UP -> {
+                cancelLongPressTimer()
+                if (longPressTriggered) {
+                    longPressTriggered = false
+                    isPanning = false
+                    multiTapMaxPointers = 0
+                    return true
+                }
                 val liftedId = event.getPointerId(pointerIndex)
                 if (liftedId == activeToolPointerId) {
                     listener.onToolUp(event, liftedId, activeForceEraser)
@@ -183,6 +230,8 @@ class GestureRouter(
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                cancelLongPressTimer()
+                longPressTriggered = false
                 if (activeToolPointerId != MotionEvent.INVALID_POINTER_ID) {
                     listener.onToolCancel(activeToolPointerId)
                     activeToolPointerId = MotionEvent.INVALID_POINTER_ID

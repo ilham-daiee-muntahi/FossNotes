@@ -57,4 +57,6 @@ class NoteinBrushFamilyLoader(
 
     fun texture(clientTextureId: String, brushFamilyId: String): Bitmap? =
         textureBitmaps["$brushFamilyId:$clientTextureId"]
+
+    fun textureByKey(key: String): Bitmap? = textureBitmaps[key]
 }

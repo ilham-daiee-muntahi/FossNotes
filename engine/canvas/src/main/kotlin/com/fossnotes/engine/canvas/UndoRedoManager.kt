@@ -11,6 +11,10 @@ sealed class CanvasCommand {
         override val affectedPageIds: Set<String> = setOf(stroke.pageId)
     }
 
+    data class AddStrokes(val strokes: List<RawStrokeData>) : CanvasCommand() {
+        override val affectedPageIds: Set<String> = strokes.mapTo(LinkedHashSet()) { it.pageId }
+    }
+
     data class DeleteStrokes(val strokes: List<RawStrokeData>) : CanvasCommand() {
         override val affectedPageIds: Set<String> = strokes.mapTo(LinkedHashSet()) { it.pageId }
     }
@@ -99,6 +103,12 @@ class UndoRedoManager(
             store.getOrPut(command.stroke.pageId) { mutableListOf() }.add(command.stroke)
             MutationDelta(command.affectedPageIds, listOf(command.stroke), emptyList())
         }
+        is CanvasCommand.AddStrokes -> {
+            for (s in command.strokes) {
+                store.getOrPut(s.pageId) { mutableListOf() }.add(s)
+            }
+            MutationDelta(command.affectedPageIds, command.strokes, emptyList())
+        }
         is CanvasCommand.DeleteStrokes -> {
             val ids = command.strokes.map { it.id }.toSet()
             for (pageId in command.affectedPageIds) {
@@ -133,6 +143,13 @@ class UndoRedoManager(
         is CanvasCommand.AddStroke -> {
             store[command.stroke.pageId]?.removeAll { it.id == command.stroke.id }
             MutationDelta(command.affectedPageIds, emptyList(), listOf(command.stroke.id))
+        }
+        is CanvasCommand.AddStrokes -> {
+            val ids = command.strokes.map { it.id }.toSet()
+            for (pageId in command.affectedPageIds) {
+                store[pageId]?.removeAll { it.id in ids }
+            }
+            MutationDelta(command.affectedPageIds, emptyList(), ids.toList())
         }
         is CanvasCommand.DeleteStrokes -> {
             for (stroke in command.strokes) {

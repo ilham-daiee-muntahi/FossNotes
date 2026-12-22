@@ -123,4 +123,48 @@ class StrokeMaskEngineTest {
         assertThat(StrokeMaskEngine.isScribbleEraseGesture(scribble)).isTrue()
         assertThat(StrokeMaskEngine.isScribbleEraseGesture(straightLine)).isFalse()
     }
+
+    @Test
+    fun hitTestShape_hollowRectangleMissesCenterAndHitsBorder() {
+        val rect = ShapeItem(
+            id = "r1",
+            pageId = "p1",
+            layerId = "l1",
+            kind = ShapeKind.RECTANGLE,
+            startX = 100f,
+            startY = 100f,
+            endX = 400f,
+            endY = 400f,
+            strokeColorArgb = 0xFF000000.toInt(),
+            fillColorArgb = 0,
+            strokeWidth = 3f,
+        )
+        assertThat(StrokeMaskEngine.hitTestShape(rect, Point2D(250f, 250f), Point2D(255f, 255f), 10f)).isFalse()
+        assertThat(StrokeMaskEngine.hitTestShape(rect, Point2D(102f, 200f), Point2D(104f, 210f), 10f)).isTrue()
+    }
+
+    @Test
+    fun hitTestShape_diagonalLineOnlyHitsNearSegment() {
+        val line = ShapeItem(
+            id = "ln1",
+            pageId = "p1",
+            layerId = "l1",
+            kind = ShapeKind.LINE,
+            startX = 0f,
+            startY = 0f,
+            endX = 300f,
+            endY = 300f,
+            strokeColorArgb = 0xFF000000.toInt(),
+            strokeWidth = 3f,
+        )
+        assertThat(StrokeMaskEngine.hitTestShape(line, Point2D(280f, 20f), Point2D(285f, 25f), 10f)).isFalse()
+        assertThat(StrokeMaskEngine.hitTestShape(line, Point2D(150f, 152f), Point2D(155f, 155f), 10f)).isTrue()
+    }
+
+    @Test
+    fun eraseWithCapsule_colinearBeyondEndpointsDoesNotErase() {
+        val stroke = horizontalStroke() // y=50, x in 0..100
+        val masks = StrokeMaskEngine.eraseWithCapsule(stroke, Point2D(150f, 50f), Point2D(200f, 50f), radius = 10f)
+        assertThat(masks).isNull()
+    }
 }

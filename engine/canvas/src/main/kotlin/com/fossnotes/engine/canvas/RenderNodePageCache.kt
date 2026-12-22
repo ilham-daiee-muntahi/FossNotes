@@ -2,6 +2,7 @@ package com.fossnotes.engine.canvas
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -12,16 +13,17 @@ import androidx.ink.strokes.Stroke
 import com.fossnotes.core.model.DisplayTransform
 import com.fossnotes.core.model.PageModel
 import com.fossnotes.core.model.PageRichElements
+import com.fossnotes.core.model.PageRotation
 import com.fossnotes.core.model.RawStrokeData
+import com.fossnotes.engine.ink.BrushRegistry
 import com.fossnotes.engine.ink.InkStrokeAdapter
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
 
 /**
  * Hardware-accelerated API 29+ RenderNode display-list cache per page.
- * Renders paper template + extended margins + optional PDF page bitmap + rich elements + committed ink.
- *
- * Keyed strictly by `pageId` so zoom transitions replace a page's node in-place instead of
- * duplicating keys and overflowing the LRU mid-frame (which previously caused blackouts when zooming out).
+ * Renders paper template + extended margins + rotated PDF page bitmap + rich elements + committed ink
+ * with thread-safe stroke caching, live texture binding, and Audio-Synced Ink Replay dimming/illumination.
  */
 class RenderNodePageCache(
     private val maxEntries: Int = 32,
@@ -35,14 +37,12 @@ class RenderNodePageCache(
         val pdfBitmapIdentity: Int,
     )
 
-    // Never call node.discardDisplayList() inside removeEldestEntry during onDraw(), because HWUI's
-    // RenderThread may still reference nodes queued earlier in the same frame. Let GC finalize evicted nodes.
     private val lru = object : LinkedHashMap<String, CachedEntry>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEntry>?): Boolean =
             size > maxEntries
     }
 
-    private val strokeCache = HashMap<String, CachedStrokeRenderables>()
+    private val strokeCache = ConcurrentHashMap<String, CachedStrokeRenderables>()
 
     private data class CachedStrokeRenderables(
         val masksHash: Int,
@@ -50,9 +50,10 @@ class RenderNodePageCache(
         val strokes: List<Stroke>,
     )
 
-    private var pageVersions = HashMap<String, Long>()
-    private val matrixScratch = Matrix()
-    private val canvasRenderer: CanvasStrokeRenderer by lazy { CanvasStrokeRenderer.create() }
+    private val pageVersions = ConcurrentHashMap<String, Long>()
+    private val canvasRenderer: CanvasStrokeRenderer by lazy {
+        CanvasStrokeRenderer.create(BrushRegistry.textureBitmapStore())
+    }
     private val bitmapFilterPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val marginGuidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x3378909C
@@ -95,17 +96,30 @@ class RenderNodePageCache(
         currentZoom: Float,
         darkInvert: Boolean,
         bypassRenderNodeCache: Boolean = false,
+        audioSyncOffsets: Map<String, Long>? = null,
+        audioPlayheadMs: Long = -1L,
     ) {
         val (pageW, pageH) = page.resolvedSizeWithMargins()
         val safePdfBmp = pdfPageBitmap?.takeIf { !it.isRecycled }
+        val audioSyncActive = audioSyncOffsets != null && audioSyncOffsets.isNotEmpty() && audioPlayheadMs >= 0L
 
-        if (!canvas.isHardwareAccelerated || bypassRenderNodeCache) {
+        if (!canvas.isHardwareAccelerated || bypassRenderNodeCache || audioSyncActive) {
             canvas.save()
             canvas.translate(screenOffsetX, screenOffsetY)
             canvas.scale(currentZoom, currentZoom)
             drawPageDirect(
-                canvas, pageW, pageH, page, strokes, richElements, safePdfBmp,
-                visibleLayerIds, layerOrder, darkInvert,
+                canvas = canvas,
+                pageW = pageW,
+                pageH = pageH,
+                page = page,
+                strokes = strokes,
+                richElements = richElements,
+                pdfPageBitmap = safePdfBmp,
+                visibleLayerIds = visibleLayerIds,
+                layerOrder = layerOrder,
+                darkInvert = darkInvert,
+                audioSyncOffsets = audioSyncOffsets,
+                audioPlayheadMs = audioPlayheadMs,
             )
             canvas.restore()
             return
@@ -133,8 +147,16 @@ class RenderNodePageCache(
             try {
                 rc.scale(bucket, bucket)
                 drawPageDirect(
-                    rc, pageW, pageH, page, strokes, richElements, safePdfBmp,
-                    visibleLayerIds, layerOrder, darkInvert,
+                    canvas = rc,
+                    pageW = pageW,
+                    pageH = pageH,
+                    page = page,
+                    strokes = strokes,
+                    richElements = richElements,
+                    pdfPageBitmap = safePdfBmp,
+                    visibleLayerIds = visibleLayerIds,
+                    layerOrder = layerOrder,
+                    darkInvert = darkInvert,
                 )
             } finally {
                 node.endRecording()
@@ -171,18 +193,33 @@ class RenderNodePageCache(
         darkInvert: Boolean,
         withBackground: Boolean = true,
         withElements: Boolean = true,
+        audioSyncOffsets: Map<String, Long>? = null,
+        audioPlayheadMs: Long = -1L,
     ) {
         if (withBackground) {
             PaperStylePainter.drawPaperBackground(canvas, pageW, pageH, page.paperTheme, darkInvert)
             val (baseW, baseH) = page.resolvedSize()
             if (pdfPageBitmap != null && !pdfPageBitmap.isRecycled) {
-                val dest = RectF(
-                    page.marginLeftPx,
-                    page.marginTopPx,
-                    page.marginLeftPx + baseW,
-                    page.marginTopPx + baseH,
-                )
-                canvas.drawBitmap(pdfPageBitmap, null, dest, bitmapFilterPaint)
+                val cx = page.marginLeftPx + baseW * 0.5f
+                val cy = page.marginTopPx + baseH * 0.5f
+                val rot = page.rotation
+                if (rot == PageRotation.DEG_0) {
+                    val dest = RectF(
+                        page.marginLeftPx,
+                        page.marginTopPx,
+                        page.marginLeftPx + baseW,
+                        page.marginTopPx + baseH,
+                    )
+                    canvas.drawBitmap(pdfPageBitmap, null, dest, bitmapFilterPaint)
+                } else {
+                    val (unrotW, unrotH) = page.paperSpec.resolvedSize(page.orientation, PageRotation.DEG_0)
+                    canvas.save()
+                    canvas.translate(cx, cy)
+                    canvas.rotate(rot.degrees.toFloat())
+                    val dest = RectF(-unrotW * 0.5f, -unrotH * 0.5f, unrotW * 0.5f, unrotH * 0.5f)
+                    canvas.drawBitmap(pdfPageBitmap, null, dest, bitmapFilterPaint)
+                    canvas.restore()
+                }
             }
             if (page.hasExtendedMargins()) {
                 canvas.drawRect(
@@ -198,7 +235,26 @@ class RenderNodePageCache(
         if (!withElements) return
 
         RichElementPainter.drawAll(canvas, richElements, visibleLayerIds, darkInvert)
+        drawStrokesList(
+            canvas = canvas,
+            strokes = strokes,
+            visibleLayerIds = visibleLayerIds,
+            layerOrder = layerOrder,
+            darkInvert = darkInvert,
+            audioSyncOffsets = audioSyncOffsets,
+            audioPlayheadMs = audioPlayheadMs,
+        )
+    }
 
+    fun drawStrokesList(
+        canvas: Canvas,
+        strokes: List<RawStrokeData>,
+        visibleLayerIds: Set<String> = emptySet(),
+        layerOrder: List<String> = emptyList(),
+        darkInvert: Boolean = false,
+        audioSyncOffsets: Map<String, Long>? = null,
+        audioPlayheadMs: Long = -1L,
+    ) {
         val orderMap = HashMap<String, Int>(layerOrder.size)
         layerOrder.forEachIndexed { idx, id -> orderMap[id] = idx }
 
@@ -206,24 +262,47 @@ class RenderNodePageCache(
             .filter { visibleLayerIds.isEmpty() || it.layerId.isEmpty() || it.layerId in visibleLayerIds }
             .sortedWith(compareBy({ orderMap[it.layerId] ?: Int.MAX_VALUE }, { it.creationTimeMs }))
 
+        val localMatrix = Matrix()
+        val syncActive = audioSyncOffsets != null && audioSyncOffsets.isNotEmpty() && audioPlayheadMs >= 0L
+
         for (raw in grouped) {
-            val effectiveColor = if (darkInvert) {
+            var effectiveColor = if (darkInvert) {
                 PaperStylePainter.invertColorPreservingHue(raw.brushColorArgb)
             } else {
                 raw.brushColorArgb
             }
-            val cached = strokeCache[raw.id]
-            val masksHash = raw.masks.hashCode()
-            val renderables = if (cached != null && cached.masksHash == masksHash && cached.colorArgb == effectiveColor) {
-                cached.strokes
-            } else {
-                val built = InkStrokeAdapter.buildRenderableStrokes(raw, overrideColorArgb = effectiveColor)
-                strokeCache[raw.id] = CachedStrokeRenderables(masksHash, effectiveColor, built)
-                built
+            var useCache = true
+            if (syncActive) {
+                val strokeOffsetMs = audioSyncOffsets?.get(raw.id)
+                if (strokeOffsetMs != null && strokeOffsetMs > audioPlayheadMs) {
+                    val dimmedAlpha = (Color.alpha(effectiveColor) * 0.20f).toInt().coerceIn(22, 64)
+                    effectiveColor = Color.argb(
+                        dimmedAlpha,
+                        Color.red(effectiveColor),
+                        Color.green(effectiveColor),
+                        Color.blue(effectiveColor),
+                    )
+                    useCache = false
+                }
             }
-            matrixScratch.setValues(raw.transform.toMatrix9())
+
+            val renderables = if (useCache) {
+                val cached = strokeCache[raw.id]
+                val masksHash = raw.masks.hashCode()
+                if (cached != null && cached.masksHash == masksHash && cached.colorArgb == effectiveColor) {
+                    cached.strokes
+                } else {
+                    val built = InkStrokeAdapter.buildRenderableStrokes(raw, overrideColorArgb = effectiveColor)
+                    strokeCache[raw.id] = CachedStrokeRenderables(masksHash, effectiveColor, built)
+                    built
+                }
+            } else {
+                InkStrokeAdapter.buildRenderableStrokes(raw, overrideColorArgb = effectiveColor)
+            }
+
+            localMatrix.setValues(raw.transform.toMatrix9())
             for (inkStroke in renderables) {
-                canvasRenderer.draw(canvas = canvas, stroke = inkStroke, strokeToScreenTransform = matrixScratch)
+                canvasRenderer.draw(canvas = canvas, stroke = inkStroke, strokeToScreenTransform = localMatrix)
             }
         }
     }

@@ -46,6 +46,16 @@ object RichElementPainter {
         }
     }
 
+    fun evictBitmap(path: String) {
+        if (path.isBlank()) return
+        synchronized(bitmapCache) {
+            bitmapCache.remove(path)
+        }
+    }
+
+    private fun isLayerVisible(layerId: String, visibleLayerIds: Set<String>): Boolean =
+        visibleLayerIds.isEmpty() || layerId.isEmpty() || layerId in visibleLayerIds
+
     fun drawAll(
         canvas: Canvas,
         elements: PageRichElements,
@@ -56,22 +66,22 @@ object RichElementPainter {
             drawQuote(canvas, q)
         }
         for (img in elements.images) {
-            if (visibleLayerIds.isEmpty() || img.layerId in visibleLayerIds) {
+            if (isLayerVisible(img.layerId, visibleLayerIds)) {
                 drawImageOrSticker(canvas, img)
             }
         }
         for (shape in elements.shapes) {
-            if (visibleLayerIds.isEmpty() || shape.layerId in visibleLayerIds) {
+            if (isLayerVisible(shape.layerId, visibleLayerIds)) {
                 drawShape(canvas, shape, darkInvert)
             }
         }
         for (table in elements.tables) {
-            if (visibleLayerIds.isEmpty() || table.layerId in visibleLayerIds) {
+            if (isLayerVisible(table.layerId, visibleLayerIds)) {
                 drawTable(canvas, table, darkInvert)
             }
         }
         for (tb in elements.textBoxes) {
-            if (visibleLayerIds.isEmpty() || tb.layerId in visibleLayerIds) {
+            if (isLayerVisible(tb.layerId, visibleLayerIds)) {
                 drawTextBox(canvas, tb, darkInvert)
             }
         }
@@ -106,23 +116,34 @@ object RichElementPainter {
         }
     }
 
-    private fun drawImageOrSticker(canvas: Canvas, item: ImageItem) {
+    fun drawImageOrSticker(canvas: Canvas, item: ImageItem) {
         canvas.save()
         val cx = item.x + item.width * 0.5f
         val cy = item.y + item.height * 0.5f
         if (item.rotationDeg != 0f) {
             canvas.rotate(item.rotationDeg, cx, cy)
         }
+        if (item.flipHorizontal || item.flipVertical) {
+            canvas.scale(
+                if (item.flipHorizontal) -1f else 1f,
+                if (item.flipVertical) -1f else 1f,
+                cx,
+                cy,
+            )
+        }
+        val alphaInt = (item.opacity.coerceIn(0.05f, 1f) * 255f).toInt()
         val dest = RectF(item.x, item.y, item.x + item.width, item.y + item.height)
         if (item.isSticker && item.stickerEmoji.isNotEmpty() && item.filePath.isBlank()) {
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0x16000000
                 style = Paint.Style.FILL
+                alpha = (alphaInt * 0.15f).toInt()
             }
             canvas.drawRoundRect(dest, 18f, 18f, bgPaint)
             val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 textSize = min(item.width, item.height) * 0.62f
                 textAlign = Paint.Align.CENTER
+                alpha = alphaInt
             }
             val fm = textPaint.fontMetrics
             val baseline = cy - (fm.ascent + fm.descent) * 0.5f
@@ -130,7 +151,8 @@ object RichElementPainter {
         } else if (item.filePath.isNotBlank()) {
             val bmp = loadBitmapCached(item.filePath)
             if (bmp != null) {
-                canvas.drawBitmap(bmp, null, dest, Paint(Paint.FILTER_BITMAP_FLAG))
+                val p = Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = alphaInt }
+                canvas.drawBitmap(bmp, null, dest, p)
             } else {
                 val placeholder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = 0xFFE8EDF5.toInt()
@@ -162,8 +184,13 @@ object RichElementPainter {
             pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
         }
         val fillPaint = if (Color.alpha(shape.fillColorArgb) > 0) {
+            val effectiveFill = if (darkInvert && shape.kind != ShapeKind.STUDY_TAPE) {
+                PaperStylePainter.invertColorPreservingHue(shape.fillColorArgb)
+            } else {
+                shape.fillColorArgb
+            }
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = shape.fillColorArgb
+                color = effectiveFill
                 style = Paint.Style.FILL
             }
         } else {
@@ -510,20 +537,30 @@ object RichElementPainter {
         }
     }
 
-    private fun drawTextBox(canvas: Canvas, tb: TextBoxItem, darkInvert: Boolean) {
+    fun drawTextBox(canvas: Canvas, tb: TextBoxItem, darkInvert: Boolean) {
         val rect = RectF(tb.x, tb.y, tb.x + tb.width, tb.y + tb.height)
-        if (Color.alpha(tb.backgroundColorArgb) > 0) {
+        val hasBg = Color.alpha(tb.backgroundColorArgb) > 0
+        if (hasBg) {
+            val effectiveBg = if (darkInvert) {
+                PaperStylePainter.invertColorPreservingHue(tb.backgroundColorArgb)
+            } else {
+                tb.backgroundColorArgb
+            }
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = tb.backgroundColorArgb
+                color = effectiveBg
                 style = Paint.Style.FILL
             }
             canvas.drawRoundRect(rect, 10f, 10f, bgPaint)
         }
         val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (tb.text.isBlank()) 0x884A78C2.toInt() else 0x334A78C2
+            color = if (tb.attachmentFilePath.isNotBlank()) 0xAA3E7BFA.toInt()
+            else if (tb.text.isBlank()) 0x884A78C2.toInt()
+            else 0x334A78C2
             style = Paint.Style.STROKE
-            strokeWidth = 1.5f
-            pathEffect = DashPathEffect(floatArrayOf(8f, 6f), 0f)
+            strokeWidth = if (tb.attachmentFilePath.isNotBlank()) 2f else 1.5f
+            if (tb.attachmentFilePath.isBlank()) {
+                pathEffect = DashPathEffect(floatArrayOf(8f, 6f), 0f)
+            }
         }
         canvas.drawRoundRect(rect, 10f, 10f, framePaint)
 
@@ -553,6 +590,7 @@ object RichElementPainter {
             .setLineSpacing(0f, tb.lineSpacingMult.coerceIn(0.8f, 2.5f))
             .build()
         canvas.save()
+        canvas.clipRect(rect)
         canvas.translate(tb.x + 8f, tb.y + 8f)
         layout.draw(canvas)
         canvas.restore()
@@ -595,7 +633,17 @@ object RichElementPainter {
         }
         val file = File(path)
         if (!file.exists()) return null
-        val bmp = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull() ?: return null
+        val bmp = runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val maxDim = max(bounds.outWidth, bounds.outHeight)
+            var sample = 1
+            while (maxDim / sample > 1600) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+        }.getOrNull() ?: return null
         synchronized(bitmapCache) {
             bitmapCache[path] = bmp
         }
