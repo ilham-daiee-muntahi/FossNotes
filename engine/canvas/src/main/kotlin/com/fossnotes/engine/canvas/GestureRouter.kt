@@ -28,6 +28,7 @@ class GestureRouter(
         fun onToolCancel(pointerId: Int)
         fun onSingleTap(screenX: Float, screenY: Float) {}
         fun onLongPress(screenX: Float, screenY: Float) {}
+        fun shouldSuppressLongPress(): Boolean = false
     }
 
     var activeTool: ToolKind = ToolKind.FOUNTAIN
@@ -73,6 +74,7 @@ class GestureRouter(
         cancelLongPressTimer()
         if (isInkStream && suppressInkLongPress) return
         if (activeTool == ToolKind.ERASER || activeTool == ToolKind.LASER) return
+        if (listener.shouldSuppressLongPress()) return
         val runnable = Runnable {
             longPressTriggered = true
             if (activeToolPointerId != MotionEvent.INVALID_POINTER_ID) {

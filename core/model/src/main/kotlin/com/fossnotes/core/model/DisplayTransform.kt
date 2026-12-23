@@ -50,15 +50,18 @@ class DisplayTransform private constructor(
         return fromAffine6(a, b, c, d, tx + dx, ty + dy)
     }
 
-    fun scaled(scale: Float, pivotX: Float = 0f, pivotY: Float = 0f): DisplayTransform {
-        if (abs(scale - 1f) < EPS) return this
+    fun scaled(scale: Float, pivotX: Float = 0f, pivotY: Float = 0f): DisplayTransform =
+        scaledXY(scale, scale, pivotX, pivotY)
+
+    fun scaledXY(scaleX: Float, scaleY: Float, pivotX: Float = 0f, pivotY: Float = 0f): DisplayTransform {
+        if (abs(scaleX - 1f) < EPS && abs(scaleY - 1f) < EPS) return this
         val scaleMatrix = fromAffine6(
-            a = scale,
+            a = scaleX,
             b = 0f,
             c = 0f,
-            d = scale,
-            tx = pivotX - scale * pivotX,
-            ty = pivotY - scale * pivotY,
+            d = scaleY,
+            tx = pivotX - scaleX * pivotX,
+            ty = pivotY - scaleY * pivotY,
         )
         return postConcat(scaleMatrix)
     }

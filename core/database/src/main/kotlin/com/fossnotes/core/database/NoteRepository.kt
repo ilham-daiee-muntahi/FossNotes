@@ -535,6 +535,104 @@ class NoteRepository @Inject constructor(
         return newMeta.toModel()
     }
 
+    /**
+     * Upserts a synced or restored note bundle preserving its original noteId, pageIds, layerIds,
+     * and modifiedAt timestamp so repeated syncs and restores never duplicate notes.
+     */
+    suspend fun upsertSyncedBundle(bundle: LoadedNoteBundle): NoteMeta {
+        val noteId = bundle.meta.id
+        val fallbackLayerId = bundle.layers.firstOrNull()?.id ?: UUID.randomUUID().toString()
+        val layersToSave = bundle.layers.map { it.copy(noteId = noteId).toEntity() }.ifEmpty {
+            listOf(PageLayerEntity(fallbackLayerId, noteId, "Layer 1", true, 0))
+        }
+        val pagesToSave = bundle.pages.map { it.copy(noteId = noteId).toEntity() }
+        val orderedPageIds = bundle.content.orderedPageIds.ifEmpty { pagesToSave.map { it.id } }
+        val orderedLayerIds = bundle.content.orderedLayerIds.ifEmpty { layersToSave.map { it.id } }
+        val safeFolderId = bundle.meta.parentFolderId?.takeIf { fid ->
+            libraryDb.folderDao().getById(fid) != null
+        }
+
+        val existingPages = contentDb.pageDao().getByNoteId(noteId)
+        contentDb.withTransaction {
+            val richDao = contentDb.richElementDao()
+            for (oldPage in existingPages) {
+                contentDb.strokeDao().deleteByPageId(oldPage.id)
+                richDao.deleteTextBoxesByPage(oldPage.id)
+                richDao.deleteImagesByPage(oldPage.id)
+                richDao.deleteShapesByPage(oldPage.id)
+                richDao.deleteTablesByPage(oldPage.id)
+                richDao.deleteQuotesByPage(oldPage.id)
+                richDao.deleteDualLinksByTargetPage(oldPage.id)
+            }
+            contentDb.outlineDao().deleteByNoteId(noteId)
+            contentDb.pageDao().deleteByNoteId(noteId)
+            contentDb.pageLayerDao().deleteByNoteId(noteId)
+
+            contentDb.pageLayerDao().upsertAll(layersToSave)
+            contentDb.pageDao().upsertAll(pagesToSave)
+            contentDb.noteContentDao().upsert(
+                NoteContentEntity(
+                    noteId = noteId,
+                    orderedPageIdsJson = json.encodeToString(orderedPageIds),
+                    orderedLayerIdsJson = json.encodeToString(orderedLayerIds),
+                    activeLayerId = bundle.content.activeLayerId.ifBlank { orderedLayerIds.first() },
+                    savedPageIndex = bundle.content.savedPageIndex.coerceIn(0, (orderedPageIds.size - 1).coerceAtLeast(0)),
+                    zoom = bundle.content.zoom,
+                    offsetX = bundle.content.offsetX,
+                    offsetY = bundle.content.offsetY,
+                    unboundedNote = bundle.content.unboundedNote,
+                    createdAt = bundle.content.createdAt,
+                    modifiedAt = bundle.content.modifiedAt,
+                ),
+            )
+            for ((pageId, strokes) in bundle.strokesByPage) {
+                if (strokes.isNotEmpty()) {
+                    contentDb.strokeDao().upsertAll(
+                        strokes.map { it.copy(pageId = pageId, layerId = it.layerId.ifBlank { fallbackLayerId }) },
+                    )
+                }
+            }
+            for ((pageId, rich) in bundle.richElementsByPage) {
+                rich.textBoxes.forEach { upsertTextBox(it.copy(pageId = pageId, layerId = it.layerId.ifBlank { fallbackLayerId })) }
+                rich.images.forEach { upsertImage(it.copy(pageId = pageId, layerId = it.layerId.ifBlank { fallbackLayerId })) }
+                rich.shapes.forEach { upsertShape(it.copy(pageId = pageId, layerId = it.layerId.ifBlank { fallbackLayerId })) }
+                rich.tables.forEach { upsertTable(it.copy(pageId = pageId, layerId = it.layerId.ifBlank { fallbackLayerId })) }
+                rich.quotes.forEach { upsertQuote(it.copy(pageId = pageId)) }
+            }
+            if (bundle.outlines.isNotEmpty()) {
+                contentDb.outlineDao().upsertAll(
+                    bundle.outlines.map { it.copy(noteId = noteId).toEntity() },
+                )
+            }
+        }
+        val existingMeta = libraryDb.noteMetaDao().getById(noteId)
+        val metaEntity = NoteMetaEntity(
+            id = noteId,
+            title = bundle.meta.title,
+            parentFolderId = safeFolderId,
+            isFavorite = bundle.meta.isFavorite,
+            isInTrashBin = false,
+            thumbnailPath = existingMeta?.thumbnailPath.orEmpty(),
+            totalPagesCount = orderedPageIds.size,
+            unboundedNote = bundle.meta.unboundedNote,
+            createdAt = bundle.meta.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            modifiedAt = bundle.meta.modifiedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            lastOpenedAt = maxOf(existingMeta?.lastOpenedAt ?: 0L, bundle.meta.lastOpenedAt),
+            isPdfDocument = bundle.meta.isPdfDocument,
+            pdfFilePath = bundle.meta.pdfFilePath,
+            isLocked = bundle.meta.isLocked,
+        )
+        libraryDb.noteMetaDao().upsert(metaEntity)
+        return metaEntity.toModel()
+    }
+
+    suspend fun getAllActiveNoteMetas(): List<NoteMeta> =
+        libraryDb.noteMetaDao().getAllActive().map { it.toModel() }
+
+    suspend fun touchNoteModified(noteId: String, modifiedAt: Long = System.currentTimeMillis()) {
+        libraryDb.noteMetaDao().touchModified(noteId, modifiedAt)
+    }
+
     suspend fun loadNoteBundle(noteId: String): LoadedNoteBundle? {
         val metaEntity = libraryDb.noteMetaDao().getById(noteId) ?: return null
         val contentEntity = contentDb.noteContentDao().getByNoteId(noteId) ?: return null

@@ -96,10 +96,42 @@ data class EditorSettings(
     // Sync, backup & usage stats
     val cloudSyncEnabled: Boolean = false,
     val cloudBackupEnabled: Boolean = false,
+    val cloudSyncProvider: String = "GOOGLE_DRIVE", // "GOOGLE_DRIVE" or "SYNC_FOLDER"
     val cloudDriveAccount: String = "",
+    val googleOAuthClientId: String = "",
+    val googleOAuthClientSecret: String = "",
+    val googleOAuthRedirectMode: String = "LOOPBACK", // "LOOPBACK" or "ANDROID_URI"
+    val googleAccessToken: String = "",
+    val googleRefreshToken: String = "",
+    val googleTokenExpiryMs: Long = 0L,
+    val googleDriveFolderId: String = "",
+    val cloudSyncFolderUri: String = "",
+    val cloudSyncFolderLabel: String = "",
+    val lastCloudSyncTimestampMs: Long = 0L,
+    val lastCloudSyncSummary: String = "",
+    // Periodic Local Backup (ON by default, every 3 days, overwrites previous backup to save space)
+    val autoLocalBackupEnabled: Boolean = true,
+    val autoLocalBackupIntervalDays: Int = 3,
+    val autoLocalBackupTreeUri: String = "",
+    val autoLocalBackupTreeLabel: String = "",
+    val lastAutoBackupTimestampMs: Long = 0L,
+    val lastAutoBackupNoteCount: Int = 0,
+    val lastAutoBackupSizeBytes: Long = 0L,
     val lastBackupTimestampMs: Long = 0L,
     val firstLaunchMs: Long = 0L,
-)
+) {
+    val isGoogleDriveConnected: Boolean
+        get() = googleAccessToken.isNotBlank() || googleRefreshToken.isNotBlank()
+
+    val isSyncFolderConnected: Boolean
+        get() = cloudSyncFolderUri.isNotBlank()
+
+    val isCloudSyncReady: Boolean
+        get() = when (cloudSyncProvider) {
+            "SYNC_FOLDER" -> isSyncFolderConnected
+            else -> isGoogleDriveConnected
+        }
+}
 
 @Singleton
 class EditorPreferences @Inject constructor(
@@ -168,7 +200,28 @@ class EditorPreferences @Inject constructor(
 
         val CLOUD_SYNC_ENABLED = booleanPreferencesKey("cloud_sync_enabled")
         val CLOUD_BACKUP_ENABLED = booleanPreferencesKey("cloud_backup_enabled")
+        val CLOUD_SYNC_PROVIDER = stringPreferencesKey("cloud_sync_provider")
         val CLOUD_DRIVE_ACCOUNT = stringPreferencesKey("cloud_drive_account")
+        val GOOGLE_OAUTH_CLIENT_ID = stringPreferencesKey("google_oauth_client_id")
+        val GOOGLE_OAUTH_CLIENT_SECRET = stringPreferencesKey("google_oauth_client_secret")
+        val GOOGLE_OAUTH_REDIRECT_MODE = stringPreferencesKey("google_oauth_redirect_mode")
+        val GOOGLE_ACCESS_TOKEN = stringPreferencesKey("google_access_token")
+        val GOOGLE_REFRESH_TOKEN = stringPreferencesKey("google_refresh_token")
+        val GOOGLE_TOKEN_EXPIRY_MS = longPreferencesKey("google_token_expiry_ms")
+        val GOOGLE_DRIVE_FOLDER_ID = stringPreferencesKey("google_drive_folder_id")
+        val CLOUD_SYNC_FOLDER_URI = stringPreferencesKey("cloud_sync_folder_uri")
+        val CLOUD_SYNC_FOLDER_LABEL = stringPreferencesKey("cloud_sync_folder_label")
+        val LAST_CLOUD_SYNC_MS = longPreferencesKey("last_cloud_sync_ms")
+        val LAST_CLOUD_SYNC_SUMMARY = stringPreferencesKey("last_cloud_sync_summary")
+
+        val AUTO_LOCAL_BACKUP_ENABLED = booleanPreferencesKey("auto_local_backup_enabled")
+        val AUTO_LOCAL_BACKUP_INTERVAL_DAYS = intPreferencesKey("auto_local_backup_interval_days")
+        val AUTO_LOCAL_BACKUP_TREE_URI = stringPreferencesKey("auto_local_backup_tree_uri")
+        val AUTO_LOCAL_BACKUP_TREE_LABEL = stringPreferencesKey("auto_local_backup_tree_label")
+        val LAST_AUTO_BACKUP_MS = longPreferencesKey("last_auto_backup_ms")
+        val LAST_AUTO_BACKUP_NOTE_COUNT = intPreferencesKey("last_auto_backup_note_count")
+        val LAST_AUTO_BACKUP_SIZE_BYTES = longPreferencesKey("last_auto_backup_size_bytes")
+
         val LAST_BACKUP_MS = longPreferencesKey("last_backup_ms")
         val FIRST_LAUNCH_MS = longPreferencesKey("first_launch_ms")
     }
@@ -258,7 +311,26 @@ class EditorPreferences @Inject constructor(
             aiModel = prefs[Keys.AI_MODEL] ?: "gpt-4o-mini",
             cloudSyncEnabled = prefs[Keys.CLOUD_SYNC_ENABLED] ?: false,
             cloudBackupEnabled = prefs[Keys.CLOUD_BACKUP_ENABLED] ?: false,
+            cloudSyncProvider = prefs[Keys.CLOUD_SYNC_PROVIDER] ?: "GOOGLE_DRIVE",
             cloudDriveAccount = prefs[Keys.CLOUD_DRIVE_ACCOUNT] ?: "",
+            googleOAuthClientId = prefs[Keys.GOOGLE_OAUTH_CLIENT_ID] ?: "",
+            googleOAuthClientSecret = prefs[Keys.GOOGLE_OAUTH_CLIENT_SECRET] ?: "",
+            googleOAuthRedirectMode = prefs[Keys.GOOGLE_OAUTH_REDIRECT_MODE] ?: "LOOPBACK",
+            googleAccessToken = prefs[Keys.GOOGLE_ACCESS_TOKEN] ?: "",
+            googleRefreshToken = prefs[Keys.GOOGLE_REFRESH_TOKEN] ?: "",
+            googleTokenExpiryMs = prefs[Keys.GOOGLE_TOKEN_EXPIRY_MS] ?: 0L,
+            googleDriveFolderId = prefs[Keys.GOOGLE_DRIVE_FOLDER_ID] ?: "",
+            cloudSyncFolderUri = prefs[Keys.CLOUD_SYNC_FOLDER_URI] ?: "",
+            cloudSyncFolderLabel = prefs[Keys.CLOUD_SYNC_FOLDER_LABEL] ?: "",
+            lastCloudSyncTimestampMs = prefs[Keys.LAST_CLOUD_SYNC_MS] ?: 0L,
+            lastCloudSyncSummary = prefs[Keys.LAST_CLOUD_SYNC_SUMMARY] ?: "",
+            autoLocalBackupEnabled = prefs[Keys.AUTO_LOCAL_BACKUP_ENABLED] ?: true,
+            autoLocalBackupIntervalDays = (prefs[Keys.AUTO_LOCAL_BACKUP_INTERVAL_DAYS] ?: 3).coerceIn(1, 30),
+            autoLocalBackupTreeUri = prefs[Keys.AUTO_LOCAL_BACKUP_TREE_URI] ?: "",
+            autoLocalBackupTreeLabel = prefs[Keys.AUTO_LOCAL_BACKUP_TREE_LABEL] ?: "",
+            lastAutoBackupTimestampMs = prefs[Keys.LAST_AUTO_BACKUP_MS] ?: 0L,
+            lastAutoBackupNoteCount = prefs[Keys.LAST_AUTO_BACKUP_NOTE_COUNT] ?: 0,
+            lastAutoBackupSizeBytes = prefs[Keys.LAST_AUTO_BACKUP_SIZE_BYTES] ?: 0L,
             lastBackupTimestampMs = prefs[Keys.LAST_BACKUP_MS] ?: 0L,
             firstLaunchMs = prefs[Keys.FIRST_LAUNCH_MS] ?: 0L,
         )
@@ -467,6 +539,121 @@ class EditorPreferences @Inject constructor(
             it[Keys.CLOUD_SYNC_ENABLED] = syncEnabled
             it[Keys.CLOUD_BACKUP_ENABLED] = backupEnabled
             it[Keys.CLOUD_DRIVE_ACCOUNT] = account.trim()
+        }
+    }
+
+    suspend fun setCloudSyncEnabled(enabled: Boolean) {
+        context.editorDataStore.edit { it[Keys.CLOUD_SYNC_ENABLED] = enabled }
+    }
+
+    suspend fun setCloudBackupEnabled(enabled: Boolean) {
+        context.editorDataStore.edit { it[Keys.CLOUD_BACKUP_ENABLED] = enabled }
+    }
+
+    suspend fun setCloudSyncProvider(provider: String) {
+        context.editorDataStore.edit { it[Keys.CLOUD_SYNC_PROVIDER] = provider }
+    }
+
+    suspend fun setGoogleOAuthClientConfig(
+        clientId: String,
+        clientSecret: String,
+        redirectMode: String,
+    ) {
+        context.editorDataStore.edit {
+            it[Keys.GOOGLE_OAUTH_CLIENT_ID] = clientId.trim()
+            it[Keys.GOOGLE_OAUTH_CLIENT_SECRET] = clientSecret.trim()
+            it[Keys.GOOGLE_OAUTH_REDIRECT_MODE] = redirectMode
+        }
+    }
+
+    suspend fun saveGoogleOAuthTokens(
+        accessToken: String,
+        refreshToken: String?,
+        expiryMs: Long,
+        accountEmail: String? = null,
+    ) {
+        context.editorDataStore.edit { prefs ->
+            prefs[Keys.GOOGLE_ACCESS_TOKEN] = accessToken.trim()
+            if (!refreshToken.isNullOrBlank()) {
+                prefs[Keys.GOOGLE_REFRESH_TOKEN] = refreshToken.trim()
+            }
+            prefs[Keys.GOOGLE_TOKEN_EXPIRY_MS] = expiryMs
+            if (!accountEmail.isNullOrBlank()) {
+                prefs[Keys.CLOUD_DRIVE_ACCOUNT] = accountEmail.trim()
+            }
+            prefs[Keys.CLOUD_SYNC_ENABLED] = true
+            prefs[Keys.CLOUD_SYNC_PROVIDER] = "GOOGLE_DRIVE"
+        }
+    }
+
+    suspend fun setGoogleDriveFolderId(folderId: String) {
+        context.editorDataStore.edit { it[Keys.GOOGLE_DRIVE_FOLDER_ID] = folderId.trim() }
+    }
+
+    suspend fun clearGoogleOAuthSession() {
+        context.editorDataStore.edit { prefs ->
+            prefs[Keys.GOOGLE_ACCESS_TOKEN] = ""
+            prefs[Keys.GOOGLE_REFRESH_TOKEN] = ""
+            prefs[Keys.GOOGLE_TOKEN_EXPIRY_MS] = 0L
+            prefs[Keys.GOOGLE_DRIVE_FOLDER_ID] = ""
+            prefs[Keys.CLOUD_DRIVE_ACCOUNT] = ""
+            prefs[Keys.CLOUD_SYNC_ENABLED] = false
+        }
+    }
+
+    suspend fun setCloudSyncFolder(treeUri: String, label: String) {
+        context.editorDataStore.edit { prefs ->
+            prefs[Keys.CLOUD_SYNC_FOLDER_URI] = treeUri.trim()
+            prefs[Keys.CLOUD_SYNC_FOLDER_LABEL] = label.trim()
+            if (treeUri.isNotBlank()) {
+                prefs[Keys.CLOUD_SYNC_ENABLED] = true
+                prefs[Keys.CLOUD_SYNC_PROVIDER] = "SYNC_FOLDER"
+            }
+        }
+    }
+
+    suspend fun clearCloudSyncFolder() {
+        context.editorDataStore.edit { prefs ->
+            prefs[Keys.CLOUD_SYNC_FOLDER_URI] = ""
+            prefs[Keys.CLOUD_SYNC_FOLDER_LABEL] = ""
+            if (prefs[Keys.CLOUD_SYNC_PROVIDER] == "SYNC_FOLDER") {
+                prefs[Keys.CLOUD_SYNC_ENABLED] = false
+            }
+        }
+    }
+
+    suspend fun recordCloudSyncResult(summary: String, ts: Long = System.currentTimeMillis()) {
+        context.editorDataStore.edit {
+            it[Keys.LAST_CLOUD_SYNC_MS] = ts
+            it[Keys.LAST_CLOUD_SYNC_SUMMARY] = summary
+        }
+    }
+
+    suspend fun setAutoLocalBackupEnabled(enabled: Boolean) {
+        context.editorDataStore.edit { it[Keys.AUTO_LOCAL_BACKUP_ENABLED] = enabled }
+    }
+
+    suspend fun setAutoLocalBackupIntervalDays(days: Int) {
+        context.editorDataStore.edit { it[Keys.AUTO_LOCAL_BACKUP_INTERVAL_DAYS] = days.coerceIn(1, 30) }
+    }
+
+    suspend fun setAutoLocalBackupFolder(treeUri: String, label: String) {
+        context.editorDataStore.edit {
+            it[Keys.AUTO_LOCAL_BACKUP_TREE_URI] = treeUri.trim()
+            it[Keys.AUTO_LOCAL_BACKUP_TREE_LABEL] = label.trim()
+        }
+    }
+
+    suspend fun recordAutoBackupResult(
+        noteCount: Int,
+        sizeBytes: Long,
+        ts: Long = System.currentTimeMillis(),
+    ) {
+        context.editorDataStore.edit {
+            it[Keys.LAST_AUTO_BACKUP_MS] = ts
+            it[Keys.LAST_AUTO_BACKUP_NOTE_COUNT] = noteCount
+            it[Keys.LAST_AUTO_BACKUP_SIZE_BYTES] = sizeBytes
+            it[Keys.LAST_BACKUP_MS] = ts
         }
     }
 

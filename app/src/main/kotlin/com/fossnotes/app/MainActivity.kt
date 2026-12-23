@@ -1,5 +1,6 @@
 package com.fossnotes.app
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
@@ -19,6 +20,7 @@ import com.fossnotes.core.database.EditorPreferences
 import com.fossnotes.core.database.EditorSettings
 import com.fossnotes.core.designsystem.FossNotesTheme
 import com.fossnotes.core.model.AppDisplayTheme
+import com.fossnotes.core.sync.GoogleDriveOAuthManager
 import com.fossnotes.feature.editor.EditorScreen
 import com.fossnotes.feature.library.BookshelfScreen
 import com.fossnotes.feature.library.DashboardScreen
@@ -32,8 +34,22 @@ class MainActivity : FragmentActivity() {
     @Inject
     lateinit var editorPreferences: EditorPreferences
 
+    @Inject
+    lateinit var googleDriveOAuthManager: GoogleDriveOAuthManager
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.data?.let { uri ->
+            googleDriveOAuthManager.handleRedirectUri(uri)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        intent?.data?.let { uri ->
+            googleDriveOAuthManager.handleRedirectUri(uri)
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),

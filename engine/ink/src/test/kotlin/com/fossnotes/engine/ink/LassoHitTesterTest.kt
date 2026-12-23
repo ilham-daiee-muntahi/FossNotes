@@ -65,4 +65,71 @@ class LassoHitTesterTest {
         assertThat(LassoHitTester.findSelectedTextBoxIds(listOf(tbIn, tbOut), polygon)).containsExactly("t1")
         assertThat(LassoHitTester.findSelectedImageIds(listOf(imgIn, imgOut), polygon)).containsExactly("i1")
     }
+
+    @Test
+    fun findSelectedStrokeIds_selectsCrossingTwoPointLineAndTransformedStroke() {
+        val crossingLine = RawStrokeData(
+            id = "cross",
+            pageId = "p1",
+            layerId = "l1",
+            creationTimeMs = 1L,
+            brushFamilyId = RawStrokeData.BRUSH_BALLPOINT,
+            brushSize = 4f,
+            brushColorArgb = 0xFF000000.toInt(),
+            points = listOf(
+                StrokeSamplePoint(0f, 50f, 0L),
+                StrokeSamplePoint(300f, 50f, 10L),
+            ),
+        )
+        // Stroke drawn at (10,10)-(30,30) then moved +200x and scaled 2x -> sits around (210..250)
+        val movedStroke = crossingLine.copy(
+            id = "moved",
+            points = listOf(
+                StrokeSamplePoint(10f, 10f, 0L),
+                StrokeSamplePoint(30f, 30f, 10L),
+            ),
+            transform = com.fossnotes.core.model.DisplayTransform.IDENTITY
+                .translated(200f, 200f)
+                .scaled(2f, pivotX = 210f, pivotY = 210f),
+        )
+        val middleLoop = listOf(
+            Point2D(100f, 20f),
+            Point2D(180f, 20f),
+            Point2D(180f, 80f),
+            Point2D(100f, 80f),
+        )
+        assertThat(LassoHitTester.findSelectedStrokeIds(listOf(crossingLine, movedStroke), middleLoop))
+            .containsExactly("cross")
+
+        val movedLoop = listOf(
+            Point2D(190f, 190f),
+            Point2D(270f, 190f),
+            Point2D(270f, 270f),
+            Point2D(190f, 270f),
+        )
+        assertThat(LassoHitTester.findSelectedStrokeIds(listOf(crossingLine, movedStroke), movedLoop))
+            .containsExactly("moved")
+    }
+
+    @Test
+    fun findTopmostStrokeAtPoint_picksTopmostTransformedStroke() {
+        val bottom = RawStrokeData(
+            id = "bottom",
+            pageId = "p1",
+            layerId = "l1",
+            creationTimeMs = 1L,
+            brushFamilyId = RawStrokeData.BRUSH_FOUNTAIN,
+            brushSize = 6f,
+            brushColorArgb = 0xFF000000.toInt(),
+            points = listOf(
+                StrokeSamplePoint(100f, 100f, 0L),
+                StrokeSamplePoint(200f, 100f, 10L),
+            ),
+        )
+        val top = bottom.copy(id = "top", creationTimeMs = 2L)
+        val hit = LassoHitTester.findTopmostStrokeAtPoint(listOf(bottom, top), Point2D(150f, 104f), hitRadius = 12f)
+        assertThat(hit).isEqualTo("top")
+        val miss = LassoHitTester.findTopmostStrokeAtPoint(listOf(bottom, top), Point2D(150f, 250f), hitRadius = 12f)
+        assertThat(miss).isNull()
+    }
 }

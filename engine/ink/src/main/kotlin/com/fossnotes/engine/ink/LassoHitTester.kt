@@ -44,20 +44,48 @@ object LassoHitTester {
             val visibleSubs = StrokeMaskEngine.extractVisibleSubStrokes(stroke)
             var totalSamples = 0
             var insideSamples = 0
+            var intersectsPolygonEdge = false
             for (sub in visibleSubs) {
+                var prevWorld: Point2D? = null
                 for (pt in sub) {
                     val world = stroke.transform.mapPoint(pt.x, pt.y)
                     totalSamples++
                     if (pointInPolygon(world, lassoPolygon)) {
                         insideSamples++
                     }
+                    if (!intersectsPolygonEdge && prevWorld != null) {
+                        if (segmentIntersectsPolygon(prevWorld, world, lassoPolygon)) {
+                            intersectsPolygonEdge = true
+                        }
+                    }
+                    prevWorld = world
                 }
             }
-            if (totalSamples > 0 && (insideSamples * 3 >= totalSamples || insideSamples >= 3)) {
+            val matchedBySamples = totalSamples > 0 && insideSamples > 0 && (
+                totalSamples <= 3 ||
+                    insideSamples * 4 >= totalSamples ||
+                    insideSamples >= 2
+                )
+            if (matchedBySamples || intersectsPolygonEdge) {
                 selected.add(stroke.id)
             }
         }
         return selected
+    }
+
+    /** Selects the topmost visible stroke under a single tap in Lasso mode. */
+    fun findTopmostStrokeAtPoint(
+        strokes: List<RawStrokeData>,
+        point: Point2D,
+        hitRadius: Float,
+    ): String? {
+        for (i in strokes.lastIndex downTo 0) {
+            val s = strokes[i]
+            if (StrokeMaskEngine.hitTestWholeStroke(s, point, point, hitRadius)) {
+                return s.id
+            }
+        }
+        return null
     }
 
     fun findSelectedStrokeIdsInRect(
@@ -73,6 +101,17 @@ object LassoHitTester {
             }
         }
         return selected
+    }
+
+    private fun segmentIntersectsPolygon(a: Point2D, b: Point2D, polygon: List<Point2D>): Boolean {
+        var j = polygon.size - 1
+        for (i in polygon.indices) {
+            if (StrokeMaskEngine.segmentToSegmentDistance(a, b, polygon[j], polygon[i]) <= 1e-3f) {
+                return true
+            }
+            j = i
+        }
+        return false
     }
 
     private fun rectMatchesPolygon(rect: Rect2D, polygon: List<Point2D>, polyBounds: Rect2D): Boolean {

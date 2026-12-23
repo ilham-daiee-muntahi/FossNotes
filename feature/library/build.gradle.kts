@@ -32,6 +32,7 @@ dependencies {
     api(project(":core:model"))
     api(project(":core:database"))
     api(project(":core:designsystem"))
+    api(project(":core:sync"))
     api(project(":engine:ink"))
     api(project(":engine:pdf"))
 

@@ -14,8 +14,8 @@ android {
         applicationId = "com.fossnotes.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0-beta.1"
+        versionCode = 5
+        versionName = "0.4.0-beta.2"
     }
 
     signingConfigs {
@@ -68,6 +68,7 @@ dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:database"))
     implementation(project(":core:designsystem"))
+    implementation(project(":core:sync"))
     implementation(project(":engine:ink"))
     implementation(project(":engine:canvas"))
     implementation(project(":engine:pdf"))

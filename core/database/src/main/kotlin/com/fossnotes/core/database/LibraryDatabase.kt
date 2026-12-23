@@ -212,6 +212,9 @@ interface NoteMetaDao {
     @Query("UPDATE note_metas SET lastOpenedAt = :ts WHERE id = :id")
     suspend fun markOpened(id: String, ts: Long)
 
+    @Query("UPDATE note_metas SET modifiedAt = :modifiedAt WHERE id = :id")
+    suspend fun touchModified(id: String, modifiedAt: Long)
+
     @Query("DELETE FROM note_metas WHERE id = :id")
     suspend fun deleteById(id: String)
 

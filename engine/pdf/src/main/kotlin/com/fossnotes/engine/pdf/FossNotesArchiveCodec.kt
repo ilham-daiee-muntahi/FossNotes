@@ -39,11 +39,12 @@ data class FossNotesArchivePayload(
     val strokesByPage: Map<String, List<RawStrokeData>>,
     val richElementsByPage: Map<String, PageRichElements> = emptyMap(),
     val outlines: List<OutlineEntry> = emptyList(),
+    val mediaFiles: Map<String, ByteArray> = emptyMap(),
 )
 
 /**
  * Pure Kotlin/JVM ZIP archive codec for FossNotes's native `.fossnote` format.
- * Stores structured JSON manifests alongside binary protobuf ink strokes.
+ * Stores structured JSON manifests alongside binary protobuf ink strokes and optional media attachments.
  */
 object FossNotesArchiveCodec {
     private const val MAX_ARCHIVE_BYTES = 100L * 1024L * 1024L
@@ -78,6 +79,13 @@ object FossNotesArchiveCodec {
                     zos.write(bytes)
                     zos.closeEntry()
                 }
+            }
+            for ((mediaName, bytes) in payload.mediaFiles) {
+                val safeName = mediaName.substringAfterLast('/').substringAfterLast('\\')
+                if (safeName.isBlank() || safeName.contains("..")) continue
+                zos.putNextEntry(ZipEntry("media/$safeName"))
+                zos.write(bytes)
+                zos.closeEntry()
             }
         }
     }
@@ -130,7 +138,15 @@ object FossNotesArchiveCodec {
 
         val strokesByPage = LinkedHashMap<String, MutableList<RawStrokeData>>()
         for (p in pages) strokesByPage[p.id] = ArrayList()
+        val mediaFiles = LinkedHashMap<String, ByteArray>()
         for ((name, bytes) in entries) {
+            if (name.startsWith("media/")) {
+                val mediaName = name.removePrefix("media/")
+                if (mediaName.isNotBlank() && !mediaName.contains("/")) {
+                    mediaFiles[mediaName] = bytes
+                }
+                continue
+            }
             if (!name.startsWith("strokes/") || !name.endsWith(".pb")) continue
             val parts = name.split("/")
             if (parts.size < 3) continue
@@ -150,6 +166,7 @@ object FossNotesArchiveCodec {
             strokesByPage = strokesByPage,
             richElementsByPage = elements,
             outlines = outlines,
+            mediaFiles = mediaFiles,
         )
     }
 

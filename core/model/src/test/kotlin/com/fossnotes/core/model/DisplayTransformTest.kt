@@ -57,4 +57,37 @@ class DisplayTransformTest {
         val decoded = DisplayTransform.fromSerialized(encoded)
         assertThat(decoded).isEqualTo(t)
     }
+
+    @Test
+    fun scaledXY_nonUniformResizeKeepsAnchorFixed() {
+        val box = Rect2D(100f, 200f, 300f, 300f)
+        val stretched = DisplayTransform.IDENTITY.scaledXY(
+            scaleX = 2.0f,
+            scaleY = 0.5f,
+            pivotX = box.left,
+            pivotY = box.bottom,
+        )
+        val mapped = stretched.mapBoundingBox(box)
+        assertThat(mapped.left).isWithin(1e-3f).of(100f)
+        assertThat(mapped.right).isWithin(1e-3f).of(500f)
+        assertThat(mapped.bottom).isWithin(1e-3f).of(300f)
+        assertThat(mapped.top).isWithin(1e-3f).of(250f)
+    }
+
+    @Test
+    fun repeatedMoveThenResizeThenMove_composesAccurately() {
+        val moved = DisplayTransform.IDENTITY.translated(50f, 30f)
+        val resized = moved.scaled(1.5f, pivotX = 150f, pivotY = 130f)
+        val movedAgain = resized.translated(-20f, 10f)
+
+        // Original point (100, 100) -> moved (150, 130) [at pivot] -> resized (150, 130) -> movedAgain (130, 140)
+        val pAnchor = movedAgain.mapPoint(100f, 100f)
+        assertThat(pAnchor.x).isWithin(1e-3f).of(130f)
+        assertThat(pAnchor.y).isWithin(1e-3f).of(140f)
+
+        // Original point (200, 100) -> moved (250, 130) -> resized (150 + 100*1.5 = 300, 130) -> movedAgain (280, 140)
+        val pOther = movedAgain.mapPoint(200f, 100f)
+        assertThat(pOther.x).isWithin(1e-3f).of(280f)
+        assertThat(pOther.y).isWithin(1e-3f).of(140f)
+    }
 }

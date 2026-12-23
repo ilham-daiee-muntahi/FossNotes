@@ -120,6 +120,7 @@ class RenderNodePageCache(
                 darkInvert = darkInvert,
                 audioSyncOffsets = audioSyncOffsets,
                 audioPlayheadMs = audioPlayheadMs,
+                canvasScale = currentZoom,
             )
             canvas.restore()
             return
@@ -157,6 +158,7 @@ class RenderNodePageCache(
                     visibleLayerIds = visibleLayerIds,
                     layerOrder = layerOrder,
                     darkInvert = darkInvert,
+                    canvasScale = bucket,
                 )
             } finally {
                 node.endRecording()
@@ -195,6 +197,7 @@ class RenderNodePageCache(
         withElements: Boolean = true,
         audioSyncOffsets: Map<String, Long>? = null,
         audioPlayheadMs: Long = -1L,
+        canvasScale: Float = 1f,
     ) {
         if (withBackground) {
             PaperStylePainter.drawPaperBackground(canvas, pageW, pageH, page.paperTheme, darkInvert)
@@ -243,6 +246,7 @@ class RenderNodePageCache(
             darkInvert = darkInvert,
             audioSyncOffsets = audioSyncOffsets,
             audioPlayheadMs = audioPlayheadMs,
+            canvasScale = canvasScale,
         )
     }
 
@@ -254,6 +258,7 @@ class RenderNodePageCache(
         darkInvert: Boolean = false,
         audioSyncOffsets: Map<String, Long>? = null,
         audioPlayheadMs: Long = -1L,
+        canvasScale: Float = 1f,
     ) {
         val orderMap = HashMap<String, Int>(layerOrder.size)
         layerOrder.forEachIndexed { idx, id -> orderMap[id] = idx }
@@ -263,6 +268,8 @@ class RenderNodePageCache(
             .sortedWith(compareBy({ orderMap[it.layerId] ?: Int.MAX_VALUE }, { it.creationTimeMs }))
 
         val localMatrix = Matrix()
+        val inkScreenMatrix = Matrix()
+        val safeCanvasScale = canvasScale.coerceAtLeast(0.1f)
         val syncActive = audioSyncOffsets != null && audioSyncOffsets.isNotEmpty() && audioPlayheadMs >= 0L
 
         for (raw in grouped) {
@@ -300,9 +307,24 @@ class RenderNodePageCache(
                 InkStrokeAdapter.buildRenderableStrokes(raw, overrideColorArgb = effectiveColor)
             }
 
-            localMatrix.setValues(raw.transform.toMatrix9())
+            // Jetpack Ink's CanvasStrokeRenderer draws in the Canvas's current coordinate space and uses
+            // strokeToScreenTransform only for shader derivatives / anti-aliasing, so we MUST concatenate
+            // each stroke's DisplayTransform onto the Canvas before calling canvasRenderer.draw().
+            val hasTransform = !raw.transform.isIdentity
+            if (hasTransform) {
+                localMatrix.setValues(raw.transform.toMatrix9())
+                canvas.save()
+                canvas.concat(localMatrix)
+                inkScreenMatrix.set(localMatrix)
+                inkScreenMatrix.postScale(safeCanvasScale, safeCanvasScale)
+            } else {
+                inkScreenMatrix.setScale(safeCanvasScale, safeCanvasScale)
+            }
             for (inkStroke in renderables) {
-                canvasRenderer.draw(canvas = canvas, stroke = inkStroke, strokeToScreenTransform = localMatrix)
+                canvasRenderer.draw(canvas = canvas, stroke = inkStroke, strokeToScreenTransform = inkScreenMatrix)
+            }
+            if (hasTransform) {
+                canvas.restore()
             }
         }
     }

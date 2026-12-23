@@ -22,6 +22,7 @@ include(
     ":core:proto",
     ":core:database",
     ":core:designsystem",
+    ":core:sync",
     ":engine:ink",
     ":engine:canvas",
     ":engine:pdf",

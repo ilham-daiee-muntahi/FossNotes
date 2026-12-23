@@ -269,8 +269,9 @@ class FossNotesCanvasView(
     private var selectedShapeIds: Set<String> = emptySet()
     private var selectedTextBoxIds: Set<String> = emptySet()
     private var selectedImageIds: Set<String> = emptySet()
-    private var lassoDragMode: Int = 0 // 0=none, 1=move, 2=scaleTL, 3=scaleTR, 4=scaleBR, 5=scaleBL
+    private var lassoDragMode: Int = 0 // 0=none, 1=move, 2=TL, 3=T, 4=TR, 5=R, 6=BR, 7=B, 8=BL, 9=L
     private var dragStartScreen: Point2D? = null
+    private var lassoTapStartScreen: Point2D? = null
     private var lassoOrigPageBounds: Rect2D? = null
     private val dragBeforeTransforms = LinkedHashMap<String, DisplayTransform>()
     private val dragCurrentTransforms = LinkedHashMap<String, DisplayTransform>()
@@ -279,7 +280,9 @@ class FossNotesCanvasView(
     private val dragBeforeImages = LinkedHashMap<String, ImageItem>()
     private var dragAccumDx: Float = 0f
     private var dragAccumDy: Float = 0f
-    private var dragLastScale: Float = 1f
+    private var dragLastScaleX: Float = 1f
+    private var dragLastScaleY: Float = 1f
+    private var activeLassoScaleBadge: String? = null
 
     private var lastReportedPageIndex: Int = -1
     private var hasFittedInitialViewport: Boolean = false
@@ -892,6 +895,7 @@ class FossNotesCanvasView(
                 visibleLayerIds = visibleIds,
                 layerOrder = layers.map { it.id },
                 darkInvert = false,
+                canvasScale = scale,
             )
         }
         return bmp
@@ -1035,10 +1039,16 @@ class FossNotesCanvasView(
         selectedTextBoxIds = emptySet()
         selectedImageIds = emptySet()
         lassoPageId = null
+        lassoTapStartScreen = null
         lassoScreenPath.clear()
         lassoPagePath.clear()
         lassoDragMode = 0
         lassoOrigPageBounds = null
+        dragAccumDx = 0f
+        dragAccumDy = 0f
+        dragLastScaleX = 1f
+        dragLastScaleY = 1f
+        activeLassoScaleBadge = null
         dragBeforeTransforms.clear()
         dragCurrentTransforms.clear()
         dragBeforeShapes.clear()
@@ -1087,6 +1097,7 @@ class FossNotesCanvasView(
             darkInvert = false,
             withBackground = withBackground,
             withElements = withElements,
+            canvasScale = scale,
         )
         return bitmap
     }
@@ -1596,6 +1607,9 @@ class FossNotesCanvasView(
         callbacks?.onPageLongPressed(pageId, pagePt.x, pagePt.y, screenX, screenY)
     }
 
+    override fun shouldSuppressLongPress(): Boolean =
+        activeTool == ToolKind.LASSO && lassoDragMode != 0
+
     override fun onToolDown(event: MotionEvent, pointerId: Int, predicted: MotionEvent?, forceEraser: Boolean) {
         if (readingModeEnabled) return
         val tool = if (forceEraser) ToolKind.ERASER else activeTool
@@ -1706,31 +1720,54 @@ class FossNotesCanvasView(
             tool == ToolKind.LASSO -> {
                 val existingBox = computeSelectionScreenBounds()
                 val density = resources.displayMetrics.density.coerceAtLeast(1f)
-                val cornerHitR = 24f * density
+                val handleHitR = 22f * density
                 var hitMode = 0
                 if (lassoMode != LassoMode.SNIP && existingBox != null) {
-                    val corners = listOf(
-                        Point2D(existingBox.left, existingBox.top), // 2: TL
-                        Point2D(existingBox.right, existingBox.top), // 3: TR
-                        Point2D(existingBox.right, existingBox.bottom), // 4: BR
-                        Point2D(existingBox.left, existingBox.bottom), // 5: BL
-                    )
-                    corners.forEachIndexed { cIdx, c ->
-                        if (hypot((sx - c.x).toDouble(), (sy - c.y).toDouble()) <= cornerHitR) {
-                            hitMode = cIdx + 2
+                    // Top-left move grip badge (always easy to grab even for compact selections)
+                    val gripX = existingBox.left - 14f * density
+                    val gripY = existingBox.top - 14f * density
+                    if (hypot((sx - gripX).toDouble(), (sy - gripY).toDouble()) <= handleHitR) {
+                        hitMode = 1
+                    }
+                    if (hitMode == 0) {
+                        val handles = listOf(
+                            Point2D(existingBox.left, existingBox.top), // 2: TL (uniform)
+                            Point2D(existingBox.centerX(), existingBox.top), // 3: T (vertical)
+                            Point2D(existingBox.right, existingBox.top), // 4: TR (uniform)
+                            Point2D(existingBox.right, existingBox.centerY()), // 5: R (horizontal)
+                            Point2D(existingBox.right, existingBox.bottom), // 6: BR (uniform)
+                            Point2D(existingBox.centerX(), existingBox.bottom), // 7: B (vertical)
+                            Point2D(existingBox.left, existingBox.bottom), // 8: BL (uniform)
+                            Point2D(existingBox.left, existingBox.centerY()), // 9: L (horizontal)
+                        )
+                        var bestDist = handleHitR.toDouble()
+                        handles.forEachIndexed { hIdx, h ->
+                            val d = hypot((sx - h.x).toDouble(), (sy - h.y).toDouble())
+                            if (d <= bestDist) {
+                                bestDist = d
+                                hitMode = hIdx + 2
+                            }
                         }
                     }
-                    if (hitMode == 0 && existingBox.contains(sx, sy)) {
-                        hitMode = 1
+                    if (hitMode == 0) {
+                        val moveForgiveness = 8f * density
+                        if (sx in (existingBox.left - moveForgiveness)..(existingBox.right + moveForgiveness) &&
+                            sy in (existingBox.top - moveForgiveness)..(existingBox.bottom + moveForgiveness)
+                        ) {
+                            hitMode = 1
+                        }
                     }
                 }
                 if (hitMode != 0) {
+                    gestureRouter.cancelLongPressTimer()
                     lassoDragMode = hitMode
                     dragStartScreen = Point2D(sx, sy)
                     lassoOrigPageBounds = computeSelectionPageBounds()
                     dragAccumDx = 0f
                     dragAccumDy = 0f
-                    dragLastScale = 1f
+                    dragLastScaleX = 1f
+                    dragLastScaleY = 1f
+                    activeLassoScaleBadge = null
                     dragBeforeTransforms.clear()
                     dragCurrentTransforms.clear()
                     dragBeforeShapes.clear()
@@ -1754,6 +1791,7 @@ class FossNotesCanvasView(
                 } else {
                     clearSelection()
                     lassoPageId = pageId
+                    lassoTapStartScreen = Point2D(sx, sy)
                     if (lassoMode == LassoMode.RECT || lassoMode == LassoMode.SNIP) {
                         lassoRectStartPage = pagePt
                         lassoRectEndPage = pagePt
@@ -1861,6 +1899,7 @@ class FossNotesCanvasView(
                         val totalDy = (sy - start.y) / zoom
                         dragAccumDx = totalDx
                         dragAccumDy = totalDy
+                        activeLassoScaleBadge = null
                         val list = strokesByPage[pid]
                         if (list != null) {
                             for (i in list.indices) {
@@ -1894,59 +1933,116 @@ class FossNotesCanvasView(
                             )
                         }
                     } else {
-                        // Proportional corner scale anchored at opposite corner of origBox
+                        // 8-handle resize: corners (2,4,6,8) scale proportionally via signed diagonal projection;
+                        // edge midpoints (3,5,7,9) stretch horizontally or vertically from the opposite edge.
                         val curPagePt = viewport.screenToPage(pid, sx, sy) ?: return
-                        val (anchorX, anchorY, cornerX, cornerY) = when (lassoDragMode) {
-                            2 -> floatArrayOf(origBox.right, origBox.bottom, origBox.left, origBox.top)
-                            3 -> floatArrayOf(origBox.left, origBox.bottom, origBox.right, origBox.top)
-                            4 -> floatArrayOf(origBox.left, origBox.top, origBox.right, origBox.bottom)
-                            else -> floatArrayOf(origBox.right, origBox.top, origBox.left, origBox.bottom)
+                        val safeW = origBox.width.coerceAtLeast(16f)
+                        val safeH = origBox.height.coerceAtLeast(16f)
+                        val anchorX: Float
+                        val anchorY: Float
+                        val scaleX: Float
+                        val scaleY: Float
+                        val uniform: Boolean
+
+                        when (lassoDragMode) {
+                            2, 4, 6, 8 -> {
+                                uniform = true
+                                val (ax, ay, cx, cy) = when (lassoDragMode) {
+                                    2 -> floatArrayOf(origBox.right, origBox.bottom, origBox.left, origBox.top)
+                                    4 -> floatArrayOf(origBox.left, origBox.bottom, origBox.right, origBox.top)
+                                    6 -> floatArrayOf(origBox.left, origBox.top, origBox.right, origBox.bottom)
+                                    else -> floatArrayOf(origBox.right, origBox.top, origBox.left, origBox.bottom)
+                                }
+                                anchorX = ax
+                                anchorY = ay
+                                val origDx = cx - ax
+                                val origDy = cy - ay
+                                val origLenSq = (origDx * origDx + origDy * origDy).coerceAtLeast(256f)
+                                val curDx = curPagePt.x - ax
+                                val curDy = curPagePt.y - ay
+                                val projScale = ((curDx * origDx + curDy * origDy) / origLenSq).coerceIn(0.15f, 8.0f)
+                                scaleX = projScale
+                                scaleY = projScale
+                            }
+                            3 -> { // Top edge
+                                uniform = false
+                                anchorX = origBox.centerX
+                                anchorY = origBox.bottom
+                                scaleX = 1f
+                                scaleY = ((origBox.bottom - curPagePt.y) / safeH).coerceIn(0.15f, 8.0f)
+                            }
+                            7 -> { // Bottom edge
+                                uniform = false
+                                anchorX = origBox.centerX
+                                anchorY = origBox.top
+                                scaleX = 1f
+                                scaleY = ((curPagePt.y - origBox.top) / safeH).coerceIn(0.15f, 8.0f)
+                            }
+                            5 -> { // Right edge
+                                uniform = false
+                                anchorX = origBox.left
+                                anchorY = origBox.centerY
+                                scaleX = ((curPagePt.x - origBox.left) / safeW).coerceIn(0.15f, 8.0f)
+                                scaleY = 1f
+                            }
+                            else -> { // 9: Left edge
+                                uniform = false
+                                anchorX = origBox.right
+                                anchorY = origBox.centerY
+                                scaleX = ((origBox.right - curPagePt.x) / safeW).coerceIn(0.15f, 8.0f)
+                                scaleY = 1f
+                            }
                         }
-                        val origDist = hypot((cornerX - anchorX).toDouble(), (cornerY - anchorY).toDouble()).toFloat().coerceAtLeast(12f)
-                        val curDist = hypot((curPagePt.x - anchorX).toDouble(), (curPagePt.y - anchorY).toDouble()).toFloat()
-                        val scale = (curDist / origDist).coerceIn(0.15f, 6.0f)
-                        dragLastScale = scale
+
+                        dragLastScaleX = scaleX
+                        dragLastScaleY = scaleY
+                        activeLassoScaleBadge = if (uniform) {
+                            "${(scaleX * 100f).roundToInt()}%"
+                        } else {
+                            "${(scaleX * 100f).roundToInt()}% × ${(scaleY * 100f).roundToInt()}%"
+                        }
 
                         val list = strokesByPage[pid]
                         if (list != null) {
                             for (i in list.indices) {
                                 val s = list[i]
                                 val orig = dragBeforeTransforms[s.id] ?: continue
-                                val updated = orig.scaled(scale, anchorX, anchorY)
+                                val updated = orig.scaledXY(scaleX, scaleY, anchorX, anchorY)
                                 dragCurrentTransforms[s.id] = updated
                                 list[i] = s.copy(transform = updated)
                             }
                         }
+                        val avgScale = (scaleX + scaleY) * 0.5f
                         val rich = richByPage[pid]
                         if (rich != null && (dragBeforeShapes.isNotEmpty() || dragBeforeTextBoxes.isNotEmpty() || dragBeforeImages.isNotEmpty())) {
                             richByPage[pid] = rich.copy(
                                 shapes = rich.shapes.map { sh ->
                                     val orig = dragBeforeShapes[sh.id] ?: return@map sh
                                     orig.copy(
-                                        startX = anchorX + (orig.startX - anchorX) * scale,
-                                        startY = anchorY + (orig.startY - anchorY) * scale,
-                                        endX = anchorX + (orig.endX - anchorX) * scale,
-                                        endY = anchorY + (orig.endY - anchorY) * scale,
-                                        strokeWidth = (orig.strokeWidth * scale).coerceIn(1f, 36f),
+                                        startX = anchorX + (orig.startX - anchorX) * scaleX,
+                                        startY = anchorY + (orig.startY - anchorY) * scaleY,
+                                        endX = anchorX + (orig.endX - anchorX) * scaleX,
+                                        endY = anchorY + (orig.endY - anchorY) * scaleY,
+                                        strokeWidth = (orig.strokeWidth * avgScale).coerceIn(1f, 36f),
                                     )
                                 },
                                 textBoxes = rich.textBoxes.map { tb ->
                                     val orig = dragBeforeTextBoxes[tb.id] ?: return@map tb
                                     orig.copy(
-                                        x = anchorX + (orig.x - anchorX) * scale,
-                                        y = anchorY + (orig.y - anchorY) * scale,
-                                        width = (orig.width * scale).coerceAtLeast(64f),
-                                        height = (orig.height * scale).coerceAtLeast(40f),
-                                        fontSizeSp = (orig.fontSizeSp * scale).coerceIn(8f, 96f),
+                                        x = anchorX + (orig.x - anchorX) * scaleX,
+                                        y = anchorY + (orig.y - anchorY) * scaleY,
+                                        width = (orig.width * scaleX).coerceAtLeast(64f),
+                                        height = (orig.height * scaleY).coerceAtLeast(40f),
+                                        fontSizeSp = (orig.fontSizeSp * avgScale).coerceIn(8f, 96f),
                                     )
                                 },
                                 images = rich.images.map { img ->
                                     val orig = dragBeforeImages[img.id] ?: return@map img
                                     orig.copy(
-                                        x = anchorX + (orig.x - anchorX) * scale,
-                                        y = anchorY + (orig.y - anchorY) * scale,
-                                        width = (orig.width * scale).coerceAtLeast(36f),
-                                        height = (orig.height * scale).coerceAtLeast(36f),
+                                        x = anchorX + (orig.x - anchorX) * scaleX,
+                                        y = anchorY + (orig.y - anchorY) * scaleY,
+                                        width = (orig.width * scaleX).coerceAtLeast(36f),
+                                        height = (orig.height * scaleY).coerceAtLeast(36f),
                                     )
                                 },
                             )
@@ -2069,7 +2165,10 @@ class FossNotesCanvasView(
             tool == ToolKind.LASSO -> {
                 if (lassoDragMode != 0) {
                     val pid = selectedPageId
-                    val changed = abs(dragAccumDx) > 0.5f || abs(dragAccumDy) > 0.5f || abs(dragLastScale - 1f) > 0.005f
+                    val changed = abs(dragAccumDx) > 0.5f ||
+                        abs(dragAccumDy) > 0.5f ||
+                        abs(dragLastScaleX - 1f) > 0.005f ||
+                        abs(dragLastScaleY - 1f) > 0.005f
                     if (pid != null && changed) {
                         if (dragBeforeTransforms.isNotEmpty()) {
                             val delta = undoRedo.execute(
@@ -2080,8 +2179,7 @@ class FossNotesCanvasView(
                                 ),
                                 strokesByPage,
                             )
-                            callbacks?.onStrokesChanged(delta)
-                            callbacks?.onHistoryStateChanged(undoRedo.canUndo, undoRedo.canRedo)
+                            handleMutationDelta(delta)
                         }
                         val rich = richByPage[pid]
                         if (rich != null && (dragBeforeShapes.isNotEmpty() || dragBeforeTextBoxes.isNotEmpty() || dragBeforeImages.isNotEmpty())) {
@@ -2096,6 +2194,11 @@ class FossNotesCanvasView(
                     lassoDragMode = 0
                     dragStartScreen = null
                     lassoOrigPageBounds = null
+                    dragAccumDx = 0f
+                    dragAccumDy = 0f
+                    dragLastScaleX = 1f
+                    dragLastScaleY = 1f
+                    activeLassoScaleBadge = null
                     dragBeforeTransforms.clear()
                     dragCurrentTransforms.clear()
                     dragBeforeShapes.clear()
@@ -2106,13 +2209,8 @@ class FossNotesCanvasView(
                     val pid = lassoPageId
                     if (pid != null) {
                         val visibleLayerIds = layers.filter { it.visible }.mapTo(HashSet()) { it.id }
-                        // Active-layer filtering: if active layer is visible, operate on active layer; else visible layers
-                        val targetLayerIds: Set<String> = when {
-                            activeLayerId.isNotEmpty() && (visibleLayerIds.isEmpty() || activeLayerId in visibleLayerIds) -> setOf(activeLayerId)
-                            else -> visibleLayerIds
-                        }
                         fun layerAllowed(lid: String): Boolean =
-                            targetLayerIds.isEmpty() || lid.isEmpty() || lid in targetLayerIds
+                            visibleLayerIds.isEmpty() || lid.isEmpty() || lid in visibleLayerIds
 
                         val candidates = strokesByPage[pid].orEmpty().filter { layerAllowed(it.layerId) }
                         val rich = richByPage[pid]
@@ -2126,8 +2224,16 @@ class FossNotesCanvasView(
                             rich.images.filter { layerAllowed(it.layerId) && !it.isLocked }
                         } else emptyList()
 
-                        when (lassoMode) {
-                            LassoMode.SNIP -> {
+                        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+                        val idx = event.findPointerIndex(pointerId).takeIf { it >= 0 } ?: 0
+                        val endScreenX = event.getX(idx)
+                        val endScreenY = event.getY(idx)
+                        val tapStart = lassoTapStartScreen
+                        val isSingleTap = tapStart != null &&
+                            hypot((endScreenX - tapStart.x).toDouble(), (endScreenY - tapStart.y).toDouble()) < 10.0 * density
+
+                        when {
+                            lassoMode == LassoMode.SNIP -> {
                                 val s = lassoRectStartPage
                                 val e = lassoRectEndPage
                                 if (s != null && e != null) {
@@ -2138,7 +2244,25 @@ class FossNotesCanvasView(
                                     }
                                 }
                             }
-                            LassoMode.RECT -> {
+                            isSingleTap -> {
+                                // Single tap in Lasso mode selects the stroke directly under the finger/stylus
+                                val tapPagePt = viewport.screenToPage(pid, endScreenX, endScreenY)
+                                val hitRadius = (18f * density / viewport.zoom.coerceAtLeast(0.2f)).coerceIn(10f, 48f)
+                                val tappedStrokeId = tapPagePt?.let {
+                                    LassoHitTester.findTopmostStrokeAtPoint(candidates, it, hitRadius)
+                                }
+                                if (tappedStrokeId != null) {
+                                    selectedPageId = pid
+                                    selectedIds = setOf(tappedStrokeId)
+                                    selectedShapeIds = emptySet()
+                                    selectedTextBoxIds = emptySet()
+                                    selectedImageIds = emptySet()
+                                    callbacks?.onSelectionChanged(1)
+                                } else {
+                                    clearSelection()
+                                }
+                            }
+                            lassoMode == LassoMode.RECT -> {
                                 val s = lassoRectStartPage
                                 val e = lassoRectEndPage
                                 if (s != null && e != null) {
@@ -2156,7 +2280,7 @@ class FossNotesCanvasView(
                                     callbacks?.onSelectionChanged(count)
                                 }
                             }
-                            LassoMode.FREE -> {
+                            lassoMode == LassoMode.FREE -> {
                                 if (lassoPagePath.size >= 3) {
                                     val hitStrokes = LassoHitTester.findSelectedStrokeIds(candidates, lassoPagePath)
                                     val hitShapes = LassoHitTester.findSelectedShapeIds(shapeCandidates, lassoPagePath)
@@ -2174,6 +2298,7 @@ class FossNotesCanvasView(
                         }
                     }
                     lassoPageId = null
+                    lassoTapStartScreen = null
                     lassoRectStartPage = null
                     lassoRectEndPage = null
                     lassoScreenPath.clear()
@@ -2304,7 +2429,13 @@ class FossNotesCanvasView(
             lassoDragMode = 0
             dragStartScreen = null
             lassoOrigPageBounds = null
+            dragAccumDx = 0f
+            dragAccumDy = 0f
+            dragLastScaleX = 1f
+            dragLastScaleY = 1f
+            activeLassoScaleBadge = null
         }
+        lassoTapStartScreen = null
         // Rollback uncommitted eraser mutations across all affected pages (strokes + masks + shapes + quotes)
         if (pendingMaskBeforeByPage.isNotEmpty() || pendingDeletedStrokes.isNotEmpty() ||
             pendingDeletedShapesBackup.isNotEmpty() || pendingDeletedQuotesBackup.isNotEmpty()
@@ -2853,9 +2984,25 @@ class FossNotesCanvasView(
         val pid = selectedPageId ?: return null
         val box = computeSelectionPageBounds() ?: return null
         val transform = viewport.pageToScreenTransform(pid) ?: return null
-        val pad = 10f * resources.displayMetrics.density.coerceAtLeast(1f)
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val pad = 12f * density
         val screenBox = transform.mapBoundingBox(box).expanded(pad)
-        return RectF(screenBox.left, screenBox.top, screenBox.right, screenBox.bottom)
+        var left = screenBox.left
+        var top = screenBox.top
+        var right = screenBox.right
+        var bottom = screenBox.bottom
+        val minSide = 56f * density
+        if (right - left < minSide) {
+            val mid = (left + right) * 0.5f
+            left = mid - minSide * 0.5f
+            right = mid + minSide * 0.5f
+        }
+        if (bottom - top < minSide) {
+            val mid = (top + bottom) * 0.5f
+            top = mid - minSide * 0.5f
+            bottom = mid + minSide * 0.5f
+        }
+        return RectF(left, top, right, bottom)
     }
 
     private fun computeUnboundedWorldBounds(): Rect2D {
@@ -2965,6 +3112,10 @@ class FossNotesCanvasView(
             color = 0x223E7BFA
             style = Paint.Style.FILL
         }
+        private val selectionFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x143E7BFA
+            style = Paint.Style.FILL
+        }
         private val selectionRectPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF3E7BFA.toInt()
             style = Paint.Style.STROKE
@@ -3065,10 +3216,12 @@ class FossNotesCanvasView(
                     canvas.drawRoundRect(rect, 8f, 8f, lassoPaint)
                 }
             }
-            // Active Lasso selection box with 4 proportional corner resize handles
+            // Active Lasso selection box with 8 resize handles (4 corners + 4 edges), move grip, and live scale badge
             computeSelectionScreenBounds()?.let { box ->
+                canvas.drawRoundRect(box, 10f, 10f, selectionFillPaint)
                 canvas.drawRoundRect(box, 10f, 10f, selectionRectPaint)
-                val hr = 7f * density
+                val cornerHr = 7.5f * density
+                val edgeHr = 5.5f * density
                 val corners = listOf(
                     box.left to box.top,
                     box.right to box.top,
@@ -3076,8 +3229,37 @@ class FossNotesCanvasView(
                     box.left to box.bottom,
                 )
                 for ((cx, cy) in corners) {
-                    canvas.drawCircle(cx, cy, hr, richHandleFillPaint)
-                    canvas.drawCircle(cx, cy, hr, richBorderPaint)
+                    canvas.drawCircle(cx, cy, cornerHr, richHandleFillPaint)
+                    canvas.drawCircle(cx, cy, cornerHr, richBorderPaint)
+                }
+                val edges = listOf(
+                    box.centerX() to box.top,
+                    box.right to box.centerY(),
+                    box.centerX() to box.bottom,
+                    box.left to box.centerY(),
+                )
+                for ((ex, ey) in edges) {
+                    canvas.drawCircle(ex, ey, edgeHr, richHandleFillPaint)
+                    canvas.drawCircle(ex, ey, edgeHr, richBorderPaint)
+                }
+                // Move grip badge at top-left outside corner
+                val gripR = 12f * density
+                val gx = box.left - 14f * density
+                val gy = box.top - 14f * density
+                canvas.drawCircle(gx, gy, gripR, richGripBgPaint)
+                richGripTextPaint.textSize = 13f * density
+                canvas.drawText("✥", gx, gy + 4.5f * density, richGripTextPaint)
+
+                // Live resize scale percentage pill while resizing strokes
+                activeLassoScaleBadge?.let { label ->
+                    richGripTextPaint.textSize = 12.5f * density
+                    val tw = richGripTextPaint.measureText(label) + 20f * density
+                    val th = 26f * density
+                    val bx = box.centerX()
+                    val by = box.top - 26f * density
+                    val pill = RectF(bx - tw * 0.5f, by - th * 0.5f, bx + tw * 0.5f, by + th * 0.5f)
+                    canvas.drawRoundRect(pill, th * 0.5f, th * 0.5f, badgeBgPaint)
+                    canvas.drawText(label, bx, by + 4.5f * density, richGripTextPaint)
                 }
             }
 

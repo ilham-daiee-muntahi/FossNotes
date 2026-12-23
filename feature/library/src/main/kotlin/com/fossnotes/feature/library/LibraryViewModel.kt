@@ -1,6 +1,7 @@
 package com.fossnotes.feature.library
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
@@ -25,9 +26,16 @@ import com.fossnotes.core.model.PaperStyle
 import com.fossnotes.core.model.PaperTheme
 import com.fossnotes.core.model.TextSelectionMode
 import com.fossnotes.core.model.ToolbarItemId
+import com.fossnotes.core.sync.AutoBackupStatusInfo
+import com.fossnotes.core.sync.CloudSyncManager
+import com.fossnotes.core.sync.CloudSyncUiState
+import com.fossnotes.core.sync.GoogleDriveOAuthManager
+import com.fossnotes.core.sync.GoogleOAuthFlowState
+import com.fossnotes.core.sync.LocalBackupManager
+import com.fossnotes.core.sync.SafTreeHelper
+import com.fossnotes.core.sync.SyncWorkScheduler
 import com.fossnotes.engine.ink.InkStrokeProtoCodec
 import com.fossnotes.engine.pdf.FossNotesArchiveCodec
-import com.fossnotes.engine.pdf.FossNotesArchivePayload
 import com.fossnotes.engine.pdf.PdfDocumentEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -37,19 +45,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.UUID
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 
 enum class LibrarySection(val label: String) {
@@ -76,6 +81,9 @@ data class LibraryUiState(
     val totalActiveNotes: Int = 0,
     val storageUsedBytes: Long = 0L,
     val settings: EditorSettings = EditorSettings(),
+    val syncState: CloudSyncUiState = CloudSyncUiState(),
+    val oauthState: GoogleOAuthFlowState = GoogleOAuthFlowState(),
+    val autoBackupInfo: AutoBackupStatusInfo = AutoBackupStatusInfo(false, "", 0L, 0L),
     val statusMessage: String? = null,
 ) {
     val currentFolderId: String? get() = folderStack.lastOrNull()?.id
@@ -101,6 +109,9 @@ class LibraryViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val repository: NoteRepository,
     private val preferences: EditorPreferences,
+    private val localBackupManager: LocalBackupManager,
+    private val cloudSyncManager: CloudSyncManager,
+    private val googleDriveOAuthManager: GoogleDriveOAuthManager,
 ) : ViewModel() {
 
     private val section = MutableStateFlow(LibrarySection.ALL)
@@ -111,11 +122,13 @@ class LibraryViewModel @Inject constructor(
     private val isGridMode = MutableStateFlow(true)
     private val storageUsedBytes = MutableStateFlow(0L)
     private val statusMessage = MutableStateFlow<String?>(null)
+    private val autoBackupInfo = MutableStateFlow(AutoBackupStatusInfo(false, "", 0L, 0L))
 
     init {
         viewModelScope.launch {
             preferences.ensureFirstLaunchRecorded()
             refreshStorageStats()
+            refreshAutoBackupInfo()
         }
     }
 
@@ -182,13 +195,31 @@ class LibraryViewModel @Inject constructor(
         val statusMessage: String?,
     )
 
+    private val syncExtrasFlow = combine(
+        cloudSyncManager.syncState,
+        googleDriveOAuthManager.authState,
+        autoBackupInfo,
+    ) { sync, oauth, backupInfo ->
+        Triple(sync, oauth, backupInfo)
+    }
+
     private val extrasFlow = combine(
         repository.observeAllActiveFolders(),
         repository.observeLabels(),
         repository.observeAllTrashedPages(),
-    ) { allFolders, labels, trashedPages ->
-        Triple(allFolders, labels, trashedPages)
+        syncExtrasFlow,
+    ) { allFolders, labels, trashedPages, syncPack ->
+        ExtrasPack(allFolders, labels, trashedPages, syncPack.first, syncPack.second, syncPack.third)
     }
+
+    private data class ExtrasPack(
+        val allFolders: List<Folder>,
+        val labels: List<Label>,
+        val trashedPages: List<TrashedPageEntry>,
+        val syncState: CloudSyncUiState,
+        val oauthState: GoogleOAuthFlowState,
+        val autoBackupInfo: AutoBackupStatusInfo,
+    )
 
     val uiState: StateFlow<LibraryUiState> = combine(
         navFlow,
@@ -196,20 +227,29 @@ class LibraryViewModel @Inject constructor(
         notesFlow,
         extrasFlow,
         metaFlow,
-    ) { base, folders, notes, (allFolders, labels, trashedPages), meta ->
+    ) { base, folders, notes, extras, meta ->
         base.copy(
             folders = folders,
             notes = notes,
-            trashedPages = trashedPages,
-            allFolders = allFolders,
-            labels = labels,
+            trashedPages = extras.trashedPages,
+            allFolders = extras.allFolders,
+            labels = extras.labels,
             isGridMode = meta.isGridMode,
             totalActiveNotes = meta.totalActiveNotes,
             storageUsedBytes = meta.storageUsedBytes,
             settings = meta.settings,
+            syncState = extras.syncState,
+            oauthState = extras.oauthState,
+            autoBackupInfo = extras.autoBackupInfo,
             statusMessage = meta.statusMessage,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
+
+    fun refreshAutoBackupInfo() {
+        viewModelScope.launch(Dispatchers.IO) {
+            autoBackupInfo.value = localBackupManager.getAutoBackupStatusInfo()
+        }
+    }
 
     fun clearStatusMessage() {
         statusMessage.value = null
@@ -521,97 +561,86 @@ class LibraryViewModel @Inject constructor(
 
     fun exportLocalBackupToUri(uri: Uri) {
         viewModelScope.launch {
-            val count = withContext(Dispatchers.IO) {
-                runCatching {
-                    val noteIds = repository.getAllActiveNoteIds()
-                    context.contentResolver.openOutputStream(uri)?.use { os ->
-                        ZipOutputStream(os).use { zos ->
-                            for (id in noteIds) {
-                                val bundle = repository.loadNoteBundle(id) ?: continue
-                                val decodedStrokes = bundle.strokesByPage.mapValues { (pid, list) ->
-                                    list.mapNotNull { runCatching { InkStrokeProtoCodec.decode(pid, it.inkStrokeBlob) }.getOrNull() }
-                                }
-                                val payload = FossNotesArchivePayload(
-                                    meta = bundle.meta,
-                                    content = bundle.content,
-                                    pages = bundle.pages,
-                                    layers = bundle.layers,
-                                    strokesByPage = decodedStrokes,
-                                    richElementsByPage = bundle.richElementsByPage,
-                                    outlines = bundle.outlines,
-                                )
-                                val baos = ByteArrayOutputStream()
-                                FossNotesArchiveCodec.writeArchive(payload, baos)
-                                zos.putNextEntry(ZipEntry("${bundle.meta.id}.fossnote"))
-                                zos.write(baos.toByteArray())
-                                zos.closeEntry()
-                            }
-                        }
-                    }
-                    noteIds.size
-                }.getOrDefault(-1)
-            }
-            if (count >= 0) {
-                preferences.recordBackupTimestamp()
-                statusMessage.value = "Backed up $count notes locally"
+            val result = localBackupManager.exportBackupToUri(uri)
+            statusMessage.value = if (result.success) {
+                "Backed up ${result.noteCount} note(s) (${formatByteSize(result.sizeBytes)})"
             } else {
-                statusMessage.value = "Local backup failed"
+                result.errorMessage ?: "Local backup failed"
             }
         }
     }
 
     fun restoreLocalBackupFromUri(uri: Uri) {
         viewModelScope.launch {
-            val restored = withContext(Dispatchers.IO) {
-                runCatching {
-                    var count = 0
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        ZipInputStream(input).use { zis ->
-                            var entry = zis.nextEntry
-                            while (entry != null) {
-                                if (!entry.isDirectory && entry.name.endsWith(".fossnote")) {
-                                    val bytes = zis.readBytes()
-                                    val payload = FossNotesArchiveCodec.readArchive(ByteArrayInputStream(bytes))
-                                    val strokesMap = payload.strokesByPage.mapValues { (_, list) ->
-                                        list.map { raw ->
-                                            val b = raw.computeWorldBounds()
-                                            StrokeEntity(
-                                                id = raw.id,
-                                                pageId = raw.pageId,
-                                                layerId = raw.layerId,
-                                                creationTimeMs = raw.creationTimeMs,
-                                                inkStrokeBlob = InkStrokeProtoCodec.encode(raw),
-                                                left = b.left,
-                                                top = b.top,
-                                                right = b.right,
-                                                bottom = b.bottom,
-                                                localTransform = raw.transform.serialize(),
-                                            )
-                                        }
-                                    }
-                                    repository.importLoadedBundle(
-                                        LoadedNoteBundle(
-                                            meta = payload.meta,
-                                            content = payload.content,
-                                            pages = payload.pages,
-                                            layers = payload.layers,
-                                            strokesByPage = strokesMap,
-                                            richElementsByPage = payload.richElementsByPage,
-                                            outlines = payload.outlines,
-                                        ),
-                                    )
-                                    count++
-                                }
-                                zis.closeEntry()
-                                entry = zis.nextEntry
-                            }
-                        }
-                    }
-                    count
-                }.getOrDefault(-1)
-            }
+            val restored = runCatching { localBackupManager.restoreBackupFromUri(uri, preserveIds = true) }.getOrDefault(-1)
             refreshStorageStats()
-            statusMessage.value = if (restored >= 0) "Restored $restored notes from backup" else "Restore failed"
+            statusMessage.value = if (restored >= 0) "Restored $restored note(s) from backup" else "Restore failed"
+        }
+    }
+
+    fun runAutoLocalBackupNow() {
+        viewModelScope.launch {
+            statusMessage.value = "Creating local backup (overwriting previous)..."
+            val result = localBackupManager.performAutoLocalBackup()
+            refreshAutoBackupInfo()
+            refreshStorageStats()
+            statusMessage.value = if (result.success) {
+                val mirrorSuffix = if (result.mirroredToCustomFolder) " + synced to backup folder" else ""
+                "Auto-backup saved: ${result.noteCount} note(s) (${formatByteSize(result.sizeBytes)})$mirrorSuffix"
+            } else {
+                result.errorMessage ?: "Automatic backup failed"
+            }
+        }
+    }
+
+    fun restoreLatestAutoBackup() {
+        viewModelScope.launch {
+            val restored = runCatching { localBackupManager.restoreLatestAutoBackup() }.getOrDefault(-1)
+            refreshStorageStats()
+            statusMessage.value = when {
+                restored > 0 -> "Restored $restored note(s) from automatic local backup"
+                restored == 0 -> "Automatic backup archive contained 0 notes"
+                else -> "No automatic local backup found yet"
+            }
+        }
+    }
+
+    fun setAutoLocalBackupEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setAutoLocalBackupEnabled(enabled)
+            val updated = preferences.settingsFlow.first()
+            SyncWorkScheduler.syncAutoBackupSchedule(context, updated)
+            statusMessage.value = if (enabled) {
+                "Automatic local backup ON (every ${updated.autoLocalBackupIntervalDays} days)"
+            } else {
+                "Automatic local backup turned OFF"
+            }
+        }
+    }
+
+    fun setAutoLocalBackupIntervalDays(days: Int) {
+        viewModelScope.launch {
+            preferences.setAutoLocalBackupIntervalDays(days)
+            val updated = preferences.settingsFlow.first()
+            SyncWorkScheduler.syncAutoBackupSchedule(context, updated)
+            statusMessage.value = "Automatic backup interval set to every $days day(s)"
+        }
+    }
+
+    fun setAutoLocalBackupFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(treeUri, flags) }
+            val label = withContext(Dispatchers.IO) { SafTreeHelper.resolveTreeLabel(context.contentResolver, treeUri) }
+            preferences.setAutoLocalBackupFolder(treeUri.toString(), label)
+            statusMessage.value = "Auto-backup folder set to \"$label\" (overwrites previous backup)"
+        }
+    }
+
+    fun clearAutoLocalBackupFolder() {
+        viewModelScope.launch {
+            preferences.setAutoLocalBackupFolder("", "")
+            statusMessage.value = "Using default app backup folder"
         }
     }
 
@@ -621,6 +650,12 @@ class LibraryViewModel @Inject constructor(
                 if (c.moveToFirst()) c.getString(0) else null
             }
         }.getOrNull()
+    }
+
+    private fun formatByteSize(bytes: Long): String = when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+        else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
     }
 
     // Note & folder mutations
@@ -666,12 +701,114 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun triggerCloudSync() {
-        val cfg = uiState.value.settings
-        statusMessage.value = if (cfg.cloudSyncEnabled) {
-            if (cfg.cloudDriveAccount.isNotBlank()) "Cloud Sync queued (${cfg.cloudDriveAccount})"
-            else "Cloud Sync queued"
-        } else {
-            "Enable Cloud Sync (Google Drive) in Settings to sync"
+        viewModelScope.launch {
+            val result = cloudSyncManager.syncNow()
+            refreshStorageStats()
+            statusMessage.value = result.summary
+        }
+    }
+
+    fun setCloudSyncProvider(provider: String) {
+        viewModelScope.launch {
+            preferences.setCloudSyncProvider(provider)
+            val updated = preferences.settingsFlow.first()
+            SyncWorkScheduler.syncCloudSchedule(context, updated)
+        }
+    }
+
+    fun setCloudSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setCloudSyncEnabled(enabled)
+            val updated = preferences.settingsFlow.first()
+            SyncWorkScheduler.syncCloudSchedule(context, updated)
+            statusMessage.value = if (enabled) "Background cloud sync enabled" else "Background cloud sync paused"
+        }
+    }
+
+    fun setCloudBackupEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setCloudBackupEnabled(enabled)
+            statusMessage.value = if (enabled) "Cloud backup snapshot enabled" else "Cloud backup snapshot disabled"
+        }
+    }
+
+    fun saveGoogleOAuthClientConfig(clientId: String, clientSecret: String, redirectMode: String) {
+        viewModelScope.launch {
+            preferences.setGoogleOAuthClientConfig(clientId, clientSecret, redirectMode)
+            statusMessage.value = "Google OAuth client settings saved"
+        }
+    }
+
+    fun startGoogleDriveSignIn(
+        clientId: String,
+        clientSecret: String,
+        redirectMode: String,
+        onLaunchBrowser: (Uri) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val result = googleDriveOAuthManager.beginSignIn(
+                clientId = clientId,
+                clientSecret = clientSecret,
+                redirectMode = redirectMode,
+                onSignInSuccess = {
+                    viewModelScope.launch {
+                        val updated = preferences.settingsFlow.first()
+                        SyncWorkScheduler.syncCloudSchedule(context, updated)
+                        val syncRes = cloudSyncManager.syncNow()
+                        refreshStorageStats()
+                        statusMessage.value = syncRes.summary
+                    }
+                },
+            )
+            result.onSuccess { authUri ->
+                onLaunchBrowser(authUri)
+            }.onFailure { err ->
+                statusMessage.value = err.message ?: "Could not start Google sign-in"
+            }
+        }
+    }
+
+    fun cancelGoogleDriveSignIn() {
+        googleDriveOAuthManager.cancelActiveSignIn()
+        statusMessage.value = "Google sign-in cancelled"
+    }
+
+    fun connectGoogleDriveWithToken(accessToken: String, refreshToken: String = "") {
+        viewModelScope.launch {
+            statusMessage.value = "Verifying Google Drive token..."
+            val res = googleDriveOAuthManager.connectWithDirectToken(accessToken, refreshToken)
+            res.onSuccess { email ->
+                val updated = preferences.settingsFlow.first()
+                SyncWorkScheduler.syncCloudSchedule(context, updated)
+                val syncRes = cloudSyncManager.syncNow()
+                refreshStorageStats()
+                statusMessage.value = "Connected ($email) · ${syncRes.summary}"
+            }.onFailure { err ->
+                statusMessage.value = err.message ?: "Google Drive token verification failed"
+            }
+        }
+    }
+
+    fun connectCloudSyncFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(treeUri, flags) }
+            val label = withContext(Dispatchers.IO) { SafTreeHelper.resolveTreeLabel(context.contentResolver, treeUri) }
+            preferences.setCloudSyncFolder(treeUri.toString(), label)
+            val updated = preferences.settingsFlow.first()
+            SyncWorkScheduler.syncCloudSchedule(context, updated)
+            val syncRes = cloudSyncManager.syncNow()
+            refreshStorageStats()
+            statusMessage.value = "Folder \"$label\" · ${syncRes.summary}"
+        }
+    }
+
+    fun disconnectCloudSyncFolder() {
+        viewModelScope.launch {
+            preferences.clearCloudSyncFolder()
+            val updated = preferences.settingsFlow.first()
+            SyncWorkScheduler.syncCloudSchedule(context, updated)
+            statusMessage.value = "Sync folder disconnected"
         }
     }
 
@@ -724,12 +861,17 @@ class LibraryViewModel @Inject constructor(
     }
     fun setCloudSyncConfig(syncEnabled: Boolean, backupEnabled: Boolean, account: String) = viewModelScope.launch {
         preferences.setCloudSyncConfig(syncEnabled, backupEnabled, account)
+        val updated = preferences.settingsFlow.first()
+        SyncWorkScheduler.syncCloudSchedule(context, updated)
         statusMessage.value = "Sync & backup settings updated"
     }
 
     /** Clears the configured cloud account and disables sync/backup (Log out). */
     fun signOutCloudAccount() = viewModelScope.launch {
-        preferences.setCloudSyncConfig(syncEnabled = false, backupEnabled = false, account = "")
-        statusMessage.value = "Signed out of cloud sync & backup"
+        googleDriveOAuthManager.signOut()
+        preferences.clearCloudSyncFolder()
+        val updated = preferences.settingsFlow.first()
+        SyncWorkScheduler.syncCloudSchedule(context, updated)
+        statusMessage.value = "Signed out of Google Drive & cloud sync"
     }
 }

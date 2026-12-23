@@ -933,7 +933,9 @@ object NoteExporter {
                 cs.setGraphicsStateParameters(gs)
             }
             cs.setStrokingColor(Color.red(stroke.brushColorArgb), Color.green(stroke.brushColorArgb), Color.blue(stroke.brushColorArgb))
-            val widthPt = (stroke.brushSize * scale).coerceAtLeast(0.6f)
+            val transformScale = ((stroke.transform.scaleXMagnitude + stroke.transform.scaleYMagnitude) * 0.5f)
+                .coerceIn(0.15f, 8.0f)
+            val widthPt = (stroke.brushSize * transformScale * scale).coerceAtLeast(0.6f)
             cs.setLineWidth(widthPt)
             cs.setLineCapStyle(1)
             cs.setLineJoinStyle(1)

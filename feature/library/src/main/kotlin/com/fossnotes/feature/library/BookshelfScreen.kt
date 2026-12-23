@@ -64,6 +64,7 @@ import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -608,15 +609,30 @@ fun BookshelfScreen(
 
                     // Right action icons: Cloud, Search, Settings, CheckCircle, MoreCircle
                     IconButton(
-                        onClick = viewModel::triggerCloudSync,
+                        onClick = {
+                            if (state.settings.isCloudSyncReady) {
+                                viewModel.triggerCloudSync()
+                            } else {
+                                viewModel.showMessage("Connect Google Drive or a Sync Folder in Settings")
+                                onOpenSettings()
+                            }
+                        },
                         modifier = Modifier.size(40.dp),
                     ) {
-                        Icon(
-                            imageVector = NoteinIcons.CloudCheck,
-                            contentDescription = "Cloud Sync",
-                            tint = colors.iconPrimary,
-                            modifier = Modifier.size(22.dp),
-                        )
+                        if (state.syncState.isSyncing) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = colors.accentBlue,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = NoteinIcons.CloudCheck,
+                                contentDescription = "Cloud Sync",
+                                tint = if (state.settings.isCloudSyncReady) colors.accentBlue else colors.iconPrimary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                     }
                     IconButton(
                         onClick = {

@@ -17,6 +17,7 @@ import com.fossnotes.core.database.EditorPreferences
 import com.fossnotes.core.database.EditorSettings
 import com.fossnotes.core.database.NoteRepository
 import com.fossnotes.core.database.StrokeEntity
+import com.fossnotes.core.sync.CloudSyncManager
 import com.fossnotes.core.model.AudioAttachment
 import com.fossnotes.core.model.AudioStrokeSync
 import com.fossnotes.core.model.CustomSticker
@@ -191,6 +192,7 @@ class EditorViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val repository: NoteRepository,
     private val preferences: EditorPreferences,
+    private val cloudSyncManager: CloudSyncManager,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(EditorUiState())
@@ -436,12 +438,18 @@ class EditorViewModel @Inject constructor(
 
     fun triggerCloudSync() {
         val cfg = _uiState.value.settings
-        val msg = if (cfg.cloudSyncEnabled) {
-            "Cloud Sync queued for \"${_uiState.value.noteMeta?.title.orEmpty()}\""
-        } else {
-            "Enable Cloud Sync (Google Drive) in Settings to sync"
+        if (!cfg.isCloudSyncReady) {
+            _uiState.update { it.copy(statusMessage = "Connect Google Drive or a Sync Folder in Settings first") }
+            return
         }
-        _uiState.update { it.copy(statusMessage = msg) }
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusMessage = "Syncing with Google Drive...") }
+            val result = cloudSyncManager.syncNow()
+            _uiState.update { it.copy(statusMessage = result.summary) }
+            if (result.success && result.downloadedCount > 0) {
+                loadedNoteId?.let { loadNote(it, forceReload = true) }
+            }
+        }
     }
 
     fun updateActivePresetColor(colorArgb: Int) {
@@ -616,6 +624,7 @@ class EditorViewModel @Inject constructor(
     }
 
     fun persistStrokesDelta(delta: MutationDelta) {
+        val noteId = _uiState.value.noteMeta?.id
         val recordingAudioId = audioEngine.currentAudioId
         val recordingOffsetMs = audioEngine.currentRecordingOffsetMs()
         viewModelScope.launch(Dispatchers.IO) {
@@ -640,6 +649,9 @@ class EditorViewModel @Inject constructor(
                     )
                 }
                 repository.upsertStrokes(entities)
+            }
+            if (noteId != null && (delta.deletedIds.isNotEmpty() || delta.upserted.isNotEmpty())) {
+                repository.touchNoteModified(noteId)
             }
         }
     }
