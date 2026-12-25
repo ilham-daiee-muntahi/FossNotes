@@ -14,8 +14,8 @@ android {
         applicationId = "com.fossnotes.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.5.0-beta.1"
+        versionCode = 8
+        versionName = "0.5.0-beta.2"
     }
 
     signingConfigs {

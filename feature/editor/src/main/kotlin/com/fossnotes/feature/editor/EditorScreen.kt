@@ -29,12 +29,14 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -50,6 +52,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -776,13 +779,23 @@ fun EditorScreen(
                             .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         state.openTabs.forEach { tab ->
                             val active = tab.id == state.noteMeta?.id
+                            val isSplitSecondary = state.splitScreenEnabled && tab.id == state.splitSecondaryNote?.id
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (active) colors.surfaceBar else Color.Transparent,
-                                border = if (active) BorderStroke(0.5.dp, colors.pillBorder) else null,
+                                color = when {
+                                    active -> colors.surfaceBar
+                                    isSplitSecondary -> colors.surfaceBar.copy(alpha = 0.65f)
+                                    else -> Color.Transparent
+                                },
+                                border = when {
+                                    active -> BorderStroke(1.dp, colors.accentBlue.copy(alpha = 0.7f))
+                                    isSplitSecondary -> BorderStroke(0.75.dp, colors.pillBorder)
+                                    else -> null
+                                },
                                 modifier = Modifier.clickable {
                                     if (!active) {
                                         openOtherNoteWithLockCheck(tab.id, tab.title) {
@@ -791,15 +804,63 @@ fun EditorScreen(
                                     }
                                 },
                             ) {
-                                Text(
-                                    text = if (tab.isLocked) "🔒 ${tab.title}" else tab.title,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                                    color = if (active) colors.textPrimary else colors.textSecondary,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (tab.isPdfDocument) LucideIcons.FileText else LucideIcons.NotebookPen,
+                                        contentDescription = null,
+                                        tint = when {
+                                            active -> colors.accentBlue
+                                            tab.isPdfDocument -> Color(0xFFE57373)
+                                            else -> colors.textSecondary
+                                        },
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    if (tab.isLocked) {
+                                        Icon(
+                                            imageVector = LucideIcons.Lock,
+                                            contentDescription = null,
+                                            tint = colors.textSecondary,
+                                            modifier = Modifier.size(11.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = tab.title,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                        color = if (active) colors.textPrimary else colors.textSecondary,
+                                        modifier = Modifier.widthIn(max = 144.dp),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                viewModel.closeTab(
+                                                    tabNoteId = tab.id,
+                                                    onSwitchToNote = { nextTab ->
+                                                        openOtherNoteWithLockCheck(nextTab.id, nextTab.title) {
+                                                            viewModel.loadNote(nextTab.id)
+                                                        }
+                                                    },
+                                                    onNoTabsRemaining = onBack,
+                                                )
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = LucideIcons.X,
+                                            contentDescription = tr("Close Tab"),
+                                            tint = if (active) colors.textPrimary.copy(alpha = 0.78f) else colors.textSecondary.copy(alpha = 0.72f),
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -862,13 +923,17 @@ fun EditorScreen(
                                 modifier = Modifier.align(Alignment.Center),
                             )
                         } else {
-                            Row(modifier = Modifier.fillMaxSize()) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                        .onSizeChanged { canvasBoxSize = it },
-                                ) {
+                            DualPaneSplitContainer(
+                                splitEnabled = state.splitScreenEnabled,
+                                orientation = state.splitOrientation,
+                                dividerFraction = state.splitDividerFraction,
+                                onDividerFractionChanged = viewModel::setSplitDividerFraction,
+                                modifier = Modifier.fillMaxSize(),
+                                primaryPane = { primaryModifier ->
+                                    Box(
+                                        modifier = primaryModifier
+                                            .onSizeChanged { canvasBoxSize = it },
+                                    ) {
                                     AndroidView(
                                         modifier = Modifier.fillMaxSize(),
                                         factory = { ctx ->
@@ -1315,25 +1380,35 @@ fun EditorScreen(
                                             modifier = Modifier.offset { IntOffset(pxX, pxY) },
                                         )
                                     }
-                                }
-
-                                if (state.splitScreenEnabled) {
-                                    VerticalDivider(thickness = 1.dp, color = colors.popoverDivider)
-                                    SplitScreenSecondaryPane(
+                                    }
+                                },
+                                secondaryPane = { secondaryModifier ->
+                                    SplitScreenSecondaryCanvasPane(
                                         state = state,
-                                        modifier = Modifier.weight(0.85f).fillMaxHeight(),
-                                        onSelectNote = { targetId ->
-                                            val title = state.openTabs.firstOrNull { it.id == targetId }?.title ?: "Note"
+                                        viewModel = viewModel,
+                                        onSelectNote = { targetId, title ->
                                             openOtherNoteWithLockCheck(targetId, title) {
                                                 viewModel.loadSplitSecondaryNote(targetId)
                                             }
                                         },
-                                        onChangePage = viewModel::setSplitSecondaryPage,
+                                        onToggleOrientation = viewModel::toggleSplitOrientation,
                                         onDropSnipLink = { viewModel.dropPendingSnipAsBidiLink(intoSecondarySplit = true) },
-                                        onClose = viewModel::toggleSplitScreen,
+                                        onDualLinkTapped = { link ->
+                                            val curState = viewModel.uiState.value
+                                            if (link.sourceNoteId == curState.noteMeta?.id) {
+                                                val idx = curState.pages.indexOfFirst { it.id == link.sourcePageId }
+                                                if (idx >= 0) canvasRef?.jumpToPage(idx)
+                                            } else {
+                                                openOtherNoteWithLockCheck(link.sourceNoteId, link.label.ifBlank { "Linked Note" }) {
+                                                    viewModel.loadNote(link.sourceNoteId)
+                                                }
+                                            }
+                                        },
+                                        onClose = { viewModel.toggleSplitScreen() },
+                                        modifier = secondaryModifier,
                                     )
-                                }
-                            }
+                                },
+                            )
                         }
                     }
                 }
@@ -1415,10 +1490,11 @@ fun EditorScreen(
                         onExpandedChange = { setPenDockExpanded(it) },
                         onSelectTool = viewModel::selectTool,
                         popoverCallbacks = popoverCallbacks,
-                        dockEdge = PenDockEdge.fromName(state.settings.penDockEdge),
-                        dockOffsetFraction = state.settings.penDockOffsetFraction,
-                        onDockPositionChanged = { edge, fraction ->
-                            viewModel.setPenDockPosition(edge.name, fraction)
+                        freeXFraction = state.settings.penDockFreeX,
+                        freeYFraction = state.settings.penDockFreeY,
+                        isHorizontal = state.settings.penDockHorizontal,
+                        onFreePositionChanged = { xFrac, yFrac, horiz ->
+                            viewModel.setPenDockFreePosition(xFrac, yFrac, horiz)
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -1789,9 +1865,28 @@ fun EditorScreen(
                                 showQuickAddMenu = false
                                 state.currentPage?.let { viewModel.duplicatePage(it.id) }
                             }
-                            PopoverActionRow(Icons.Default.Splitscreen, if (state.splitScreenEnabled) "Close Split Screen" else "Split Screen") {
-                                showQuickAddMenu = false
-                                viewModel.toggleSplitScreen()
+                            if (!state.splitScreenEnabled) {
+                                PopoverActionRow(LucideIcons.Columns2, tr("Horizontal Split")) {
+                                    showQuickAddMenu = false
+                                    viewModel.toggleSplitScreen(SplitOrientation.HORIZONTAL)
+                                }
+                                PopoverActionRow(LucideIcons.Rows2, tr("Vertical Split")) {
+                                    showQuickAddMenu = false
+                                    viewModel.toggleSplitScreen(SplitOrientation.VERTICAL)
+                                }
+                            } else {
+                                val isHoriz = state.splitOrientation == SplitOrientation.HORIZONTAL
+                                PopoverActionRow(
+                                    if (isHoriz) LucideIcons.Rows2 else LucideIcons.Columns2,
+                                    tr(if (isHoriz) "Switch to Vertical Split" else "Switch to Horizontal Split"),
+                                ) {
+                                    showQuickAddMenu = false
+                                    viewModel.toggleSplitOrientation()
+                                }
+                                PopoverActionRow(LucideIcons.X, tr("Close Split Screen")) {
+                                    showQuickAddMenu = false
+                                    viewModel.toggleSplitScreen()
+                                }
                             }
                             PopoverActionRow(Icons.Default.Layers, "Layers") {
                                 showQuickAddMenu = false
@@ -2928,68 +3023,75 @@ private fun ScrollableToolbarStrip(
     modifier: Modifier = Modifier,
 ) {
     val colors = NoteinTheme.colors
-    Row(
-        modifier = modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    BoxWithConstraints(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
     ) {
-        items.forEach { item ->
-            val selected = when (item) {
-                ToolbarItemId.PEN_BOX -> state.activeTool.isInkTool || penDockExpanded
-                ToolbarItemId.ERASER -> state.activeTool == ToolKind.ERASER
-                ToolbarItemId.LASSO -> state.activeTool == ToolKind.LASSO
-                ToolbarItemId.TEXT_BOX -> state.activeTool == ToolKind.TEXT_BOX
-                ToolbarItemId.SHAPE -> state.activeTool == ToolKind.SHAPE
-                ToolbarItemId.STUDY_TAPE -> state.activeTool == ToolKind.STUDY_TAPE
-                ToolbarItemId.RULER -> state.rulerVisible
-                ToolbarItemId.SNIP_BIDI_LINK -> state.activeTool == ToolKind.SNIP_LINK
-                ToolbarItemId.ANNOTATION -> state.activeTool == ToolKind.ANNOTATION
-                ToolbarItemId.CIRCLE_TO_ASK -> state.activeTool == ToolKind.CIRCLE_ASK
-                ToolbarItemId.LASER_POINTER -> state.activeTool == ToolKind.LASER
-                ToolbarItemId.HAND -> state.activeTool == ToolKind.HAND
-                ToolbarItemId.INSERT_AUDIO -> state.isRecordingAudio
-                else -> false
-            }
-            val icon: ImageVector = when (item) {
-                ToolbarItemId.PEN_BOX -> LucideIcons.PenTool
-                ToolbarItemId.ERASER -> LucideIcons.Eraser
-                ToolbarItemId.LASSO -> LucideIcons.Lasso
-                ToolbarItemId.TEXT_BOX -> LucideIcons.Type
-                ToolbarItemId.SHAPE -> LucideIcons.Shapes
-                ToolbarItemId.STUDY_TAPE -> LucideIcons.Highlighter
-                ToolbarItemId.INSERT_IMAGE -> LucideIcons.Image
-                ToolbarItemId.INSERT_FILE -> LucideIcons.Paperclip
-                ToolbarItemId.INSERT_STICKER -> LucideIcons.Sticker
-                ToolbarItemId.INSERT_AUDIO -> LucideIcons.Mic
-                ToolbarItemId.AUDIO_PLAYBACK -> LucideIcons.Volume2
-                ToolbarItemId.TABLE -> LucideIcons.Table2
-                ToolbarItemId.RULER -> LucideIcons.Ruler
-                ToolbarItemId.SNIP_BIDI_LINK -> LucideIcons.Crop
-                ToolbarItemId.SCREENSHOT -> LucideIcons.SquareDashed
-                ToolbarItemId.RECOGNIZE_PAGE -> LucideIcons.ScanText
-                ToolbarItemId.ANNOTATION -> LucideIcons.Bookmark
-                ToolbarItemId.CIRCLE_TO_ASK -> LucideIcons.Sparkles
-                ToolbarItemId.LASER_POINTER -> LucideIcons.WandSparkles
-                ToolbarItemId.HAND -> LucideIcons.Hand
-            }
-            val tint = when {
-                item == ToolbarItemId.INSERT_AUDIO && state.isRecordingAudio -> Color(0xFFFF5C77)
-                selected -> colors.accentBlue
-                else -> colors.iconPrimary
-            }
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .clickable { onClickItem(item) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = item.displayName,
-                    tint = tint,
-                    modifier = Modifier.size(18.dp),
-                )
+        Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .widthIn(min = maxWidth),
+            horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items.forEach { item ->
+                val selected = when (item) {
+                    ToolbarItemId.PEN_BOX -> state.activeTool.isInkTool || penDockExpanded
+                    ToolbarItemId.ERASER -> state.activeTool == ToolKind.ERASER
+                    ToolbarItemId.LASSO -> state.activeTool == ToolKind.LASSO
+                    ToolbarItemId.TEXT_BOX -> state.activeTool == ToolKind.TEXT_BOX
+                    ToolbarItemId.SHAPE -> state.activeTool == ToolKind.SHAPE
+                    ToolbarItemId.STUDY_TAPE -> state.activeTool == ToolKind.STUDY_TAPE
+                    ToolbarItemId.RULER -> state.rulerVisible
+                    ToolbarItemId.SNIP_BIDI_LINK -> state.activeTool == ToolKind.SNIP_LINK
+                    ToolbarItemId.ANNOTATION -> state.activeTool == ToolKind.ANNOTATION
+                    ToolbarItemId.CIRCLE_TO_ASK -> state.activeTool == ToolKind.CIRCLE_ASK
+                    ToolbarItemId.LASER_POINTER -> state.activeTool == ToolKind.LASER
+                    ToolbarItemId.HAND -> state.activeTool == ToolKind.HAND
+                    ToolbarItemId.INSERT_AUDIO -> state.isRecordingAudio
+                    else -> false
+                }
+                val icon: ImageVector = when (item) {
+                    ToolbarItemId.PEN_BOX -> LucideIcons.PenTool
+                    ToolbarItemId.ERASER -> LucideIcons.Eraser
+                    ToolbarItemId.LASSO -> LucideIcons.Lasso
+                    ToolbarItemId.TEXT_BOX -> LucideIcons.Type
+                    ToolbarItemId.SHAPE -> LucideIcons.Shapes
+                    ToolbarItemId.STUDY_TAPE -> LucideIcons.Highlighter
+                    ToolbarItemId.INSERT_IMAGE -> LucideIcons.Image
+                    ToolbarItemId.INSERT_FILE -> LucideIcons.Paperclip
+                    ToolbarItemId.INSERT_STICKER -> LucideIcons.Sticker
+                    ToolbarItemId.INSERT_AUDIO -> LucideIcons.Mic
+                    ToolbarItemId.AUDIO_PLAYBACK -> LucideIcons.Volume2
+                    ToolbarItemId.TABLE -> LucideIcons.Table2
+                    ToolbarItemId.RULER -> LucideIcons.Ruler
+                    ToolbarItemId.SNIP_BIDI_LINK -> LucideIcons.Crop
+                    ToolbarItemId.SCREENSHOT -> LucideIcons.SquareDashed
+                    ToolbarItemId.RECOGNIZE_PAGE -> LucideIcons.ScanText
+                    ToolbarItemId.ANNOTATION -> LucideIcons.Bookmark
+                    ToolbarItemId.CIRCLE_TO_ASK -> LucideIcons.Sparkles
+                    ToolbarItemId.LASER_POINTER -> LucideIcons.WandSparkles
+                    ToolbarItemId.HAND -> LucideIcons.Hand
+                }
+                val tint = when {
+                    item == ToolbarItemId.INSERT_AUDIO && state.isRecordingAudio -> Color(0xFFFF5C77)
+                    selected -> colors.accentBlue
+                    else -> colors.iconPrimary
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable { onClickItem(item) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = item.displayName,
+                        tint = tint,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }
@@ -3059,113 +3161,3 @@ private fun PopoverActionRow(
     }
 }
 
-@Composable
-private fun SplitScreenSecondaryPane(
-    state: EditorUiState,
-    modifier: Modifier = Modifier,
-    onSelectNote: (String) -> Unit,
-    onChangePage: (Int) -> Unit,
-    onDropSnipLink: () -> Unit,
-    onClose: () -> Unit,
-) {
-    val colors = NoteinTheme.colors
-    var pickerExpanded by remember { mutableStateOf(false) }
-    val secNote = state.splitSecondaryNote
-    val secPage = state.splitSecondaryPages.getOrNull(state.splitSecondaryPageIndex)
-    val secRich = secPage?.let { state.splitSecondaryRichElements[it.id] }
-
-    Column(
-        modifier = modifier
-            .background(colors.surfacePopover)
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Box(modifier = Modifier.weight(1f)) {
-                TextButton(onClick = { pickerExpanded = true }) {
-                    Text(
-                        secNote?.title ?: "Pick Split Note",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = colors.textPrimary,
-                    )
-                }
-                DropdownMenu(
-                    expanded = pickerExpanded,
-                    onDismissRequest = { pickerExpanded = false },
-                    containerColor = colors.surfaceBar,
-                ) {
-                    state.openTabs.forEach { tab ->
-                        DropdownMenuItem(
-                            text = { Text(tab.title, color = colors.textPrimary) },
-                            onClick = { pickerExpanded = false; onSelectNote(tab.id) },
-                        )
-                    }
-                }
-            }
-            IconButton(onClick = onClose) {
-                Icon(Icons.Default.Close, contentDescription = "Close split", tint = colors.iconPrimary)
-            }
-        }
-
-        if (state.pendingSnip != null) {
-            Button(onClick = onDropSnipLink, modifier = Modifier.fillMaxWidth()) {
-                Text(tr("Drop Snip Here (Bidi-Link)"))
-            }
-        }
-
-        if (secNote != null && secPage != null) {
-            Row(
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                OutlinedButton(
-                    enabled = state.splitSecondaryPageIndex > 0,
-                    onClick = { onChangePage(state.splitSecondaryPageIndex - 1) },
-                ) { Text(tr("Prev"), color = colors.textPrimary) }
-                Text("P${state.splitSecondaryPageIndex + 1}/${state.splitSecondaryPages.size}", color = colors.textPrimary)
-                OutlinedButton(
-                    enabled = state.splitSecondaryPageIndex < state.splitSecondaryPages.lastIndex,
-                    onClick = { onChangePage(state.splitSecondaryPageIndex + 1) },
-                ) { Text(tr("Next"), color = colors.textPrimary) }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                secRich?.dualLinks?.forEach { link ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = colors.surfaceBar,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("⇄ ${link.label}", fontWeight = FontWeight.Bold, color = colors.accentBlue)
-                            if (link.snippetPath.isNotBlank() && File(link.snippetPath).exists()) {
-                                val bmp = remember(link.snippetPath) { BitmapFactory.decodeFile(link.snippetPath)?.asImageBitmap() }
-                                bmp?.let {
-                                    Image(it, null, modifier = Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(8.dp)))
-                                }
-                            }
-                        }
-                    }
-                }
-                secRich?.textBoxes?.forEach { tb ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = colors.surfaceBar,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(tb.text, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall, color = colors.textPrimary)
-                    }
-                }
-                if (secRich == null || (secRich.dualLinks.isEmpty() && secRich.textBoxes.isEmpty())) {
-                    Text(
-                        tr("Use Snip & Bidi-Link in the left pane to drop linked study excerpts here."),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
-                    )
-                }
-            }
-        }
-    }
-}

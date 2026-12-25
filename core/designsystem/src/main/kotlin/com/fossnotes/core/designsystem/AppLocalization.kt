@@ -612,5 +612,16 @@ object AppStrings {
         "Copied to clipboard" to "ক্লিপবোর্ডে কপি হয়েছে",
         "Remove" to "সরান",
         "AI chat history cleared" to "AI চ্যাট ইতিহাস মুছে ফেলা হয়েছে",
+
+        // v0.5.0-beta.2: Closable Tabs & Dual-PDF Resizable Split Screen
+        "Close Tab" to "ট্যাব বন্ধ করুন",
+        "Horizontal Split" to "পাশাপাশি স্প্লিট",
+        "Vertical Split" to "উপর-নিচ স্প্লিট",
+        "Switch to Vertical Split" to "উপর-নিচ স্প্লিটে যান",
+        "Switch to Horizontal Split" to "পাশাপাশি স্প্লিটে যান",
+        "Close Split Screen" to "স্প্লিট স্ক্রিন বন্ধ করুন",
+        "Pick PDF / Note" to "PDF বা নোট বাছুন",
+        "Drop Snip" to "স্নিপ রাখুন",
+        "Pick a PDF or note above to view side-by-side" to "পাশাপাশি দেখতে উপরে একটি PDF বা নোট বাছুন",
     )
 }

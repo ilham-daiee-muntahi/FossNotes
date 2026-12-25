@@ -64,9 +64,12 @@ data class EditorSettings(
     val laserMode: LaserMode = LaserMode.TRAIL,
     val laserColorArgb: Int = 0xFFFF1744.toInt(),
     val laserFadeSeconds: Float = 1.5f,
-    // Movable Pen Toolbox dock state (4-edge docking: LEFT, RIGHT, TOP, BOTTOM)
+    // Movable Pen Toolbox dock state (free 2D floating placement anywhere + vertical/horizontal toggle)
     val penDockEdge: String = "LEFT",
     val penDockOffsetFraction: Float = 0.85f,
+    val penDockFreeX: Float = 0.0f,
+    val penDockFreeY: Float = 0.82f,
+    val penDockHorizontal: Boolean = false,
     val penDockExpanded: Boolean = false,
     // Audio & Ink-Sync settings
     val audioPlaybackSpeed: Float = 1.0f,
@@ -232,6 +235,9 @@ class EditorPreferences @Inject constructor(
         val FIRST_LAUNCH_MS = longPreferencesKey("first_launch_ms")
         val PEN_DOCK_EDGE = stringPreferencesKey("pen_dock_edge")
         val PEN_DOCK_OFFSET_FRACTION = floatPreferencesKey("pen_dock_offset_fraction")
+        val PEN_DOCK_FREE_X = floatPreferencesKey("pen_dock_free_x")
+        val PEN_DOCK_FREE_Y = floatPreferencesKey("pen_dock_free_y")
+        val PEN_DOCK_HORIZONTAL = booleanPreferencesKey("pen_dock_horizontal")
         val PEN_DOCK_EXPANDED = booleanPreferencesKey("pen_dock_expanded")
         val LIBRARY_GRID_MODE = booleanPreferencesKey("library_grid_mode")
         val LAST_USED_FONT_FAMILY = stringPreferencesKey("last_used_font_family")
@@ -295,6 +301,18 @@ class EditorPreferences @Inject constructor(
             laserFadeSeconds = prefs[Keys.LASER_FADE_SECONDS] ?: 1.5f,
             penDockEdge = prefs[Keys.PEN_DOCK_EDGE] ?: "LEFT",
             penDockOffsetFraction = (prefs[Keys.PEN_DOCK_OFFSET_FRACTION] ?: 0.85f).coerceIn(0.05f, 0.95f),
+            penDockFreeX = (prefs[Keys.PEN_DOCK_FREE_X] ?: when ((prefs[Keys.PEN_DOCK_EDGE] ?: "LEFT").uppercase()) {
+                "RIGHT" -> 1.0f
+                "TOP", "BOTTOM" -> (prefs[Keys.PEN_DOCK_OFFSET_FRACTION] ?: 0.5f)
+                else -> 0.0f
+            }).coerceIn(0f, 1f),
+            penDockFreeY = (prefs[Keys.PEN_DOCK_FREE_Y] ?: when ((prefs[Keys.PEN_DOCK_EDGE] ?: "LEFT").uppercase()) {
+                "TOP" -> 0.0f
+                "BOTTOM" -> 1.0f
+                else -> (prefs[Keys.PEN_DOCK_OFFSET_FRACTION] ?: 0.82f)
+            }).coerceIn(0f, 1f),
+            penDockHorizontal = prefs[Keys.PEN_DOCK_HORIZONTAL]
+                ?: ((prefs[Keys.PEN_DOCK_EDGE] ?: "LEFT").uppercase() in setOf("TOP", "BOTTOM")),
             penDockExpanded = prefs[Keys.PEN_DOCK_EXPANDED] ?: false,
             audioPlaybackSpeed = prefs[Keys.AUDIO_PLAYBACK_SPEED] ?: 1.0f,
             audioInkSyncEnabled = prefs[Keys.AUDIO_INK_SYNC_ENABLED] ?: true,
@@ -724,6 +742,14 @@ class EditorPreferences @Inject constructor(
         context.editorDataStore.edit {
             it[Keys.PEN_DOCK_EDGE] = edge
             it[Keys.PEN_DOCK_OFFSET_FRACTION] = offsetFraction.coerceIn(0.05f, 0.95f)
+        }
+    }
+
+    suspend fun setPenDockFreePosition(xFraction: Float, yFraction: Float, horizontal: Boolean) {
+        context.editorDataStore.edit {
+            it[Keys.PEN_DOCK_FREE_X] = xFraction.coerceIn(0f, 1f)
+            it[Keys.PEN_DOCK_FREE_Y] = yFraction.coerceIn(0f, 1f)
+            it[Keys.PEN_DOCK_HORIZONTAL] = horizontal
         }
     }
 

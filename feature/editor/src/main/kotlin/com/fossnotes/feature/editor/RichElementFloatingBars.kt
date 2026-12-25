@@ -330,20 +330,22 @@ fun InlineTextFormattingBottomBar(
         }
 
         Surface(
-            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
             color = colors.surfacePopover,
             border = BorderStroke(1.dp, colors.pillBorder),
             shadowElevation = 14.dp,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // Row 1: Font Dropdown, Size, Line Spacing, B/I/U, Alignment
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .weight(1f)
                         .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -399,16 +401,9 @@ fun InlineTextFormattingBottomBar(
                     StyleToggleIcon(LucideIcons.AlignRight, item.alignment == TextAlignment.END) {
                         onUpdate(item.copy(alignment = TextAlignment.END, modifiedAt = System.currentTimeMillis()))
                     }
-                }
 
-                // Row 2: Text Colors, Fill Swatch, Quick Actions & Done
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+                    VerticalBarDivider()
+
                     TextQuickSwatches.forEach { argb ->
                         val selected = item.textColorArgb == argb
                         Box(
@@ -426,7 +421,6 @@ fun InlineTextFormattingBottomBar(
                                 },
                         )
                     }
-                    // Full text color wheel toggle
                     Box(
                         modifier = Modifier
                             .size(28.dp)
@@ -448,7 +442,6 @@ fun InlineTextFormattingBottomBar(
                         )
                     }
 
-                    // Fill Color swatch toggle
                     Box(
                         modifier = Modifier
                             .size(26.dp)
@@ -499,20 +492,20 @@ fun InlineTextFormattingBottomBar(
                     IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
                         Icon(LucideIcons.Trash2, tr("Delete"), tint = Color(0xFFFF6B63), modifier = Modifier.size(16.dp))
                     }
+                }
 
-                    Spacer(modifier = Modifier.width(2.dp))
+                VerticalBarDivider()
 
-                    Button(
-                        onClick = onDone,
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        modifier = Modifier.height(30.dp),
-                    ) {
-                        Icon(LucideIcons.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(tr("Done"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                    }
+                Button(
+                    onClick = onDone,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.height(32.dp),
+                ) {
+                    Icon(LucideIcons.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(tr("Done"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                 }
             }
         }
@@ -520,7 +513,7 @@ fun InlineTextFormattingBottomBar(
 }
 
 /**
- * Unified Bottom Table Formatting & Structure Bar docked above the soft keyboard for inline on-document Table editing.
+ * Unified Single-Row Bottom Table Formatting & Structure Bar docked above the soft keyboard for inline Table editing.
  * Features Font dropdown, Font Size, dynamic Row/Column steppers, Header/Text colors, Next Cell navigation, Fit, and actions.
  */
 @Composable
@@ -590,20 +583,22 @@ fun InlineTableFormattingBottomBar(
         }
 
         Surface(
-            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
             color = colors.surfacePopover,
             border = BorderStroke(1.dp, colors.pillBorder),
             shadowElevation = 14.dp,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // Row 1: Font dropdown, Font size, Rows stepper, Cols stepper
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .weight(1f)
                         .horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -655,16 +650,9 @@ fun InlineTableFormattingBottomBar(
                         onDecrement = { if (table.cols > 1) onUpdateDimensions(table.rows, table.cols - 1) },
                         onIncrement = { if (table.cols < 12) onUpdateDimensions(table.rows, table.cols + 1) },
                     )
-                }
 
-                // Row 2: Header & Text Color, Next Cell, Fit Content, Cut, Duplicate, Lock, Delete, Done
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+                    VerticalBarDivider()
+
                     // Header Fill Color Swatch
                     Box(
                         modifier = Modifier
@@ -695,7 +683,6 @@ fun InlineTableFormattingBottomBar(
 
                     VerticalBarDivider()
 
-                    // Next Cell quick button
                     Surface(
                         shape = RoundedCornerShape(9.dp),
                         color = colors.surfaceBar,
@@ -737,18 +724,20 @@ fun InlineTableFormattingBottomBar(
                     IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
                         Icon(LucideIcons.Trash2, tr("Delete"), tint = Color(0xFFFF6B63), modifier = Modifier.size(16.dp))
                     }
+                }
 
-                    Button(
-                        onClick = onDone,
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        modifier = Modifier.height(30.dp),
-                    ) {
-                        Icon(LucideIcons.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(tr("Done"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                    }
+                VerticalBarDivider()
+
+                Button(
+                    onClick = onDone,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.height(32.dp),
+                ) {
+                    Icon(LucideIcons.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(tr("Done"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                 }
             }
         }

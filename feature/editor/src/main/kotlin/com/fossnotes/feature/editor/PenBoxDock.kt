@@ -118,9 +118,10 @@ fun CollapsiblePenBoxDock(
     onExpandedChange: (Boolean) -> Unit,
     onSelectTool: (ToolKind) -> Unit,
     popoverCallbacks: ToolPopoverCallbacks,
-    dockEdge: PenDockEdge = PenDockEdge.fromName(state.settings.penDockEdge),
-    dockOffsetFraction: Float = state.settings.penDockOffsetFraction,
-    onDockPositionChanged: (edge: PenDockEdge, offsetFraction: Float) -> Unit = { _, _ -> },
+    freeXFraction: Float = state.settings.penDockFreeX,
+    freeYFraction: Float = state.settings.penDockFreeY,
+    isHorizontal: Boolean = state.settings.penDockHorizontal,
+    onFreePositionChanged: (xFraction: Float, yFraction: Float, horizontal: Boolean) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val colors = NoteinTheme.colors
@@ -130,6 +131,9 @@ fun CollapsiblePenBoxDock(
     var dragDelta by remember { mutableStateOf(Offset.Zero) }
     var dockSize by remember { mutableStateOf(IntSize.Zero) }
     var popoverSize by remember { mutableStateOf(IntSize.Zero) }
+    var liveXFrac by remember(freeXFraction) { mutableStateOf(freeXFraction) }
+    var liveYFrac by remember(freeYFraction) { mutableStateOf(freeYFraction) }
+    var liveHorizontal by remember(isHorizontal) { mutableStateOf(isHorizontal) }
 
     val activePreset: PenPreset? = state.activePreset
     fun presetColorFor(tool: ToolKind, fallback: Int): Color {
@@ -186,8 +190,8 @@ fun CollapsiblePenBoxDock(
         val boxMaxH = maxHeight
         val containerW = with(density) { boxMaxW.toPx() }.coerceAtLeast(1f)
         val containerH = with(density) { boxMaxH.toPx() }.coerceAtLeast(1f)
-        val edgePadPx = with(density) { 10.dp.toPx() }
-        val bottomPadPx = with(density) { 14.dp.toPx() }
+        val edgePadPx = with(density) { 8.dp.toPx() }
+        val bottomPadPx = with(density) { 12.dp.toPx() }
         val gapPx = with(density) { 10.dp.toPx() }
 
         val effDockW = dockSize.width.toFloat().coerceAtLeast(with(density) { 46.dp.toPx() })
@@ -196,41 +200,32 @@ fun CollapsiblePenBoxDock(
         val maxAvailX = (containerW - effDockW - edgePadPx * 2f).coerceAtLeast(0f)
         val maxAvailY = (containerH - effDockH - edgePadPx - bottomPadPx).coerceAtLeast(0f)
 
-        val baseX = when (dockEdge) {
-            PenDockEdge.LEFT -> edgePadPx
-            PenDockEdge.RIGHT -> (containerW - effDockW - edgePadPx).coerceAtLeast(edgePadPx)
-            PenDockEdge.TOP, PenDockEdge.BOTTOM -> edgePadPx + dockOffsetFraction.coerceIn(0.05f, 0.95f) * maxAvailX
-        }
-        val baseY = when (dockEdge) {
-            PenDockEdge.TOP -> edgePadPx
-            PenDockEdge.BOTTOM -> (containerH - effDockH - bottomPadPx).coerceAtLeast(edgePadPx)
-            PenDockEdge.LEFT, PenDockEdge.RIGHT -> edgePadPx + dockOffsetFraction.coerceIn(0.05f, 0.95f) * maxAvailY
-        }
+        val baseX = edgePadPx + liveXFrac.coerceIn(0f, 1f) * maxAvailX
+        val baseY = edgePadPx + liveYFrac.coerceIn(0f, 1f) * maxAvailY
 
-        val currentX = (baseX + dragDelta.x).coerceIn(edgePadPx * 0.5f, (containerW - effDockW - edgePadPx * 0.5f).coerceAtLeast(0f))
-        val currentY = (baseY + dragDelta.y).coerceIn(edgePadPx * 0.5f, (containerH - effDockH - edgePadPx * 0.5f).coerceAtLeast(0f))
+        val currentX = (baseX + dragDelta.x).coerceIn(edgePadPx, (containerW - effDockW - edgePadPx).coerceAtLeast(edgePadPx))
+        val currentY = (baseY + dragDelta.y).coerceIn(edgePadPx, (containerH - effDockH - bottomPadPx).coerceAtLeast(edgePadPx))
 
         fun finishDockDrag() {
-            val centerX = currentX + effDockW * 0.5f
-            val centerY = currentY + effDockH * 0.5f
-            val dLeft = centerX
-            val dRight = containerW - centerX
-            val dTop = centerY
-            val dBottom = containerH - centerY
-            val bestEdge = when (minOf(dLeft, dRight, dTop, dBottom)) {
-                dLeft -> PenDockEdge.LEFT
-                dRight -> PenDockEdge.RIGHT
-                dTop -> PenDockEdge.TOP
-                else -> PenDockEdge.BOTTOM
+            val newXFrac = if (maxAvailX > 1f) ((currentX - edgePadPx) / maxAvailX).coerceIn(0f, 1f) else 0f
+            val newYFrac = if (maxAvailY > 1f) ((currentY - edgePadPx) / maxAvailY).coerceIn(0f, 1f) else 0f
+            // Keep exact drop position anywhere on screen; only auto-flip orientation if flushed right against an edge
+            val edgeFlipMargin = with(density) { 18.dp.toPx() }
+            val nearTopOrBottom = (currentY <= edgePadPx + edgeFlipMargin) ||
+                (currentY + effDockH >= containerH - bottomPadPx - edgeFlipMargin)
+            val nearLeftOrRight = (currentX <= edgePadPx + edgeFlipMargin) ||
+                (currentX + effDockW >= containerW - edgePadPx - edgeFlipMargin)
+            val nextHorizontal = when {
+                nearTopOrBottom && !nearLeftOrRight -> true
+                nearLeftOrRight && !nearTopOrBottom -> false
+                else -> liveHorizontal
             }
-            val newFrac = if (bestEdge.isHorizontal) {
-                (centerX / containerW).coerceIn(0.08f, 0.92f)
-            } else {
-                (centerY / containerH).coerceIn(0.08f, 0.92f)
-            }
+            liveXFrac = newXFrac
+            liveYFrac = newYFrac
+            liveHorizontal = nextHorizontal
             isDragging = false
             dragDelta = Offset.Zero
-            onDockPositionChanged(bestEdge, newFrac)
+            onFreePositionChanged(newXFrac, newYFrac, nextHorizontal)
         }
 
         // Click-outside scrim to close tool settings popover cleanly
@@ -245,19 +240,34 @@ fun CollapsiblePenBoxDock(
             )
         }
 
-        // Auto-anchored ToolSettingsPopover positioned cleanly beside whichever edge the toolbox is docked on
+        // Smart auto-anchored ToolSettingsPopover around any freely floating dock position
         if (expanded && showToolPopover && !isDragging) {
             val popW = popoverSize.width.toFloat().coerceAtLeast(with(density) { 268.dp.toPx() })
             val popH = popoverSize.height.toFloat().coerceAtLeast(with(density) { 260.dp.toPx() })
-            val popX = when (dockEdge) {
-                PenDockEdge.LEFT -> (currentX + effDockW + gapPx).coerceIn(edgePadPx, (containerW - popW - edgePadPx).coerceAtLeast(edgePadPx))
-                PenDockEdge.RIGHT -> (currentX - popW - gapPx).coerceIn(edgePadPx, (containerW - popW - edgePadPx).coerceAtLeast(edgePadPx))
-                PenDockEdge.TOP, PenDockEdge.BOTTOM -> (currentX + effDockW * 0.5f - popW * 0.5f).coerceIn(edgePadPx, (containerW - popW - edgePadPx).coerceAtLeast(edgePadPx))
-            }
-            val popY = when (dockEdge) {
-                PenDockEdge.TOP -> (currentY + effDockH + gapPx).coerceIn(edgePadPx, (containerH - popH - edgePadPx).coerceAtLeast(edgePadPx))
-                PenDockEdge.BOTTOM -> (currentY - popH - gapPx).coerceIn(edgePadPx, (containerH - popH - edgePadPx).coerceAtLeast(edgePadPx))
-                PenDockEdge.LEFT, PenDockEdge.RIGHT -> (currentY + effDockH - popH).coerceIn(edgePadPx, (containerH - popH - edgePadPx).coerceAtLeast(edgePadPx))
+            val spaceRight = containerW - (currentX + effDockW + gapPx) - edgePadPx
+            val spaceLeft = currentX - gapPx - edgePadPx
+            val spaceBelow = containerH - (currentY + effDockH + gapPx) - bottomPadPx
+            val spaceAbove = currentY - gapPx - edgePadPx
+
+            val (popX, popY) = if (liveHorizontal) {
+                val px = (currentX + effDockW * 0.5f - popW * 0.5f)
+                    .coerceIn(edgePadPx, (containerW - popW - edgePadPx).coerceAtLeast(edgePadPx))
+                val py = if (spaceBelow >= popH || spaceBelow >= spaceAbove) {
+                    (currentY + effDockH + gapPx).coerceIn(edgePadPx, (containerH - popH - bottomPadPx).coerceAtLeast(edgePadPx))
+                } else {
+                    (currentY - popH - gapPx).coerceIn(edgePadPx, (containerH - popH - bottomPadPx).coerceAtLeast(edgePadPx))
+                }
+                px to py
+            } else {
+                val px = when {
+                    spaceRight >= popW -> currentX + effDockW + gapPx
+                    spaceLeft >= popW -> currentX - popW - gapPx
+                    spaceRight >= spaceLeft -> (currentX + effDockW + gapPx)
+                    else -> (currentX - popW - gapPx)
+                }.coerceIn(edgePadPx, (containerW - popW - edgePadPx).coerceAtLeast(edgePadPx))
+                val py = (currentY + effDockH * 0.5f - popH * 0.5f)
+                    .coerceIn(edgePadPx, (containerH - popH - bottomPadPx).coerceAtLeast(edgePadPx))
+                px to py
             }
             Box(
                 modifier = Modifier
@@ -271,7 +281,7 @@ fun CollapsiblePenBoxDock(
             }
         }
 
-        // Main Dock (Collapsed draggable pill OR Expanded 4-edge adaptive vertical/horizontal minimalist toolbox)
+        // Main Dock (Collapsed freely draggable pill OR Expanded freely movable floating toolbox)
         Box(
             modifier = Modifier
                 .offset { IntOffset(currentX.roundToInt(), currentY.roundToInt()) }
@@ -288,7 +298,7 @@ fun CollapsiblePenBoxDock(
                     shadowElevation = if (isDragging) 14.dp else 8.dp,
                     modifier = Modifier
                         .size(46.dp)
-                        .pointerInput(dockEdge, dockOffsetFraction) {
+                        .pointerInput(liveXFrac, liveYFrac, liveHorizontal, containerW, containerH) {
                             detectDragGestures(
                                 onDragStart = {
                                     isDragging = true
@@ -328,29 +338,36 @@ fun CollapsiblePenBoxDock(
                     }
                 }
             } else {
-                val dragHandleModifier = Modifier.pointerInput(dockEdge, dockOffsetFraction, containerW, containerH) {
-                    detectDragGestures(
-                        onDragStart = {
-                            isDragging = true
-                            showToolPopover = false
-                        },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            dragDelta += dragAmount
-                        },
-                        onDragEnd = { finishDockDrag() },
-                        onDragCancel = {
-                            isDragging = false
-                            dragDelta = Offset.Zero
-                        },
-                    )
-                }
+                val dragHandleModifier = Modifier
+                    .clickable {
+                        // Tap grip handle to flip Vertical <-> Horizontal right in place
+                        val toggled = !liveHorizontal
+                        liveHorizontal = toggled
+                        onFreePositionChanged(liveXFrac, liveYFrac, toggled)
+                    }
+                    .pointerInput(liveXFrac, liveYFrac, liveHorizontal, containerW, containerH) {
+                        detectDragGestures(
+                            onDragStart = {
+                                isDragging = true
+                                showToolPopover = false
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragDelta += dragAmount
+                            },
+                            onDragEnd = { finishDockDrag() },
+                            onDragCancel = {
+                                isDragging = false
+                                dragDelta = Offset.Zero
+                            },
+                        )
+                    }
 
-                val collapseIcon = when (dockEdge) {
-                    PenDockEdge.LEFT -> LucideIcons.ChevronLeft
-                    PenDockEdge.RIGHT -> LucideIcons.ChevronRight
-                    PenDockEdge.TOP -> LucideIcons.ChevronUp
-                    PenDockEdge.BOTTOM -> LucideIcons.ChevronDown
+                val collapseIcon = when {
+                    liveHorizontal && liveYFrac < 0.5f -> LucideIcons.ChevronUp
+                    liveHorizontal -> LucideIcons.ChevronDown
+                    liveXFrac > 0.5f -> LucideIcons.ChevronRight
+                    else -> LucideIcons.ChevronLeft
                 }
 
                 fun accentColorFor(tool: ToolKind): Color = when (tool) {
@@ -366,8 +383,8 @@ fun CollapsiblePenBoxDock(
                     else -> colors.accentBlue
                 }
 
-                if (dockEdge.isHorizontal) {
-                    // Horizontal Bar mode (docked on TOP or BOTTOM edge)
+                if (liveHorizontal) {
+                    // Horizontal Floating Bar mode (movable anywhere)
                     Surface(
                         shape = RoundedCornerShape(24.dp),
                         color = colors.surfaceBar,
@@ -386,14 +403,14 @@ fun CollapsiblePenBoxDock(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(width = 24.dp, height = 36.dp)
+                                    .size(width = 28.dp, height = 38.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .then(dragHandleModifier),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     imageVector = LucideIcons.GripVertical,
-                                    contentDescription = "Drag toolbox",
+                                    contentDescription = "Drag toolbox anywhere or tap to rotate",
                                     tint = if (isDragging) colors.accentBlue else colors.textMuted,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -467,7 +484,7 @@ fun CollapsiblePenBoxDock(
                         }
                     }
                 } else {
-                    // Vertical Rail mode (docked on LEFT or RIGHT edge)
+                    // Vertical Floating Rail mode (movable anywhere)
                     Surface(
                         shape = RoundedCornerShape(24.dp),
                         color = colors.surfaceBar,
@@ -486,14 +503,14 @@ fun CollapsiblePenBoxDock(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(width = 38.dp, height = 22.dp)
+                                    .size(width = 40.dp, height = 28.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .then(dragHandleModifier),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     imageVector = LucideIcons.GripHorizontal,
-                                    contentDescription = "Drag toolbox",
+                                    contentDescription = "Drag toolbox anywhere or tap to rotate",
                                     tint = if (isDragging) colors.accentBlue else colors.textMuted,
                                     modifier = Modifier.size(16.dp),
                                 )

@@ -100,6 +100,11 @@ data class PendingSnip(
     val bitmap: Bitmap?,
 )
 
+enum class SplitOrientation {
+    HORIZONTAL,
+    VERTICAL,
+}
+
 data class PendingImportedFile(
     val localFile: File,
     val displayName: String,
@@ -143,8 +148,14 @@ data class EditorUiState(
     val rulerVisible: Boolean = false,
     // Split screen & Snip / Bidi-Link
     val splitScreenEnabled: Boolean = false,
+    val splitOrientation: SplitOrientation = SplitOrientation.HORIZONTAL,
+    val splitDividerFraction: Float = 0.5f,
+    val splitSecondaryLoading: Boolean = false,
     val splitSecondaryNote: NoteMeta? = null,
+    val splitSecondaryContent: NoteContent? = null,
     val splitSecondaryPages: List<PageModel> = emptyList(),
+    val splitSecondaryLayers: List<PageLayer> = emptyList(),
+    val splitSecondaryStrokesByPage: Map<String, List<RawStrokeData>> = emptyMap(),
     val splitSecondaryPageIndex: Int = 0,
     val splitSecondaryRichElements: Map<String, PageRichElements> = emptyMap(),
     val pendingSnip: PendingSnip? = null,
@@ -215,16 +226,29 @@ class EditorViewModel @Inject constructor(
     private var aiChatJob: Job? = null
     private var audioTickerJob: Job? = null
     private var zoomTileJob: Job? = null
+    private var secondaryZoomTileJob: Job? = null
     private var searchJob: Job? = null
+    private val closedTabIds = ConcurrentHashMap.newKeySet<String>()
+    @Volatile
+    private var latestRecentNotes: List<NoteMeta> = emptyList()
     private val pdfBitmapLock = Any()
     private val maxPdfBitmapCacheBytes = 48L * 1024L * 1024L
     private var currentPdfBitmapCacheBytes = 0L
     // Never manually call Bitmap.recycle() on LRU eviction because HWUI RenderThread display lists
     // may still reference a recently drawn page bitmap; NativeAllocationRegistry frees it safely via GC.
     private val pdfBitmapCache = LinkedHashMap<String, Bitmap>(24, 0.75f, true)
-    private val pdfZoomTileCache = LinkedHashMap<String, PdfZoomTile>(4, 0.75f, true)
+    private val pdfZoomTileCache = LinkedHashMap<String, PdfZoomTile>(8, 0.75f, true)
     private val pdfTextCache = ConcurrentHashMap<String, String>()
     private val inFlightPdfPages = ConcurrentHashMap.newKeySet<String>()
+
+    private fun computeOpenTabs(recent: List<NoteMeta>): List<NoteMeta> {
+        val visible = recent.filterNot { it.id in closedTabIds }.take(10).toMutableList()
+        val activeMeta = _uiState.value.noteMeta
+        if (activeMeta != null && activeMeta.id !in closedTabIds && visible.none { it.id == activeMeta.id }) {
+            visible.add(0, activeMeta)
+        }
+        return visible
+    }
 
     private fun putPdfBitmapLocked(key: String, bmp: Bitmap) {
         pdfBitmapCache.remove(key)?.let { old ->
@@ -244,6 +268,8 @@ class EditorViewModel @Inject constructor(
     private fun clearPdfCaches() {
         zoomTileJob?.cancel()
         zoomTileJob = null
+        secondaryZoomTileJob?.cancel()
+        secondaryZoomTileJob = null
         synchronized(pdfBitmapLock) {
             pdfBitmapCache.clear()
             currentPdfBitmapCacheBytes = 0L
@@ -282,7 +308,8 @@ class EditorViewModel @Inject constructor(
         }
         viewModelScope.launch {
             repository.observeRecentNotes().collect { recent ->
-                _uiState.update { it.copy(openTabs = recent.take(8)) }
+                latestRecentNotes = recent
+                _uiState.update { it.copy(openTabs = computeOpenTabs(recent)) }
             }
         }
         viewModelScope.launch {
@@ -295,6 +322,7 @@ class EditorViewModel @Inject constructor(
     override fun onCleared() {
         super.onCleared()
         viewportSaveJob?.cancel()
+        secondaryViewportSaveJob?.cancel()
         trashedPagesJob?.cancel()
         aiChatJob?.cancel()
         audioTickerJob?.cancel()
@@ -313,14 +341,69 @@ class EditorViewModel @Inject constructor(
         _uiState.value.allActiveNotes.firstOrNull { it.id == noteId }?.isLocked == true ||
             _uiState.value.openTabs.firstOrNull { it.id == noteId }?.isLocked == true
 
+    fun closeTab(
+        tabNoteId: String,
+        onSwitchToNote: (NoteMeta) -> Unit,
+        onNoTabsRemaining: () -> Unit,
+    ) {
+        val st = _uiState.value
+        val currentTabs = st.openTabs
+        val closedIndex = currentTabs.indexOfFirst { it.id == tabNoteId }
+        closedTabIds.add(tabNoteId)
+        val remaining = currentTabs.filterNot { it.id == tabNoteId }
+
+        val closedWasPrimary = st.noteMeta?.id == tabNoteId
+        val closedWasSecondary = st.splitScreenEnabled && st.splitSecondaryNote?.id == tabNoteId
+        val nextPrimary = if (closedWasPrimary && remaining.isNotEmpty()) {
+            val targetIdx = closedIndex.coerceAtLeast(0).coerceAtMost(remaining.lastIndex)
+            remaining[targetIdx]
+        } else {
+            null
+        }
+
+        _uiState.update { cur ->
+            var nextState = cur.copy(openTabs = remaining)
+            if (closedWasSecondary) {
+                nextState = nextState.copy(
+                    splitScreenEnabled = false,
+                    splitSecondaryNote = null,
+                    splitSecondaryContent = null,
+                    splitSecondaryPages = emptyList(),
+                    splitSecondaryLayers = emptyList(),
+                    splitSecondaryStrokesByPage = emptyMap(),
+                    splitSecondaryRichElements = emptyMap(),
+                    splitSecondaryPageIndex = 0,
+                )
+            }
+            nextState
+        }
+
+        if (closedWasPrimary) {
+            if (nextPrimary != null) {
+                onSwitchToNote(nextPrimary)
+            } else {
+                onNoTabsRemaining()
+            }
+        }
+    }
+
     fun loadNote(noteId: String, forceReload: Boolean = false) {
-        if (!forceReload && loadedNoteId == noteId && _uiState.value.noteMeta != null) return
+        closedTabIds.remove(noteId)
+        if (!forceReload && loadedNoteId == noteId && _uiState.value.noteMeta != null) {
+            _uiState.update { it.copy(openTabs = computeOpenTabs(latestRecentNotes)) }
+            return
+        }
         // Clean up active audio & previous note's PDF bitmap cache when switching notes
         if (loadedNoteId != null && loadedNoteId != noteId) {
             audioTickerJob?.cancel()
             audioEngine.stopPlayback()
             if (audioEngine.isRecording) audioEngine.stopRecording()
-            clearPdfCaches()
+            if (!_uiState.value.splitScreenEnabled) {
+                clearPdfCaches()
+            } else {
+                zoomTileJob?.cancel()
+                zoomTileJob = null
+            }
             _uiState.update {
                 it.copy(
                     playingAudioId = null,
@@ -370,6 +453,11 @@ class EditorViewModel @Inject constructor(
             }
             val startIdx = bundle.content.savedPageIndex.coerceIn(0, (bundle.pages.size - 1).coerceAtLeast(0))
             _uiState.update {
+                val updatedTabs = if (it.openTabs.any { t -> t.id == bundle.meta.id }) {
+                    it.openTabs
+                } else {
+                    (listOf(bundle.meta) + it.openTabs).take(10)
+                }
                 it.copy(
                     isLoading = false,
                     noteMeta = bundle.meta,
@@ -382,6 +470,7 @@ class EditorViewModel @Inject constructor(
                     outlines = bundle.outlines,
                     audioAttachments = bundle.audioAttachments,
                     documentSummary = bundle.summary,
+                    openTabs = updatedTabs,
                     currentPageIndex = startIdx,
                     loadVersion = it.loadVersion + 1,
                 )
@@ -400,20 +489,20 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    fun getPdfPageBitmap(pdfPageIndex: Int): Bitmap? {
-        val meta = _uiState.value.noteMeta ?: return null
-        if (!meta.isPdfDocument || meta.pdfFilePath.isBlank() || pdfPageIndex < 0) return null
-        val key = "${meta.pdfFilePath}#$pdfPageIndex"
+    fun getPdfPageBitmap(pdfPageIndex: Int, fallbackPdfPath: String? = null): Bitmap? {
+        val pdfPath = fallbackPdfPath ?: _uiState.value.noteMeta?.takeIf { it.isPdfDocument }?.pdfFilePath.orEmpty()
+        if (pdfPath.isBlank() || pdfPageIndex < 0) return null
+        val key = "$pdfPath#$pdfPageIndex"
         synchronized(pdfBitmapLock) {
             pdfBitmapCache[key]?.let { if (!it.isRecycled) return it }
         }
-        prefetchPdfPage(meta.pdfFilePath, pdfPageIndex)
+        prefetchPdfPage(pdfPath, pdfPageIndex)
         return null
     }
 
-    fun getPdfPageBitmapForPage(page: PageModel): Bitmap? {
-        val meta = _uiState.value.noteMeta ?: return null
-        val path = page.resolvedPdfPath(meta.pdfFilePath)
+    fun getPdfPageBitmapForPage(page: PageModel, fallbackPdfPath: String? = null): Bitmap? {
+        val basePath = fallbackPdfPath ?: _uiState.value.noteMeta?.pdfFilePath.orEmpty()
+        val path = page.resolvedPdfPath(basePath)
         if (path.isBlank() || page.pdfPageIndex < 0) return null
         val key = "$path#${page.pdfPageIndex}"
         synchronized(pdfBitmapLock) {
@@ -439,12 +528,13 @@ class EditorViewModel @Inject constructor(
         tileWidthPx: Int,
         tileHeightPx: Int,
         zoom: Float,
+        fallbackPdfPath: String? = null,
+        isSecondary: Boolean = false,
     ) {
-        val meta = _uiState.value.noteMeta ?: return
-        val path = page.resolvedPdfPath(meta.pdfFilePath)
+        val basePath = fallbackPdfPath ?: _uiState.value.noteMeta?.pdfFilePath.orEmpty()
+        val path = page.resolvedPdfPath(basePath)
         if (path.isBlank() || page.pdfPageIndex < 0) return
-        zoomTileJob?.cancel()
-        zoomTileJob = viewModelScope.launch(Dispatchers.IO) {
+        val job = viewModelScope.launch(Dispatchers.IO) {
             val bmp = PdfDocumentEngine.renderPdfViewportTile(
                 pdfFile = File(path),
                 pageIndex = page.pdfPageIndex,
@@ -467,13 +557,20 @@ class EditorViewModel @Inject constructor(
             )
             synchronized(pdfBitmapLock) {
                 pdfZoomTileCache[page.id] = tile
-                while (pdfZoomTileCache.size > 2) {
+                while (pdfZoomTileCache.size > 4) {
                     val eldestKey = pdfZoomTileCache.entries.firstOrNull()?.key ?: break
                     if (eldestKey == page.id) break
                     pdfZoomTileCache.remove(eldestKey)
                 }
             }
             _uiState.update { it.copy(pdfBitmapRefreshTick = it.pdfBitmapRefreshTick + 1) }
+        }
+        if (isSecondary) {
+            secondaryZoomTileJob?.cancel()
+            secondaryZoomTileJob = job
+        } else {
+            zoomTileJob?.cancel()
+            zoomTileJob = job
         }
     }
 
@@ -697,6 +794,10 @@ class EditorViewModel @Inject constructor(
     fun setLaserFadeSeconds(sec: Float) = viewModelScope.launch { preferences.setLaserFadeSeconds(sec) }
     fun setPenDockPosition(edge: String, offsetFraction: Float) = viewModelScope.launch {
         preferences.setPenDockPosition(edge, offsetFraction)
+    }
+
+    fun setPenDockFreePosition(xFraction: Float, yFraction: Float, horizontal: Boolean) = viewModelScope.launch {
+        preferences.setPenDockFreePosition(xFraction, yFraction, horizontal)
     }
     fun setPenDockExpanded(expanded: Boolean) = viewModelScope.launch {
         preferences.setPenDockExpanded(expanded)
@@ -1325,35 +1426,179 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    // Snip & Bidi-Link + Split-Screen
-    fun toggleSplitScreen() {
-        val next = !_uiState.value.splitScreenEnabled
-        _uiState.update { it.copy(splitScreenEnabled = next) }
-        if (next && _uiState.value.splitSecondaryNote == null) {
-            val other = _uiState.value.openTabs.firstOrNull { it.id != _uiState.value.noteMeta?.id }
-                ?: _uiState.value.noteMeta
+    private var secondaryViewportSaveJob: Job? = null
+
+    // Snip & Bidi-Link + Dual-PDF Split-Screen
+    fun toggleSplitScreen(initialOrientation: SplitOrientation? = null) {
+        val st = _uiState.value
+        val next = !st.splitScreenEnabled
+        _uiState.update {
+            it.copy(
+                splitScreenEnabled = next,
+                splitOrientation = if (next && initialOrientation != null) initialOrientation else it.splitOrientation,
+            )
+        }
+        if (next && st.splitSecondaryNote == null) {
+            val primaryId = st.noteMeta?.id
+            // Prefer another PDF first when splitting a PDF, otherwise another open tab/active note, or fallback to current doc
+            val candidates = (st.openTabs + st.allActiveNotes).distinctBy { it.id }
+            val other = candidates.firstOrNull { it.id != primaryId && it.isPdfDocument }
+                ?: candidates.firstOrNull { it.id != primaryId }
+                ?: st.noteMeta
             if (other != null) loadSplitSecondaryNote(other.id)
         }
     }
 
+    fun toggleSplitOrientation() {
+        _uiState.update {
+            val next = if (it.splitOrientation == SplitOrientation.HORIZONTAL) {
+                SplitOrientation.VERTICAL
+            } else {
+                SplitOrientation.HORIZONTAL
+            }
+            it.copy(splitOrientation = next)
+        }
+    }
+
+    fun setSplitOrientation(orientation: SplitOrientation) {
+        _uiState.update { it.copy(splitOrientation = orientation) }
+    }
+
+    fun setSplitDividerFraction(fraction: Float) {
+        _uiState.update { it.copy(splitDividerFraction = fraction.coerceIn(0.20f, 0.80f)) }
+    }
+
     fun loadSplitSecondaryNote(noteId: String) {
+        closedTabIds.remove(noteId)
         viewModelScope.launch {
-            val bundle = withContext(Dispatchers.IO) { repository.loadNoteBundle(noteId) } ?: return@launch
-            _uiState.update {
-                it.copy(
+            _uiState.update { it.copy(splitSecondaryLoading = true) }
+            val bundle = withContext(Dispatchers.IO) { repository.loadNoteBundle(noteId) }
+            if (bundle == null) {
+                _uiState.update { it.copy(splitSecondaryLoading = false) }
+                return@launch
+            }
+            val decoded = withContext(Dispatchers.Default) {
+                bundle.strokesByPage.mapValues { (pageId, list) ->
+                    list.mapNotNull { entity ->
+                        runCatching { InkStrokeProtoCodec.decode(pageId, entity.inkStrokeBlob) }.getOrNull()
+                    }
+                }
+            }
+            val startIdx = bundle.content.savedPageIndex.coerceIn(0, (bundle.pages.size - 1).coerceAtLeast(0))
+            _uiState.update { st ->
+                val updatedTabs = if (st.openTabs.any { t -> t.id == bundle.meta.id }) {
+                    st.openTabs
+                } else {
+                    (st.openTabs + bundle.meta).take(10)
+                }
+                st.copy(
+                    splitSecondaryLoading = false,
                     splitSecondaryNote = bundle.meta,
+                    splitSecondaryContent = bundle.content,
                     splitSecondaryPages = bundle.pages,
-                    splitSecondaryPageIndex = 0,
+                    splitSecondaryLayers = bundle.layers,
+                    splitSecondaryStrokesByPage = decoded,
+                    splitSecondaryPageIndex = startIdx,
                     splitSecondaryRichElements = bundle.richElementsByPage,
+                    openTabs = updatedTabs,
                 )
+            }
+            val startPage = bundle.pages.getOrNull(startIdx)
+            val startPdfPath = startPage?.resolvedPdfPath(bundle.meta.pdfFilePath).orEmpty()
+            if (startPage != null && startPdfPath.isNotBlank() && startPage.pdfPageIndex >= 0) {
+                prefetchPdfPage(startPdfPath, startPage.pdfPageIndex)
+                val nextPage = bundle.pages.getOrNull(startIdx + 1)
+                val nextPath = nextPage?.resolvedPdfPath(bundle.meta.pdfFilePath).orEmpty()
+                if (nextPage != null && nextPath.isNotBlank() && nextPage.pdfPageIndex >= 0) {
+                    prefetchPdfPage(nextPath, nextPage.pdfPageIndex)
+                }
             }
         }
     }
 
     fun setSplitSecondaryPage(index: Int) {
-        _uiState.update {
-            it.copy(splitSecondaryPageIndex = index.coerceIn(0, (it.splitSecondaryPages.size - 1).coerceAtLeast(0)))
+        val st = _uiState.value
+        val clamped = index.coerceIn(0, (st.splitSecondaryPages.size - 1).coerceAtLeast(0))
+        _uiState.update { it.copy(splitSecondaryPageIndex = clamped) }
+        val meta = st.splitSecondaryNote ?: return
+        val page = st.splitSecondaryPages.getOrNull(clamped) ?: return
+        val pdfPath = page.resolvedPdfPath(meta.pdfFilePath)
+        if (pdfPath.isNotBlank() && page.pdfPageIndex >= 0) {
+            prefetchPdfPage(pdfPath, page.pdfPageIndex)
+            for (delta in intArrayOf(1, -1)) {
+                val adj = st.splitSecondaryPages.getOrNull(clamped + delta) ?: continue
+                val adjPath = adj.resolvedPdfPath(meta.pdfFilePath)
+                if (adjPath.isNotBlank() && adj.pdfPageIndex >= 0) {
+                    prefetchPdfPage(adjPath, adj.pdfPageIndex)
+                }
+            }
         }
+    }
+
+    fun onSecondaryViewportChanged(pageIndex: Int, zoom: Float, offsetX: Float, offsetY: Float) {
+        val secNoteId = _uiState.value.splitSecondaryNote?.id ?: return
+        if (secNoteId == _uiState.value.noteMeta?.id) return // Avoid overwriting primary viewport when splitting same doc
+        secondaryViewportSaveJob?.cancel()
+        secondaryViewportSaveJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(400L)
+            repository.saveViewport(secNoteId, pageIndex, zoom, offsetX, offsetY)
+        }
+    }
+
+    fun persistSecondaryStrokesDelta(delta: MutationDelta) {
+        val secNoteId = _uiState.value.splitSecondaryNote?.id
+        viewModelScope.launch(Dispatchers.IO) {
+            if (delta.deletedIds.isNotEmpty()) repository.deleteStrokes(delta.deletedIds)
+            if (delta.upserted.isNotEmpty()) {
+                val entities = delta.upserted.map { raw ->
+                    val bounds = raw.computeWorldBounds()
+                    StrokeEntity(
+                        id = raw.id,
+                        pageId = raw.pageId,
+                        layerId = raw.layerId,
+                        creationTimeMs = raw.creationTimeMs,
+                        inkStrokeBlob = InkStrokeProtoCodec.encode(raw),
+                        left = bounds.left,
+                        top = bounds.top,
+                        right = bounds.right,
+                        bottom = bounds.bottom,
+                        localTransform = raw.transform.serialize(),
+                    )
+                }
+                repository.upsertStrokes(entities)
+            }
+            if (secNoteId != null && (delta.deletedIds.isNotEmpty() || delta.upserted.isNotEmpty())) {
+                repository.touchNoteModified(secNoteId)
+            }
+        }
+    }
+
+    fun saveSecondaryShape(shape: ShapeItem) {
+        _uiState.update { st ->
+            val cur = st.splitSecondaryRichElements[shape.pageId] ?: PageRichElements()
+            st.copy(
+                splitSecondaryRichElements = st.splitSecondaryRichElements + (
+                    shape.pageId to cur.copy(shapes = cur.shapes.filterNot { it.id == shape.id } + shape)
+                ),
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) { repository.upsertShape(shape) }
+    }
+
+    fun deleteSecondaryShape(shapeId: String) {
+        val pageId = _uiState.value.splitSecondaryRichElements.entries
+            .firstOrNull { (_, rich) -> rich.shapes.any { it.id == shapeId } }?.key
+        if (pageId != null) {
+            _uiState.update { st ->
+                val cur = st.splitSecondaryRichElements[pageId] ?: PageRichElements()
+                st.copy(
+                    splitSecondaryRichElements = st.splitSecondaryRichElements + (
+                        pageId to cur.copy(shapes = cur.shapes.filterNot { it.id == shapeId })
+                    ),
+                )
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) { repository.deleteShape(shapeId) }
     }
 
     fun onRegionSnipped(pageId: String, rect: Rect2D, cropped: Bitmap?, isCircleToAsk: Boolean) {
