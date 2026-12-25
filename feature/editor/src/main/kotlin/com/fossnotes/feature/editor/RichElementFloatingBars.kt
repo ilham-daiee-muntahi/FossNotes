@@ -2,50 +2,41 @@ package com.fossnotes.feature.editor
 import com.fossnotes.core.designsystem.tr
 
 import android.graphics.Color as AndroidColor
+import android.graphics.Typeface
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.FormatAlignLeft
-import androidx.compose.material.icons.automirrored.filled.FormatAlignRight
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.FormatAlignCenter
 import androidx.compose.material.icons.filled.FormatBold
-import androidx.compose.material.icons.filled.FormatItalic
-import androidx.compose.material.icons.filled.FormatUnderlined
-import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,24 +54,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.fossnotes.core.designsystem.InkColorPalette
+import com.fossnotes.core.designsystem.LucideIcons
 import com.fossnotes.core.designsystem.NoteinTheme
 import com.fossnotes.core.model.TableItem
 import com.fossnotes.core.model.TextAlignment
 import com.fossnotes.core.model.TextBoxItem
+import com.fossnotes.engine.canvas.BundledFontRegistry
 import java.util.Locale
-import kotlin.math.PI
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.hypot
-import kotlin.math.min
-import kotlin.math.sin
 
 private val TextQuickSwatches = listOf(
     0xFF1A1C1E.toInt(),
@@ -104,157 +93,223 @@ private val FillPresetSwatches = listOf(
     0xFF2E7D32.toInt(),
 )
 
+fun resolveComposeFontFamily(
+    context: android.content.Context,
+    family: String,
+    isBold: Boolean = false,
+    isItalic: Boolean = false,
+): FontFamily {
+    BundledFontRegistry.init(context)
+    val style = when {
+        isBold && isItalic -> Typeface.BOLD_ITALIC
+        isBold -> Typeface.BOLD
+        isItalic -> Typeface.ITALIC
+        else -> Typeface.NORMAL
+    }
+    return FontFamily(BundledFontRegistry.resolve(family, style))
+}
+
 /**
- * Floating Action Bar above a selected Text Box (Section 8):
- * Color Swatches + Fill Color Popover (transparent, presets, custom HSV wheel),
- * Text Style (Aa: Font picker, Font Size -/+, Line Spacing -/+, B/I/U, Align),
- * Cut, Copy/Duplicate, Delete, and More (...).
+ * Consistent dropdown font selector listing system + bundled OFL fonts rendered in their own typeface.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TextBoxFloatingBar(
-    item: TextBoxItem,
-    onUpdate: (TextBoxItem) -> Unit,
-    onEditFull: () -> Unit,
-    onCut: () -> Unit,
-    onDuplicate: () -> Unit,
-    onDelete: () -> Unit,
+fun FontPickerDropdown(
+    selectedFamily: String,
+    onSelectFamily: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = NoteinTheme.colors
-    var activeSubPopover by remember(item.id) { mutableStateOf<String?>(null) } // "fill" | "style" | null
-    var showMoreMenu by remember(item.id) { mutableStateOf(false) }
+    val context = LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
+    val currentLabel = remember(selectedFamily) { BundledFontRegistry.displayName(selectedFamily) }
+    val currentFont = remember(selectedFamily) { resolveComposeFontFamily(context, selectedFamily) }
 
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        // Main Floating Pill Toolbar
+    Box(modifier = modifier) {
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = colors.surfacePopover,
-            border = BorderStroke(1.dp, colors.pillBorder),
-            shadowElevation = 10.dp,
+            shape = RoundedCornerShape(10.dp),
+            color = colors.surfaceBar,
+            border = BorderStroke(1.dp, if (expanded) colors.accentBlue else colors.pillBorder),
+            modifier = Modifier
+                .height(32.dp)
+                .clickable { expanded = true },
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                // Quick text color dots
-                TextQuickSwatches.forEach { argb ->
-                    val selected = item.textColorArgb == argb
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(Color(argb))
-                            .border(
-                                width = if (selected) 2.dp else 1.dp,
-                                color = if (selected) colors.accentBlue else Color.White.copy(alpha = 0.45f),
-                                shape = CircleShape,
-                            )
-                            .clickable { onUpdate(item.copy(textColorArgb = argb, modifiedAt = System.currentTimeMillis())) },
-                    )
-                }
-
-                // Fill Color swatch toggle
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(
-                            if (android.graphics.Color.alpha(item.backgroundColorArgb) > 0) {
-                                Color(item.backgroundColorArgb)
-                            } else {
-                                Color(0xFF1F1F23)
-                            },
-                        )
-                        .border(
-                            width = if (activeSubPopover == "fill") 1.5.dp else 1.dp,
-                            color = if (activeSubPopover == "fill") colors.accentBlue else colors.pillBorder,
-                            shape = RoundedCornerShape(6.dp),
-                        )
-                        .clickable { activeSubPopover = if (activeSubPopover == "fill") null else "fill" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (android.graphics.Color.alpha(item.backgroundColorArgb) == 0) {
-                        Canvas(modifier = Modifier.size(16.dp)) {
-                            drawLine(Color(0xFFFF6B63), Offset(0f, size.height), Offset(size.width, 0f), strokeWidth = 2.2f)
-                        }
-                    }
-                }
-
-                VerticalBarDivider()
-
-                // Text Style (Aa) button
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (activeSubPopover == "style") colors.drawerSelectedItemBg else Color.Transparent)
-                        .clickable { activeSubPopover = if (activeSubPopover == "style") null else "style" }
-                        .padding(horizontal = 7.dp, vertical = 4.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Aa",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (activeSubPopover == "style") colors.accentBlue else colors.textPrimary,
-                    )
-                }
-
-                IconButton(onClick = onEditFull, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.Edit, "Edit text", tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
-                }
-                IconButton(onClick = onCut, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.ContentCut, "Cut", tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
-                }
-                IconButton(onClick = onDuplicate, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.ContentCopy, "Copy", tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
-                }
-                IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.Delete, "Delete", tint = Color(0xFFFF6B63), modifier = Modifier.size(17.dp))
-                }
-                Box {
-                    IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Default.MoreHoriz, "More", tint = colors.iconPrimary, modifier = Modifier.size(18.dp))
-                    }
-                    DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text(if (item.isLocked) "Unlock" else "Lock") },
-                            leadingIcon = { Icon(if (item.isLocked) Icons.Default.LockOpen else Icons.Default.Lock, null) },
-                            onClick = {
-                                showMoreMenu = false
-                                onUpdate(item.copy(isLocked = !item.isLocked))
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(tr("Edit Text & Handwriting")) },
-                            leadingIcon = { Icon(Icons.Default.Edit, null) },
-                            onClick = {
-                                showMoreMenu = false
-                                onEditFull()
-                            },
-                        )
-                    }
-                }
+                Text(
+                    text = tr(currentLabel),
+                    fontFamily = currentFont,
+                    fontSize = 12.sp,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 108.dp),
+                )
+                Icon(
+                    imageVector = LucideIcons.ChevronDown,
+                    contentDescription = tr("Font"),
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(14.dp),
+                )
             }
         }
 
-        // Fill Color Popover (Transparent + Solid/Pastel Presets + Custom Color Wheel)
-        if (activeSubPopover == "fill") {
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = colors.surfacePopover,
+            modifier = Modifier
+                .widthIn(min = 200.dp)
+                .heightIn(max = 320.dp),
+        ) {
+            BundledFontRegistry.systemFamilies.forEach { (fam, label) ->
+                val isSelected = selectedFamily.equals(fam, ignoreCase = true)
+                val itemFont = remember(fam) { resolveComposeFontFamily(context, fam) }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = tr(label),
+                            fontFamily = itemFont,
+                            fontSize = 14.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSelected) colors.accentBlue else colors.textPrimary,
+                        )
+                    },
+                    trailingIcon = {
+                        if (isSelected) {
+                            Icon(LucideIcons.Check, null, tint = colors.accentBlue, modifier = Modifier.size(16.dp))
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelectFamily(fam)
+                    },
+                )
+            }
+            HorizontalDivider(color = colors.popoverDivider)
+            BundledFontRegistry.bundledFamilies.forEach { (fam, label) ->
+                val isSelected = selectedFamily.equals(fam, ignoreCase = true)
+                val itemFont = remember(fam) { resolveComposeFontFamily(context, fam) }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = label,
+                            fontFamily = itemFont,
+                            fontSize = 15.sp,
+                            color = if (isSelected) colors.accentBlue else colors.textPrimary,
+                        )
+                    },
+                    trailingIcon = {
+                        if (isSelected) {
+                            Icon(LucideIcons.Check, null, tint = colors.accentBlue, modifier = Modifier.size(16.dp))
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelectFamily(fam)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactInlineStepper(
+    valueText: String,
+    onDecrement: () -> Unit,
+    onIncrement: () -> Unit,
+    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+) {
+    val colors = NoteinTheme.colors
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = colors.surfaceBar,
+        border = BorderStroke(1.dp, colors.pillBorder),
+        modifier = Modifier.height(32.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.padding(horizontal = 4.dp),
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier
+                        .padding(start = 3.dp, end = 2.dp)
+                        .size(14.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDecrement),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.Remove, "Decrease", tint = colors.iconPrimary, modifier = Modifier.size(14.dp))
+            }
+            Text(
+                text = valueText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary,
+                modifier = Modifier.padding(horizontal = 3.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onIncrement),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.Add, "Increase", tint = colors.iconPrimary, modifier = Modifier.size(14.dp))
+            }
+        }
+    }
+}
+
+/**
+ * Unified Bottom Text Formatting Bar docked above the soft keyboard for inline on-document Text Box editing.
+ * Features Font dropdown, Font Size, Line Spacing, B/I/U, Alignment, Text & Fill color pickers, and quick actions.
+ */
+@Composable
+fun InlineTextFormattingBottomBar(
+    item: TextBoxItem,
+    isInlineEditing: Boolean,
+    onUpdate: (TextBoxItem) -> Unit,
+    onFontChanged: (String) -> Unit,
+    onToggleInlineEdit: () -> Unit,
+    onCut: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = NoteinTheme.colors
+    var activeColorPopover by remember(item.id) { mutableStateOf<String?>(null) } // "text" | "fill" | null
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (activeColorPopover == "fill") {
             FillColorPopover(
                 currentColorArgb = item.backgroundColorArgb,
                 onSelectColor = { argb ->
                     onUpdate(item.copy(backgroundColorArgb = argb, modifiedAt = System.currentTimeMillis()))
                 },
             )
-        }
-
-        // Text Style (Aa) Popover
-        if (activeSubPopover == "style") {
+        } else if (activeColorPopover == "text") {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = colors.surfacePopover,
@@ -262,81 +317,201 @@ fun TextBoxFloatingBar(
                 shadowElevation = 10.dp,
                 modifier = Modifier.width(292.dp),
             ) {
-                Column(
+                UnifiedColorOpacityPicker(
+                    presetColors = InkColorPalette.PEN_COLORS,
+                    selectedColorArgb = item.textColorArgb,
+                    onSelectColor = { argb ->
+                        onUpdate(item.copy(textColorArgb = argb, modifiedAt = System.currentTimeMillis()))
+                    },
+                    title = "Text Color",
                     modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                )
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+            color = colors.surfacePopover,
+            border = BorderStroke(1.dp, colors.pillBorder),
+            shadowElevation = 14.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                // Row 1: Font Dropdown, Size, Line Spacing, B/I/U, Alignment
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    // Fonts row
-                    Text(tr("Fonts"), fontSize = 12.sp, color = colors.textSecondary)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        val fonts = listOf(
-                            "sans-serif" to "Default Font",
-                            "serif" to "Serif",
-                            "monospace" to "Mono",
-                        ) + com.fossnotes.engine.canvas.BundledFontRegistry.bundledFamilies
-                        fonts.forEach { (fam, label) ->
-                            FilterChip(
-                                selected = item.fontFamily == fam,
-                                onClick = { onUpdate(item.copy(fontFamily = fam, modifiedAt = System.currentTimeMillis())) },
-                                label = { Text(tr(label), fontSize = 11.sp) },
+                    FontPickerDropdown(
+                        selectedFamily = item.fontFamily,
+                        onSelectFamily = { fam ->
+                            onFontChanged(fam)
+                            onUpdate(item.copy(fontFamily = fam, modifiedAt = System.currentTimeMillis()))
+                        },
+                    )
+
+                    CompactInlineStepper(
+                        valueText = "${item.fontSizeSp.toInt()}",
+                        onDecrement = {
+                            onUpdate(item.copy(fontSizeSp = (item.fontSizeSp - 2f).coerceAtLeast(10f), modifiedAt = System.currentTimeMillis()))
+                        },
+                        onIncrement = {
+                            onUpdate(item.copy(fontSizeSp = (item.fontSizeSp + 2f).coerceAtMost(64f), modifiedAt = System.currentTimeMillis()))
+                        },
+                    )
+
+                    CompactInlineStepper(
+                        valueText = String.format(Locale.US, "%.1fx", item.lineSpacingMult),
+                        onDecrement = {
+                            onUpdate(item.copy(lineSpacingMult = (item.lineSpacingMult - 0.1f).coerceAtLeast(0.8f), modifiedAt = System.currentTimeMillis()))
+                        },
+                        onIncrement = {
+                            onUpdate(item.copy(lineSpacingMult = (item.lineSpacingMult + 0.1f).coerceAtMost(2.5f), modifiedAt = System.currentTimeMillis()))
+                        },
+                    )
+
+                    VerticalBarDivider()
+
+                    StyleToggleIcon(Icons.Default.FormatBold, item.isBold) {
+                        onUpdate(item.copy(isBold = !item.isBold, modifiedAt = System.currentTimeMillis()))
+                    }
+                    StyleToggleIcon(LucideIcons.Italic, item.isItalic) {
+                        onUpdate(item.copy(isItalic = !item.isItalic, modifiedAt = System.currentTimeMillis()))
+                    }
+                    StyleToggleIcon(LucideIcons.Underline, item.isUnderline) {
+                        onUpdate(item.copy(isUnderline = !item.isUnderline, modifiedAt = System.currentTimeMillis()))
+                    }
+
+                    VerticalBarDivider()
+
+                    StyleToggleIcon(LucideIcons.AlignLeft, item.alignment == TextAlignment.START) {
+                        onUpdate(item.copy(alignment = TextAlignment.START, modifiedAt = System.currentTimeMillis()))
+                    }
+                    StyleToggleIcon(LucideIcons.AlignCenter, item.alignment == TextAlignment.CENTER) {
+                        onUpdate(item.copy(alignment = TextAlignment.CENTER, modifiedAt = System.currentTimeMillis()))
+                    }
+                    StyleToggleIcon(LucideIcons.AlignRight, item.alignment == TextAlignment.END) {
+                        onUpdate(item.copy(alignment = TextAlignment.END, modifiedAt = System.currentTimeMillis()))
+                    }
+                }
+
+                // Row 2: Text Colors, Fill Swatch, Quick Actions & Done
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    TextQuickSwatches.forEach { argb ->
+                        val selected = item.textColorArgb == argb
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Color(argb))
+                                .border(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) colors.accentBlue else Color.White.copy(alpha = 0.45f),
+                                    shape = CircleShape,
+                                )
+                                .clickable {
+                                    onUpdate(item.copy(textColorArgb = argb, modifiedAt = System.currentTimeMillis()))
+                                },
+                        )
+                    }
+                    // Full text color wheel toggle
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (activeColorPopover == "text") colors.drawerSelectedItemBg else colors.surfaceBar)
+                            .border(
+                                1.dp,
+                                if (activeColorPopover == "text") colors.accentBlue else colors.pillBorder,
+                                RoundedCornerShape(8.dp),
                             )
+                            .clickable { activeColorPopover = if (activeColorPopover == "text") null else "text" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            LucideIcons.Palette,
+                            tr("Text Color"),
+                            tint = if (activeColorPopover == "text") colors.accentBlue else colors.iconPrimary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+
+                    // Fill Color swatch toggle
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(
+                                if (AndroidColor.alpha(item.backgroundColorArgb) > 0) {
+                                    Color(item.backgroundColorArgb)
+                                } else {
+                                    colors.surfaceBar
+                                },
+                            )
+                            .border(
+                                width = if (activeColorPopover == "fill") 1.5.dp else 1.dp,
+                                color = if (activeColorPopover == "fill") colors.accentBlue else colors.pillBorder,
+                                shape = RoundedCornerShape(7.dp),
+                            )
+                            .clickable { activeColorPopover = if (activeColorPopover == "fill") null else "fill" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (AndroidColor.alpha(item.backgroundColorArgb) == 0) {
+                            Canvas(modifier = Modifier.size(16.dp)) {
+                                drawLine(Color(0xFFFF6B63), Offset(0f, size.height), Offset(size.width, 0f), strokeWidth = 2.2f)
+                            }
                         }
                     }
 
-                    // Font Size (- / + stepper)
-                    StepperControlRow(
-                        label = "Font Size",
-                        valueText = "${item.fontSizeSp.toInt()}",
-                        onDecrement = {
-                            onUpdate(item.copy(fontSizeSp = (item.fontSizeSp - 2f).coerceAtLeast(10f)))
-                        },
-                        onIncrement = {
-                            onUpdate(item.copy(fontSizeSp = (item.fontSizeSp + 2f).coerceAtMost(64f)))
-                        },
-                    )
+                    VerticalBarDivider()
 
-                    // Line Spacing (- / + stepper)
-                    StepperControlRow(
-                        label = "Line Spacing",
-                        valueText = String.format(Locale.US, "%.1fx", item.lineSpacingMult),
-                        onDecrement = {
-                            onUpdate(item.copy(lineSpacingMult = (item.lineSpacingMult - 0.1f).coerceAtLeast(0.8f)))
-                        },
-                        onIncrement = {
-                            onUpdate(item.copy(lineSpacingMult = (item.lineSpacingMult + 0.1f).coerceAtMost(2.5f)))
-                        },
-                    )
+                    StyleToggleIcon(LucideIcons.Type, isInlineEditing, onClick = onToggleInlineEdit)
 
-                    HorizontalDivider(color = colors.popoverDivider)
-
-                    // Bold / Italic / Underline + Alignment
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    IconButton(onClick = onCut, modifier = Modifier.size(30.dp)) {
+                        Icon(LucideIcons.Scissors, tr("Cut"), tint = colors.iconPrimary, modifier = Modifier.size(16.dp))
+                    }
+                    IconButton(onClick = onDuplicate, modifier = Modifier.size(30.dp)) {
+                        Icon(LucideIcons.Copy, tr("Duplicate"), tint = colors.iconPrimary, modifier = Modifier.size(16.dp))
+                    }
+                    IconButton(
+                        onClick = { onUpdate(item.copy(isLocked = !item.isLocked)) },
+                        modifier = Modifier.size(30.dp),
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            StyleToggleIcon(Icons.Default.FormatBold, item.isBold) {
-                                onUpdate(item.copy(isBold = !item.isBold))
-                            }
-                            StyleToggleIcon(Icons.Default.FormatItalic, item.isItalic) {
-                                onUpdate(item.copy(isItalic = !item.isItalic))
-                            }
-                            StyleToggleIcon(Icons.Default.FormatUnderlined, item.isUnderline) {
-                                onUpdate(item.copy(isUnderline = !item.isUnderline))
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            StyleToggleIcon(Icons.AutoMirrored.Filled.FormatAlignLeft, item.alignment == TextAlignment.START) {
-                                onUpdate(item.copy(alignment = TextAlignment.START))
-                            }
-                            StyleToggleIcon(Icons.Default.FormatAlignCenter, item.alignment == TextAlignment.CENTER) {
-                                onUpdate(item.copy(alignment = TextAlignment.CENTER))
-                            }
-                            StyleToggleIcon(Icons.AutoMirrored.Filled.FormatAlignRight, item.alignment == TextAlignment.END) {
-                                onUpdate(item.copy(alignment = TextAlignment.END))
-                            }
-                        }
+                        Icon(
+                            imageVector = if (item.isLocked) LucideIcons.Lock else LucideIcons.Unlock,
+                            contentDescription = if (item.isLocked) tr("Unlock") else tr("Lock"),
+                            tint = if (item.isLocked) colors.accentBlue else colors.iconPrimary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
+                        Icon(LucideIcons.Trash2, tr("Delete"), tint = Color(0xFFFF6B63), modifier = Modifier.size(16.dp))
+                    }
+
+                    Spacer(modifier = Modifier.width(2.dp))
+
+                    Button(
+                        onClick = onDone,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier.height(30.dp),
+                    ) {
+                        Icon(LucideIcons.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(tr("Done"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                     }
                 }
             }
@@ -345,40 +520,44 @@ fun TextBoxFloatingBar(
 }
 
 /**
- * Floating Table Action Bar above a selected Table (Section 10):
- * "Move & select all" hint, Color Swatches, Text Style (Aa), Rows & Columns (-/+) editor,
- * Cut, Copy/Duplicate, Delete, and More (... -> Resize to Fit Content, Lock).
+ * Unified Bottom Table Formatting & Structure Bar docked above the soft keyboard for inline on-document Table editing.
+ * Features Font dropdown, Font Size, dynamic Row/Column steppers, Header/Text colors, Next Cell navigation, Fit, and actions.
  */
 @Composable
-fun TableFloatingBar(
+fun InlineTableFormattingBottomBar(
     table: TableItem,
+    activeCell: Pair<Int, Int>?,
     showMoveTooltip: Boolean,
     onUpdate: (TableItem) -> Unit,
+    onFontChanged: (String) -> Unit,
     onUpdateDimensions: (rows: Int, cols: Int) -> Unit,
     onResizeToFitContent: () -> Unit,
-    onEditCells: () -> Unit,
+    onNextCell: () -> Unit,
     onCut: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
+    onDone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = NoteinTheme.colors
-    var activeSubPopover by remember(table.id) { mutableStateOf<String?>(null) } // "color" | "style" | "dims" | null
-    var showMoreMenu by remember(table.id) { mutableStateOf(false) }
+    var activeColorPopover by remember(table.id) { mutableStateOf<String?>(null) } // "header" | "text" | null
 
     Column(
-        modifier = modifier,
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (showMoveTooltip) {
+        if (showMoveTooltip && activeCell == null) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = colors.accentBlue,
                 shadowElevation = 4.dp,
             ) {
                 Text(
-                    text = tr("Move & select all · Drag top-left handle"),
+                    text = tr("Tap any cell to edit · Drag top-left handle to move"),
                     fontSize = 11.sp,
                     color = Color.White,
                     fontWeight = FontWeight.Medium,
@@ -387,169 +566,189 @@ fun TableFloatingBar(
             }
         }
 
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = colors.surfacePopover,
-            border = BorderStroke(1.dp, colors.pillBorder),
-            shadowElevation = 10.dp,
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                // Header Fill Color Swatch
-                Box(
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(Color(table.headerColorArgb))
-                        .border(
-                            width = if (activeSubPopover == "color") 2.dp else 1.dp,
-                            color = if (activeSubPopover == "color") colors.accentBlue else Color.White.copy(alpha = 0.5f),
-                            shape = CircleShape,
-                        )
-                        .clickable { activeSubPopover = if (activeSubPopover == "color") null else "color" },
-                )
-
-                // Text Style (Aa)
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (activeSubPopover == "style") colors.drawerSelectedItemBg else Color.Transparent)
-                        .clickable { activeSubPopover = if (activeSubPopover == "style") null else "style" }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        "Aa",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (activeSubPopover == "style") colors.accentBlue else colors.textPrimary,
-                    )
-                }
-
-                // Rows & Columns Editor toggle
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (activeSubPopover == "dims") colors.drawerSelectedItemBg else Color.Transparent)
-                        .clickable { activeSubPopover = if (activeSubPopover == "dims") null else "dims" }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Icon(
-                            Icons.Default.GridOn,
-                            "Rows & Columns",
-                            tint = if (activeSubPopover == "dims") colors.accentBlue else colors.iconPrimary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text("${table.rows}×${table.cols}", fontSize = 11.sp, color = colors.textPrimary)
-                    }
-                }
-
-                VerticalBarDivider()
-
-                IconButton(onClick = onEditCells, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.Edit, "Edit cells", tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
-                }
-                IconButton(onClick = onCut, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.ContentCut, "Cut", tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
-                }
-                IconButton(onClick = onDuplicate, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.ContentCopy, "Copy", tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
-                }
-                IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.Delete, "Delete", tint = Color(0xFFFF6B63), modifier = Modifier.size(17.dp))
-                }
-                Box {
-                    IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Default.MoreHoriz, "More", tint = colors.iconPrimary, modifier = Modifier.size(18.dp))
-                    }
-                    DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text(tr("Resize to Fit Content")) },
-                            onClick = {
-                                showMoreMenu = false
-                                onResizeToFitContent()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (table.isLocked) "Unlock" else "Lock") },
-                            leadingIcon = { Icon(if (table.isLocked) Icons.Default.LockOpen else Icons.Default.Lock, null) },
-                            onClick = {
-                                showMoreMenu = false
-                                onUpdate(table.copy(isLocked = !table.isLocked))
-                            },
-                        )
-                    }
-                }
-            }
-        }
-
-        if (activeSubPopover == "color") {
+        if (activeColorPopover == "header") {
             FillColorPopover(
                 currentColorArgb = table.headerColorArgb,
                 onSelectColor = { argb -> onUpdate(table.copy(headerColorArgb = argb)) },
             )
-        }
-
-        if (activeSubPopover == "style") {
+        } else if (activeColorPopover == "text") {
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = colors.surfacePopover,
                 border = BorderStroke(1.dp, colors.pillBorder),
                 shadowElevation = 10.dp,
-                modifier = Modifier.width(240.dp),
+                modifier = Modifier.width(292.dp),
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    StepperControlRow(
-                        label = "Font Size",
+                UnifiedColorOpacityPicker(
+                    presetColors = InkColorPalette.PEN_COLORS,
+                    selectedColorArgb = table.textColorArgb,
+                    onSelectColor = { argb -> onUpdate(table.copy(textColorArgb = argb)) },
+                    title = "Text Color",
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+            color = colors.surfacePopover,
+            border = BorderStroke(1.dp, colors.pillBorder),
+            shadowElevation = 14.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                // Row 1: Font dropdown, Font size, Rows stepper, Cols stepper
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (activeCell != null) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.drawerSelectedItemBg,
+                            modifier = Modifier.height(30.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                            ) {
+                                Text(
+                                    text = "R${activeCell.first + 1}·C${activeCell.second + 1}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.accentBlue,
+                                )
+                            }
+                        }
+                    }
+
+                    FontPickerDropdown(
+                        selectedFamily = table.fontFamily,
+                        onSelectFamily = { fam ->
+                            onFontChanged(fam)
+                            onUpdate(table.copy(fontFamily = fam))
+                        },
+                    )
+
+                    CompactInlineStepper(
                         valueText = "${table.fontSizeSp.toInt()}",
                         onDecrement = { onUpdate(table.copy(fontSizeSp = (table.fontSizeSp - 2f).coerceAtLeast(10f))) },
                         onIncrement = { onUpdate(table.copy(fontSizeSp = (table.fontSizeSp + 2f).coerceAtMost(36f))) },
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextQuickSwatches.forEach { argb ->
-                            Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(argb))
-                                    .border(
-                                        if (table.textColorArgb == argb) 2.dp else 1.dp,
-                                        if (table.textColorArgb == argb) colors.accentBlue else Color.Gray,
-                                        CircleShape,
-                                    )
-                                    .clickable { onUpdate(table.copy(textColorArgb = argb)) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
 
-        if (activeSubPopover == "dims") {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = colors.surfacePopover,
-                border = BorderStroke(1.dp, colors.pillBorder),
-                shadowElevation = 10.dp,
-                modifier = Modifier.width(240.dp),
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(tr("Rows & Columns"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                    StepperControlRow(
-                        label = "Rows",
+                    CompactInlineStepper(
                         valueText = "${table.rows}",
+                        leadingIcon = LucideIcons.Rows2,
                         onDecrement = { if (table.rows > 1) onUpdateDimensions(table.rows - 1, table.cols) },
                         onIncrement = { if (table.rows < 16) onUpdateDimensions(table.rows + 1, table.cols) },
                     )
-                    StepperControlRow(
-                        label = "Columns",
+
+                    CompactInlineStepper(
                         valueText = "${table.cols}",
+                        leadingIcon = LucideIcons.Columns2,
                         onDecrement = { if (table.cols > 1) onUpdateDimensions(table.rows, table.cols - 1) },
                         onIncrement = { if (table.cols < 12) onUpdateDimensions(table.rows, table.cols + 1) },
                     )
+                }
+
+                // Row 2: Header & Text Color, Next Cell, Fit Content, Cut, Duplicate, Lock, Delete, Done
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    // Header Fill Color Swatch
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color(table.headerColorArgb))
+                            .border(
+                                width = if (activeColorPopover == "header") 2.dp else 1.dp,
+                                color = if (activeColorPopover == "header") colors.accentBlue else colors.pillBorder,
+                                shape = RoundedCornerShape(7.dp),
+                            )
+                            .clickable { activeColorPopover = if (activeColorPopover == "header") null else "header" },
+                    )
+
+                    // Text Color Swatch
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Color(table.textColorArgb))
+                            .border(
+                                width = if (activeColorPopover == "text") 2.dp else 1.dp,
+                                color = if (activeColorPopover == "text") colors.accentBlue else Color.White.copy(alpha = 0.45f),
+                                shape = CircleShape,
+                            )
+                            .clickable { activeColorPopover = if (activeColorPopover == "text") null else "text" },
+                    )
+
+                    VerticalBarDivider()
+
+                    // Next Cell quick button
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = colors.surfaceBar,
+                        border = BorderStroke(1.dp, colors.pillBorder),
+                        modifier = Modifier
+                            .height(30.dp)
+                            .clickable(onClick = onNextCell),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        ) {
+                            Text(tr("Next Cell"), fontSize = 11.sp, color = colors.textPrimary, fontWeight = FontWeight.Medium)
+                            Icon(LucideIcons.ChevronRight, null, tint = colors.accentBlue, modifier = Modifier.size(14.dp))
+                        }
+                    }
+
+                    IconButton(onClick = onResizeToFitContent, modifier = Modifier.size(30.dp)) {
+                        Icon(LucideIcons.Maximize2, tr("Resize to Fit Content"), tint = colors.iconPrimary, modifier = Modifier.size(16.dp))
+                    }
+                    IconButton(onClick = onCut, modifier = Modifier.size(30.dp)) {
+                        Icon(LucideIcons.Scissors, tr("Cut"), tint = colors.iconPrimary, modifier = Modifier.size(16.dp))
+                    }
+                    IconButton(onClick = onDuplicate, modifier = Modifier.size(30.dp)) {
+                        Icon(LucideIcons.Copy, tr("Duplicate"), tint = colors.iconPrimary, modifier = Modifier.size(16.dp))
+                    }
+                    IconButton(
+                        onClick = { onUpdate(table.copy(isLocked = !table.isLocked)) },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (table.isLocked) LucideIcons.Lock else LucideIcons.Unlock,
+                            contentDescription = if (table.isLocked) tr("Unlock") else tr("Lock"),
+                            tint = if (table.isLocked) colors.accentBlue else colors.iconPrimary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
+                        Icon(LucideIcons.Trash2, tr("Delete"), tint = Color(0xFFFF6B63), modifier = Modifier.size(16.dp))
+                    }
+
+                    Button(
+                        onClick = onDone,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier.height(30.dp),
+                    ) {
+                        Icon(LucideIcons.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(tr("Done"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    }
                 }
             }
         }
@@ -557,7 +756,7 @@ fun TableFloatingBar(
 }
 
 /**
- * Floating Action Bar above a selected Image (Crop, Duplicate, Cut, Copy, Lock, Delete, More:
+ * Floating Action Bar anchored near a selected Image (Crop, Duplicate, Cut, Copy, Lock, Delete, More:
  * Reset Aspect Ratio, Flip Horizontal, Flip Vertical, Save as Sticker, Save to Album).
  */
 @Composable
@@ -595,35 +794,37 @@ fun ImageFloatingBar(
                 TextButton(
                     onClick = onCrop,
                     modifier = Modifier.height(32.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 ) {
+                    Icon(LucideIcons.Crop, null, tint = colors.accentBlue, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(tr("Crop"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.accentBlue)
                 }
                 VerticalBarDivider()
             }
             IconButton(onClick = onDuplicate, modifier = Modifier.size(30.dp)) {
-                Icon(Icons.Default.Add, "Duplicate", tint = colors.iconPrimary, modifier = Modifier.size(18.dp))
+                Icon(LucideIcons.Plus, tr("Duplicate"), tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
             }
             IconButton(onClick = onCut, modifier = Modifier.size(30.dp)) {
-                Icon(Icons.Default.ContentCut, "Cut", tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
+                Icon(LucideIcons.Scissors, tr("Cut"), tint = colors.iconPrimary, modifier = Modifier.size(16.dp))
             }
             IconButton(onClick = onCopy, modifier = Modifier.size(30.dp)) {
-                Icon(Icons.Default.ContentCopy, "Copy", tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
+                Icon(LucideIcons.Copy, tr("Copy"), tint = colors.iconPrimary, modifier = Modifier.size(16.dp))
             }
             IconButton(onClick = onToggleLock, modifier = Modifier.size(30.dp)) {
                 Icon(
-                    imageVector = if (image.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                    contentDescription = if (image.isLocked) "Unlock" else "Lock",
+                    imageVector = if (image.isLocked) LucideIcons.Lock else LucideIcons.Unlock,
+                    contentDescription = if (image.isLocked) tr("Unlock") else tr("Lock"),
                     tint = if (image.isLocked) colors.accentBlue else colors.iconPrimary,
-                    modifier = Modifier.size(17.dp),
+                    modifier = Modifier.size(16.dp),
                 )
             }
             IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
-                Icon(Icons.Default.Delete, "Delete", tint = Color(0xFFFF6B63), modifier = Modifier.size(17.dp))
+                Icon(LucideIcons.Trash2, tr("Delete"), tint = Color(0xFFFF6B63), modifier = Modifier.size(16.dp))
             }
             Box {
                 IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.MoreHoriz, "More", tint = colors.iconPrimary, modifier = Modifier.size(18.dp))
+                    Icon(LucideIcons.Ellipsis, tr("More"), tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
                 }
                 DropdownMenu(
                     expanded = showMoreMenu,
@@ -714,28 +915,28 @@ fun LassoFloatingBar(
                 )
                 VerticalBarDivider()
                 IconButton(onClick = onDuplicate, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.Add, "Duplicate", tint = colors.iconPrimary, modifier = Modifier.size(18.dp))
+                    Icon(LucideIcons.Plus, tr("Duplicate"), tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
                 }
                 IconButton(onClick = onCopy, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.ContentCopy, "Copy", tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
+                    Icon(LucideIcons.Copy, tr("Copy"), tint = colors.iconPrimary, modifier = Modifier.size(16.dp))
                 }
                 IconButton(onClick = onCut, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.ContentCut, "Cut", tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
+                    Icon(LucideIcons.Scissors, tr("Cut"), tint = colors.iconPrimary, modifier = Modifier.size(16.dp))
                 }
                 TextButton(
                     onClick = onSaveAsSticker,
                     modifier = Modifier.height(30.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                 ) {
                     Text(tr("Sticker"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = colors.accentBlue)
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.Delete, "Delete", tint = Color(0xFFFF6B63), modifier = Modifier.size(17.dp))
+                    Icon(LucideIcons.Trash2, tr("Delete"), tint = Color(0xFFFF6B63), modifier = Modifier.size(16.dp))
                 }
                 TextButton(
                     onClick = onClear,
                     modifier = Modifier.height(30.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                 ) {
                     Text(tr("Done"), fontSize = 11.sp, color = colors.textSecondary)
                 }
@@ -751,7 +952,7 @@ fun LassoFloatingBar(
                 modifier = Modifier.width(292.dp),
             ) {
                 UnifiedColorOpacityPicker(
-                    presetColors = com.fossnotes.core.designsystem.InkColorPalette.PEN_COLORS,
+                    presetColors = InkColorPalette.PEN_COLORS,
                     selectedColorArgb = lastPickedColor,
                     customColors = customColors,
                     onSelectColor = { c ->

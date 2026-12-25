@@ -188,6 +188,7 @@ data class TableItem(
     val borderColorArgb: Int = 0xFF7B8794.toInt(),
     val textColorArgb: Int = 0xFF1A1C1E.toInt(),
     val fontSizeSp: Float = 16f,
+    val fontFamily: String = "sans-serif",
     val isLocked: Boolean = false,
     val createdAt: Long = 0L,
 )
@@ -265,6 +266,16 @@ data class DocumentSummary(
     val highlights: List<String> = emptyList(),
     val keyTerms: List<String> = emptyList(),
     val generatedAt: Long = 0L,
+)
+
+@Serializable
+data class AiChatMessage(
+    val id: String,
+    val noteId: String,
+    val role: String, // "user" or "assistant"
+    val content: String,
+    val contextLabel: String = "",
+    val createdAt: Long = 0L,
 )
 
 @Serializable

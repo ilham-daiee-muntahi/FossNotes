@@ -15,7 +15,7 @@ class ViewportController(
     val pageGapPx: Float = 32f,
     val horizontalPaddingPx: Float = 24f,
     val minZoom: Float = 0.25f,
-    val maxZoom: Float = 8.0f,
+    val maxZoom: Float = 10.0f,
 ) {
     var viewWidth: Float = 1080f
         private set
@@ -57,6 +57,9 @@ class ViewportController(
         isVerticalScroll = firstSpec?.isVerticalScroll == true
         isUnbounded = (unbounded || firstSpec?.isUnbounded == true) && !isVerticalScroll
         recomputeLayout()
+        if (viewWidth > 0f && viewHeight > 0f) {
+            clampOffsets()
+        }
     }
 
     fun getPageList(): List<PageModel> = pages

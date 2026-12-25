@@ -27,15 +27,23 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -73,6 +81,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -90,6 +99,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -106,6 +116,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -117,11 +128,15 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.fossnotes.core.designsystem.InkColorPalette
+import com.fossnotes.core.designsystem.LucideIcons
+import com.fossnotes.core.designsystem.NoteinTheme
+import com.fossnotes.core.model.AiChatMessage
 import com.fossnotes.core.model.AudioAttachment
 import com.fossnotes.core.model.ExportFormat
 import com.fossnotes.core.model.ExportOptions
@@ -492,116 +507,97 @@ fun TableCellEditorDialog(
 fun StickerPickerDialog(
     customStickers: List<com.fossnotes.core.model.CustomSticker> = emptyList(),
     onDismiss: () -> Unit,
-    onPick: (String) -> Unit,
+    onPick: (String) -> Unit = {},
     onPickCustomSticker: (com.fossnotes.core.model.CustomSticker) -> Unit = {},
     onRenameCustomSticker: (com.fossnotes.core.model.CustomSticker, String) -> Unit = { _, _ -> },
     onDeleteCustomSticker: (com.fossnotes.core.model.CustomSticker) -> Unit = {},
 ) {
-    val emojiStickers = listOf(
-        "⭐", "🔥", "✅", "❗", "❓", "💡", "📌", "📎",
-        "🧠", "🧬", "🫀", "🦴", "🧪", "📐", "📊", "📚",
-        "➡️", "⬆️", "⬇️", "🔄", "⚠️", "🎯", "🏆", "🔖",
-    )
-    var selectedTab by remember { mutableIntStateOf(if (customStickers.isNotEmpty()) 0 else 1) }
+    val colors = NoteinTheme.colors
     var managingSticker by remember { mutableStateOf<com.fossnotes.core.model.CustomSticker?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(tr("Sticker Library")) },
+        containerColor = colors.surfacePopover,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textPrimary,
+        title = { Text(tr("My Stickers") + " (${customStickers.size})", fontWeight = FontWeight.SemiBold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                TabRow(selectedTabIndex = selectedTab) {
-                    Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("My Stickers (${customStickers.size})") })
-                    Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text(tr("Emoji")) })
-                }
-                if (selectedTab == 0) {
-                    if (customStickers.isEmpty()) {
+                if (customStickers.isEmpty()) {
+                    Text(
+                        text = tr("No custom stickers yet. Crop an image, select ink with Lasso, or capture a region and choose \"Save as Sticker\"."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 300.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Text(
-                            text = "No custom stickers yet. Crop an image, select ink with Lasso, or capture a region and choose \"Save as Sticker\"!",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 12.dp),
+                            tr("Tap to insert · Long-press to rename or delete"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
                         )
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .heightIn(max = 280.dp)
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                tr("Tap to insert · Long-press to rename or delete"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                customStickers.forEach { sticker ->
-                                    var bmp by remember(sticker.filePath) { mutableStateOf<Bitmap?>(null) }
-                                    LaunchedEffect(sticker.filePath) {
-                                        bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                            runCatching {
-                                                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
-                                                android.graphics.BitmapFactory.decodeFile(sticker.filePath, opts)
-                                            }.getOrNull()
-                                        }
-                                    }
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier.width(68.dp),
-                                    ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            tonalElevation = 2.dp,
-                                            modifier = Modifier
-                                                .size(64.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .combinedClickable(
-                                                    onClick = { onPickCustomSticker(sticker) },
-                                                    onLongClick = { managingSticker = sticker },
-                                                ),
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(4.dp)) {
-                                                val img = bmp
-                                                if (img != null) {
-                                                    Image(
-                                                        bitmap = img.asImageBitmap(),
-                                                        contentDescription = sticker.name,
-                                                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                                                        modifier = Modifier.size(56.dp),
-                                                    )
-                                                } else {
-                                                    Text("🖼", fontSize = 22.sp)
-                                                }
-                                            }
-                                        }
-                                        Text(
-                                            text = sticker.name,
-                                            fontSize = 10.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                            customStickers.forEach { sticker ->
+                                var bmp by remember(sticker.filePath) { mutableStateOf<Bitmap?>(null) }
+                                LaunchedEffect(sticker.filePath) {
+                                    bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        runCatching {
+                                            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
+                                            android.graphics.BitmapFactory.decodeFile(sticker.filePath, opts)
+                                        }.getOrNull()
                                     }
                                 }
-                            }
-                        }
-                    }
-                } else {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
-                    ) {
-                        emojiStickers.forEach { emoji ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                tonalElevation = 2.dp,
-                                modifier = Modifier.size(52.dp).clickable { onPick(emoji) },
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(emoji, fontSize = 26.sp)
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.width(68.dp),
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = colors.surfaceBar,
+                                        border = BorderStroke(1.dp, colors.pillBorder),
+                                        modifier = Modifier
+                                            .size(64.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .combinedClickable(
+                                                onClick = { onPickCustomSticker(sticker) },
+                                                onLongClick = { managingSticker = sticker },
+                                            ),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(4.dp)) {
+                                            val img = bmp
+                                            if (img != null) {
+                                                Image(
+                                                    bitmap = img.asImageBitmap(),
+                                                    contentDescription = sticker.name,
+                                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                                    modifier = Modifier.size(56.dp),
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = com.fossnotes.core.designsystem.LucideIcons.Sticker,
+                                                    contentDescription = sticker.name,
+                                                    tint = colors.textSecondary,
+                                                    modifier = Modifier.size(24.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = sticker.name,
+                                        fontSize = 10.sp,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }
@@ -796,37 +792,344 @@ fun ChangeTemplateDialog(
 @Composable
 fun AdjustMarginsDialog(
     page: PageModel,
+    totalPageCount: Int = 1,
     onDismiss: () -> Unit,
-    onApply: (Float, Float, Float, Float) -> Unit,
+    onApply: (Float, Float, Float, Float, Boolean) -> Unit,
 ) {
-    var left by remember { mutableFloatStateOf(page.marginLeftPx) }
-    var top by remember { mutableFloatStateOf(page.marginTopPx) }
-    var right by remember { mutableFloatStateOf(page.marginRightPx) }
-    var bottom by remember { mutableFloatStateOf(page.marginBottomPx) }
+    val colors = NoteinTheme.colors
+    val maxMargin = 600f
+    var left by remember { mutableFloatStateOf(page.marginLeftPx.coerceIn(0f, maxMargin)) }
+    var top by remember { mutableFloatStateOf(page.marginTopPx.coerceIn(0f, maxMargin)) }
+    var right by remember { mutableFloatStateOf(page.marginRightPx.coerceIn(0f, maxMargin)) }
+    var bottom by remember { mutableFloatStateOf(page.marginBottomPx.coerceIn(0f, maxMargin)) }
+    var applyToAllPages by remember { mutableStateOf(false) }
+    var activeDragEdge by remember { mutableIntStateOf(0) } // 0=none, 1=L, 2=T, 3=R, 4=B
+
+    val (baseW, baseH) = remember(page.id, page.orientation, page.rotation) { page.resolvedSize() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(tr("Adjust Extended Margins")) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Left: ${left.toInt()} px")
-                Slider(value = left, onValueChange = { left = it }, valueRange = 0f..400f)
-                Text("Right: ${right.toInt()} px")
-                Slider(value = right, onValueChange = { right = it }, valueRange = 0f..400f)
-                Text("Top: ${top.toInt()} px")
-                Slider(value = top, onValueChange = { top = it }, valueRange = 0f..400f)
-                Text("Bottom: ${bottom.toInt()} px")
-                Slider(value = bottom, onValueChange = { bottom = it }, valueRange = 0f..400f)
+        containerColor = colors.surfacePopover,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textPrimary,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(tr("Adjust Extended Margins"), fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                TextButton(
+                    onClick = {
+                        left = 0f
+                        top = 0f
+                        right = 0f
+                        bottom = 0f
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(tr("Reset"), color = colors.accentBlue, fontSize = 13.sp)
+                }
             }
         },
-        confirmButton = { Button(onClick = { onApply(left, top, right, bottom) }) { Text(tr("Apply")) } },
-        dismissButton = {
-            Row {
-                TextButton(onClick = { onApply(0f, 0f, 0f, 0f) }) { Text(tr("Reset")) }
-                TextButton(onClick = onDismiss) { Text(tr("Cancel")) }
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Scope toggle: This Page vs All Pages
+                if (totalPageCount > 1) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.canvasBg)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val scopeOptions = listOf(tr("This Page") to false, tr("All Pages") to true)
+                        scopeOptions.forEach { (label, all) ->
+                            val selected = applyToAllPages == all
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) colors.accentBlue else Color.Transparent)
+                                    .clickable { applyToAllPages = all }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) Color.White else colors.textSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Interactive Visual Page Margin Preview (drag any of the 4 edge handles!)
+                Text(
+                    text = tr("Drag edges or adjust sliders to extend note margins"),
+                    fontSize = 11.5.sp,
+                    color = colors.textSecondary,
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(210.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.canvasBg)
+                        .border(1.dp, colors.pillBorder, RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(14.dp)
+                            .pointerInput(baseW, baseH) {
+                                val maxTotalW = baseW + maxMargin * 2f
+                                val maxTotalH = baseH + maxMargin * 2f
+                                val scaleRef = minOf(size.width / maxTotalW, size.height / maxTotalH).coerceAtLeast(0.01f)
+                                val cx = size.width * 0.5f
+                                val cy = size.height * 0.5f
+
+                                fun currentOuterRect(): androidx.compose.ui.geometry.Rect {
+                                    val totW = (baseW + left + right) * scaleRef
+                                    val totH = (baseH + top + bottom) * scaleRef
+                                    return androidx.compose.ui.geometry.Rect(
+                                        cx - totW * 0.5f,
+                                        cy - totH * 0.5f,
+                                        cx + totW * 0.5f,
+                                        cy + totH * 0.5f,
+                                    )
+                                }
+
+                                detectDragGestures(
+                                    onDragStart = { offset ->
+                                        val r = currentOuterRect()
+                                        val candidates = listOf(
+                                            1 to kotlin.math.hypot((offset.x - r.left).toDouble(), (offset.y - r.center.y).toDouble()),
+                                            2 to kotlin.math.hypot((offset.x - r.center.x).toDouble(), (offset.y - r.top).toDouble()),
+                                            3 to kotlin.math.hypot((offset.x - r.right).toDouble(), (offset.y - r.center.y).toDouble()),
+                                            4 to kotlin.math.hypot((offset.x - r.center.x).toDouble(), (offset.y - r.bottom).toDouble()),
+                                        )
+                                        val best = candidates.minByOrNull { it.second }
+                                        activeDragEdge = if (best != null && best.second <= 72.0) best.first else 0
+                                    },
+                                    onDragEnd = { activeDragEdge = 0 },
+                                    onDragCancel = { activeDragEdge = 0 },
+                                    onDrag = { change, dragAmount ->
+                                        if (activeDragEdge != 0) {
+                                            change.consume()
+                                            val pxScale = (1f / scaleRef) * 1.4f
+                                            when (activeDragEdge) {
+                                                1 -> left = (left - dragAmount.x * pxScale).coerceIn(0f, maxMargin)
+                                                2 -> top = (top - dragAmount.y * pxScale).coerceIn(0f, maxMargin)
+                                                3 -> right = (right + dragAmount.x * pxScale).coerceIn(0f, maxMargin)
+                                                4 -> bottom = (bottom + dragAmount.y * pxScale).coerceIn(0f, maxMargin)
+                                            }
+                                        }
+                                    },
+                                )
+                            },
+                    ) {
+                        val maxTotalW = baseW + maxMargin * 2f
+                        val maxTotalH = baseH + maxMargin * 2f
+                        val scale = minOf(size.width / maxTotalW, size.height / maxTotalH).coerceAtLeast(0.01f)
+                        val cx = size.width * 0.5f
+                        val cy = size.height * 0.5f
+
+                        val totW = (baseW + left + right) * scale
+                        val totH = (baseH + top + bottom) * scale
+                        val outerL = cx - totW * 0.5f
+                        val outerT = cy - totH * 0.5f
+
+                        val innerL = outerL + left * scale
+                        val innerT = outerT + top * scale
+                        val innerW = baseW * scale
+                        val innerH = baseH * scale
+
+                        // Extended margin outer canvas fill
+                        drawRoundRect(
+                            color = Color(0xFF3E7BFA).copy(alpha = 0.22f),
+                            topLeft = Offset(outerL, outerT),
+                            size = Size(totW, totH),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f),
+                        )
+                        drawRoundRect(
+                            color = Color(0xFF3E7BFA).copy(alpha = 0.85f),
+                            topLeft = Offset(outerL, outerT),
+                            size = Size(totW, totH),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.2f),
+                        )
+
+                        // Original inner page card
+                        drawRect(
+                            color = Color(0xFFFDFDFD),
+                            topLeft = Offset(innerL, innerT),
+                            size = Size(innerW, innerH),
+                        )
+                        // Subtle simulated document lines inside inner page
+                        val lineCount = 5
+                        val linePadX = innerW * 0.16f
+                        for (i in 1..lineCount) {
+                            val ly = innerT + innerH * (i / (lineCount + 1f))
+                            val endFrac = if (i == lineCount) 0.65f else 0.84f
+                            drawLine(
+                                color = Color(0xFFCBD5E1),
+                                start = Offset(innerL + linePadX, ly),
+                                end = Offset(innerL + innerW * endFrac, ly),
+                                strokeWidth = 2.2f,
+                            )
+                        }
+                        // Dashed inner page boundary
+                        drawRect(
+                            color = Color(0xFF64748B),
+                            topLeft = Offset(innerL, innerT),
+                            size = Size(innerW, innerH),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                width = 1.6f,
+                                pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6f, 5f)),
+                            ),
+                        )
+
+                        // 4 Draggable Edge Pill Handles
+                        fun drawEdgeHandle(hx: Float, hy: Float, horizontal: Boolean, edgeId: Int) {
+                            val isActive = activeDragEdge == edgeId
+                            val hw = if (horizontal) 26f else 11f
+                            val hh = if (horizontal) 11f else 26f
+                            drawRoundRect(
+                                color = if (isActive) Color(0xFF60A5FA) else Color(0xFF3E7BFA),
+                                topLeft = Offset(hx - hw * 0.5f, hy - hh * 0.5f),
+                                size = Size(hw, hh),
+                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f),
+                            )
+                            drawRoundRect(
+                                color = Color.White,
+                                topLeft = Offset(hx - hw * 0.5f, hy - hh * 0.5f),
+                                size = Size(hw, hh),
+                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f),
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.8f),
+                            )
+                        }
+                        drawEdgeHandle(outerL, outerT + totH * 0.5f, horizontal = false, edgeId = 1)
+                        drawEdgeHandle(outerL + totW * 0.5f, outerT, horizontal = true, edgeId = 2)
+                        drawEdgeHandle(outerL + totW, outerT + totH * 0.5f, horizontal = false, edgeId = 3)
+                        drawEdgeHandle(outerL + totW * 0.5f, outerT + totH, horizontal = true, edgeId = 4)
+                    }
+
+                    // Live numeric edge badges pinned cleanly at the 4 box sides
+                    Text(
+                        text = "T: ${top.toInt()}",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (top > 0f) colors.accentBlue else colors.textMuted,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 3.dp),
+                    )
+                    Text(
+                        text = "B: ${bottom.toInt()}",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (bottom > 0f) colors.accentBlue else colors.textMuted,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp),
+                    )
+                    Text(
+                        text = "L: ${left.toInt()}",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (left > 0f) colors.accentBlue else colors.textMuted,
+                        modifier = Modifier.align(Alignment.CenterStart).padding(start = 6.dp),
+                    )
+                    Text(
+                        text = "R: ${right.toInt()}",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (right > 0f) colors.accentBlue else colors.textMuted,
+                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 6.dp),
+                    )
+                }
+
+                // Quick margin presets
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val presets = listOf(
+                        tr("Right +240") to floatArrayOf(0f, 0f, 240f, 0f),
+                        tr("Bottom +240") to floatArrayOf(0f, 0f, 0f, 240f),
+                        tr("Sides +160") to floatArrayOf(160f, 0f, 160f, 0f),
+                        tr("All +160") to floatArrayOf(160f, 160f, 160f, 160f),
+                    )
+                    presets.forEach { (label, vals) ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.surfaceBar,
+                            border = BorderStroke(1.dp, colors.pillBorder),
+                            modifier = Modifier.clickable {
+                                left = vals[0]
+                                top = vals[1]
+                                right = vals[2]
+                                bottom = vals[3]
+                            },
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 11.sp,
+                                color = colors.textPrimary,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Precision Sliders (2-way synced with visual preview)
+                MarginSliderRow(label = tr("Left"), value = left, maxMargin = maxMargin, onValueChange = { left = it })
+                MarginSliderRow(label = tr("Right"), value = right, maxMargin = maxMargin, onValueChange = { right = it })
+                MarginSliderRow(label = tr("Top"), value = top, maxMargin = maxMargin, onValueChange = { top = it })
+                MarginSliderRow(label = tr("Bottom"), value = bottom, maxMargin = maxMargin, onValueChange = { bottom = it })
             }
+        },
+        confirmButton = {
+            Button(onClick = { onApply(left, top, right, bottom, applyToAllPages) }) {
+                Text(tr("Apply"))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(tr("Cancel")) }
         },
     )
+}
+
+@Composable
+private fun MarginSliderRow(
+    label: String,
+    value: Float,
+    maxMargin: Float,
+    onValueChange: (Float) -> Unit,
+) {
+    val colors = NoteinTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(label, fontSize = 12.5.sp, color = colors.textSecondary)
+            Text("${value.toInt()} px", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary)
+        }
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = 0f..maxMargin,
+            modifier = Modifier.height(30.dp),
+        )
+    }
 }
 
 /**
@@ -988,7 +1291,8 @@ fun WordStudyPopupDialog(
 }
 
 /**
- * AI Assistant Sheet: Circle to Ask (Extract / Explain / Solve) + Document Summary.
+ * Multi-Turn AI Assistant Sheet with persisted per-note chat history, full Markdown rendering,
+ * Circle-to-Ask / Current-Page context attachments, quick prompt chips, and Document Summary tab.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -996,103 +1300,539 @@ fun AiAssistantSheet(
     state: EditorUiState,
     initialTab: Int = 0,
     onDismiss: () -> Unit,
-    onRunCircleAction: (String, String) -> Unit,
+    onSendMessage: (String) -> Unit,
+    onAttachCurrentPage: () -> Unit,
+    onClearAttachment: () -> Unit,
+    onClearChatHistory: () -> Unit,
     onGenerateSummary: () -> Unit,
+    onCopiedMessage: () -> Unit = {},
     onInsertAnswerAsTextBox: (String) -> Unit,
 ) {
+    val colors = NoteinTheme.colors
+    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var tabIndex by remember { mutableIntStateOf(initialTab) }
-    var customQuestion by remember { mutableStateOf("") }
+    var draftPrompt by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    LaunchedEffect(state.aiChatMessages.size, state.aiChatSending, tabIndex) {
+        if (tabIndex == 0) {
+            val totalItems = state.aiChatMessages.size + (if (state.aiChatSending) 1 else 0)
+            if (totalItems > 0) {
+                listState.animateScrollToItem((totalItems - 1).coerceAtLeast(0))
+            }
+        }
+    }
+
+    fun submitDraft() {
+        val text = draftPrompt.trim()
+        if (text.isEmpty() || state.aiChatSending) return
+        draftPrompt = ""
+        onSendMessage(text)
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surfacePopover,
+        dragHandle = null,
+    ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 440.dp, max = 660.dp)
+                .imePadding()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Default.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary)
-                Text(tr("AI Assistant (BYOK)"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            }
-            TabRow(selectedTabIndex = tabIndex) {
-                Tab(selected = tabIndex == 0, onClick = { tabIndex = 0 }, text = { Text(tr("Circle to Ask")) })
-                Tab(selected = tabIndex == 1, onClick = { tabIndex = 1 }, text = { Text(tr("Document Summary")) })
-            }
-
-            if (tabIndex == 0) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+            // Header Row: Bot icon + Title + Chat/Summary switcher + Clear + Close
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    state.aiRegionBitmap?.let { bmp ->
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "Selected region",
-                            modifier = Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(10.dp)),
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(colors.drawerSelectedItemBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(LucideIcons.Bot, null, tint = colors.accentBlue, modifier = Modifier.size(17.dp))
+                    }
+                    Text(
+                        text = tr("AI Chat"),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                    )
+                }
+
+                // Compact Chat / Summary segmented toggle
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.surfaceBar,
+                        border = BorderStroke(1.dp, colors.pillBorder),
+                    ) {
+                        Row(modifier = Modifier.padding(2.dp)) {
+                            listOf(0 to tr("AI Chat"), 1 to tr("Summary")).forEach { (idx, label) ->
+                                val active = tabIndex == idx
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (active) colors.accentBlue else Color.Transparent)
+                                        .clickable { tabIndex = idx }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (active) Color.White else colors.textSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (tabIndex == 0 && state.aiChatMessages.isNotEmpty()) {
+                        IconButton(onClick = onClearChatHistory, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                LucideIcons.Trash2,
+                                contentDescription = tr("Clear Chat"),
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            LucideIcons.X,
+                            contentDescription = tr("Close"),
+                            tint = colors.iconPrimary,
+                            modifier = Modifier.size(17.dp),
                         )
                     }
-                    if (state.aiExtractedText.isNotBlank()) {
-                        Text("OCR Text: ${state.aiExtractedText}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onRunCircleAction("Extract Text", "") }) { Text(tr("Extract Text")) }
-                        Button(onClick = { onRunCircleAction("Explain", "") }) { Text(tr("Explain")) }
-                        Button(onClick = { onRunCircleAction("Solve", "") }) { Text(tr("Solve")) }
-                    }
-                    OutlinedTextField(
-                        value = customQuestion,
-                        onValueChange = { customQuestion = it },
-                        label = { Text(tr("Ask a follow-up question…")) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedButton(
-                        enabled = customQuestion.isNotBlank() && !state.aiLoading,
-                        onClick = { onRunCircleAction("Answer", customQuestion) },
-                    ) { Text(tr("Ask AI")) }
+                }
+            }
 
-                    if (state.aiLoading) {
-                        CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
-                    } else if (state.aiAnswer.isNotBlank()) {
-                        Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(state.aiAnswer, style = MaterialTheme.typography.bodyMedium)
-                                TextButton(onClick = { onInsertAnswerAsTextBox(state.aiAnswer) }) {
-                                    Text(tr("Insert into Page"))
+            HorizontalDivider(color = colors.popoverDivider)
+
+            if (tabIndex == 0) {
+                // Multi-turn Chat Transcript
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
+                    if (state.aiChatMessages.isEmpty() && !state.aiChatSending) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 8.dp, vertical = 18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.drawerSelectedItemBg),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(LucideIcons.Sparkles, null, tint = colors.accentBlue, modifier = Modifier.size(24.dp))
+                            }
+                            Text(
+                                text = tr("Ask anything about your notes"),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary,
+                            )
+                            Text(
+                                text = tr("Responses support Markdown formatting, tables, and code blocks. History is saved per note."),
+                                fontSize = 12.sp,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            items(state.aiChatMessages, key = { it.id }) { msg ->
+                                AiChatMessageBubble(
+                                    message = msg,
+                                    onCopy = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("AI Response", msg.content))
+                                        onCopiedMessage()
+                                    },
+                                    onInsertToPage = { onInsertAnswerAsTextBox(msg.content) },
+                                )
+                            }
+                            if (state.aiChatSending) {
+                                item(key = "typing_indicator") {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.Start,
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = colors.surfaceBar,
+                                            border = BorderStroke(1.dp, colors.pillBorder),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    strokeWidth = 2.dp,
+                                                    color = colors.accentBlue,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                                Text(tr("Thinking…"), fontSize = 12.sp, color = colors.textSecondary)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Button(onClick = onGenerateSummary, enabled = !state.aiLoading) {
-                        Text(if (state.documentSummary == null) "Generate Document Summary" else "Regenerate Summary")
-                    }
-                    if (state.aiLoading) {
-                        CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
-                    }
-                    state.documentSummary?.let { sum ->
-                        Text(tr("Overview"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Text(sum.overview, style = MaterialTheme.typography.bodyMedium)
-                        if (sum.keyPoints.isNotEmpty()) {
-                            Text(tr("Key Points"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            sum.keyPoints.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
-                        }
-                        if (sum.highlights.isNotEmpty()) {
-                            Text(tr("Highlights"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            sum.highlights.forEach { Text("★ $it", style = MaterialTheme.typography.bodySmall) }
-                        }
-                        if (sum.keyTerms.isNotEmpty()) {
-                            Text(tr("Key Terms"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                sum.keyTerms.forEach { term ->
-                                    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
-                                        Text(term, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
-                                    }
+
+                // Pending Context / Circle-to-Ask Snip Attachment Preview
+                val hasAttachment = state.aiRegionBitmap != null || state.aiPendingContextLabel.isNotBlank()
+                if (hasAttachment) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceBar,
+                        border = BorderStroke(1.dp, colors.accentBlue.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            state.aiRegionBitmap?.takeIf { !it.isRecycled }?.let { bmp ->
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Selected region",
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(8.dp)),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = state.aiPendingContextLabel.ifBlank { tr("Attached Context") },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.accentBlue,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val snippet = state.aiPendingContextText.ifBlank { state.aiExtractedText }
+                                if (state.aiLoading) {
+                                    Text(tr("Scanning region text…"), fontSize = 11.sp, color = colors.textSecondary)
+                                } else if (snippet.isNotBlank()) {
+                                    Text(
+                                        text = snippet.replace('\n', ' '),
+                                        fontSize = 11.sp,
+                                        color = colors.textSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
+                            IconButton(onClick = onClearAttachment, modifier = Modifier.size(26.dp)) {
+                                Icon(LucideIcons.X, tr("Remove"), tint = colors.textSecondary, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
+                }
+
+                // Quick Prompt & Attach Page Chips
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.drawerSelectedItemBg,
+                        border = BorderStroke(1.dp, colors.accentBlue.copy(alpha = 0.4f)),
+                        modifier = Modifier.clickable(enabled = !state.aiChatSending) { onAttachCurrentPage() },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(LucideIcons.Paperclip, null, tint = colors.accentBlue, modifier = Modifier.size(13.dp))
+                            Text(tr("Attach Page"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = colors.accentBlue)
+                        }
+                    }
+
+                    val quickPrompts = buildList {
+                        if (state.aiRegionBitmap != null) add(tr("Extract Text") to "Extract Text")
+                        add(tr("Explain") to "Explain this clearly step by step.")
+                        add(tr("Summarize") to "Summarize the key points in concise bullet points.")
+                        add(tr("Solve") to "Solve this step by step and show the final answer.")
+                        add(tr("Quiz me") to "Create 3 short study quiz questions with answers from this.")
+                        add(tr("Translate") to "Translate this clearly into English (or Bangla if already English).")
+                    }
+                    quickPrompts.forEach { (label, prompt) ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.surfaceBar,
+                            border = BorderStroke(1.dp, colors.pillBorder),
+                            modifier = Modifier.clickable(enabled = !state.aiChatSending) { onSendMessage(prompt) },
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 11.sp,
+                                color = colors.textPrimary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Bottom Chat Composer Bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = draftPrompt,
+                        onValueChange = { draftPrompt = it },
+                        placeholder = {
+                            Text(
+                                tr("Ask anything about your notes…"),
+                                fontSize = 13.sp,
+                                color = colors.textSecondary,
+                            )
+                        },
+                        maxLines = 3,
+                        shape = RoundedCornerShape(14.dp),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { submitDraft() }),
+                        modifier = Modifier.weight(1f),
+                    )
+                    val canSend = draftPrompt.isNotBlank() && !state.aiChatSending
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(if (canSend) colors.accentBlue else colors.surfaceBar)
+                            .clickable(enabled = canSend) { submitDraft() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.Send,
+                            contentDescription = tr("Send"),
+                            tint = if (canSend) Color.White else colors.iconDisabled,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            } else {
+                // Document Summary Tab
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = onGenerateSummary,
+                        enabled = !state.aiLoading,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
+                    ) {
+                        Text(
+                            text = if (state.documentSummary == null) tr("Generate Document Summary") else tr("Regenerate Summary"),
+                            color = Color.White,
+                        )
+                    }
+                    if (state.aiLoading) {
+                        CircularProgressIndicator(
+                            color = colors.accentBlue,
+                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                        )
+                    }
+                    state.documentSummary?.let { sum ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.surfaceBar,
+                            border = BorderStroke(1.dp, colors.pillBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(tr("Overview"), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                MarkdownText(markdown = sum.overview, textColor = colors.textPrimary)
+                                if (sum.keyPoints.isNotEmpty()) {
+                                    Text(tr("Key Points"), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                    sum.keyPoints.forEach {
+                                        Text("• $it", fontSize = 13.sp, color = colors.textPrimary)
+                                    }
+                                }
+                                if (sum.highlights.isNotEmpty()) {
+                                    Text(tr("Highlights"), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                    sum.highlights.forEach {
+                                        Text("★ $it", fontSize = 13.sp, color = colors.textSecondary)
+                                    }
+                                }
+                                if (sum.keyTerms.isNotEmpty()) {
+                                    Text(tr("Key Terms"), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        sum.keyTerms.forEach { term ->
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = colors.drawerSelectedItemBg,
+                                            ) {
+                                                Text(
+                                                    term,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    fontSize = 12.sp,
+                                                    color = colors.accentBlue,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        val formatted = buildString {
+                                            append(sum.overview)
+                                            if (sum.keyPoints.isNotEmpty()) {
+                                                append("\n\nKey Points:\n")
+                                                sum.keyPoints.forEach { append("• $it\n") }
+                                            }
+                                        }
+                                        onInsertAnswerAsTextBox(formatted)
+                                    },
+                                ) {
+                                    Icon(LucideIcons.FilePlus, null, tint = colors.accentBlue, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(tr("Insert to Page"), color = colors.accentBlue)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiChatMessageBubble(
+    message: AiChatMessage,
+    onCopy: () -> Unit,
+    onInsertToPage: () -> Unit,
+) {
+    val colors = NoteinTheme.colors
+    val isUser = message.role == "user"
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+    ) {
+        if (isUser) {
+            Surface(
+                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 4.dp, bottomStart = 16.dp, bottomEnd = 16.dp),
+                color = colors.accentBlue,
+                modifier = Modifier.widthIn(max = 290.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (message.contextLabel.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color.White.copy(alpha = 0.18f),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(LucideIcons.Paperclip, null, tint = Color.White, modifier = Modifier.size(11.dp))
+                                Text(message.contextLabel, fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                    Text(
+                        text = message.content,
+                        fontSize = 14.sp,
+                        color = Color.White,
+                        lineHeight = 20.sp,
+                    )
+                }
+            }
+        } else {
+            Surface(
+                shape = RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp),
+                color = colors.surfaceBar,
+                border = BorderStroke(1.dp, colors.pillBorder),
+                modifier = Modifier.fillMaxWidth(0.95f),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MarkdownText(
+                        markdown = message.content,
+                        textColor = colors.textPrimary,
+                        fontSize = 14.sp,
+                    )
+                    HorizontalDivider(color = colors.popoverDivider.copy(alpha = 0.6f))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onCopy)
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        ) {
+                            Icon(LucideIcons.Copy, tr("Copy"), tint = colors.textSecondary, modifier = Modifier.size(13.dp))
+                            Text(tr("Copy"), fontSize = 11.sp, color = colors.textSecondary)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onInsertToPage)
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        ) {
+                            Icon(LucideIcons.FilePlus, tr("Insert to Page"), tint = colors.accentBlue, modifier = Modifier.size(13.dp))
+                            Text(tr("Insert to Page"), fontSize = 11.sp, color = colors.accentBlue, fontWeight = FontWeight.Medium)
                         }
                     }
                 }

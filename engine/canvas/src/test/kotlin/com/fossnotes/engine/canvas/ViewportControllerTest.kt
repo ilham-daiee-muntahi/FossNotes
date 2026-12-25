@@ -40,4 +40,31 @@ class ViewportControllerTest {
         assertThat(worldAfter.x).isWithin(1e-2f).of(worldBefore.x)
         assertThat(worldAfter.y).isWithin(1e-2f).of(worldBefore.y)
     }
+
+    @Test
+    fun zoomAt_supportsUpTo10xForCrispPdfInspection() {
+        val page = PageModel(id = "p1", noteId = "n1", paperSpec = PaperSpec.A4)
+        val vp = ViewportController()
+        vp.setViewportSize(1080f, 1920f)
+        vp.setPages(listOf(page), unbounded = false)
+        vp.fitPageWidth(0)
+
+        vp.zoomAt(20.0f, 540f, 960f)
+        assertThat(vp.zoom).isWithin(1e-3f).of(10.0f)
+    }
+
+    @Test
+    fun setPages_withExtendedMarginsUpdatesPageWorldFrameAndClampsSafely() {
+        val base = PageModel(id = "p1", noteId = "n1", paperSpec = PaperSpec.A4)
+        val expanded = base.copy(marginLeftPx = 200f, marginRightPx = 240f, marginTopPx = 120f, marginBottomPx = 180f)
+        val vp = ViewportController()
+        vp.setViewportSize(1080f, 1920f)
+        vp.setPages(listOf(base), unbounded = false)
+        val frameBefore = vp.getPageWorldFrame("p1")!!
+
+        vp.setPages(listOf(expanded), unbounded = false)
+        val frameAfter = vp.getPageWorldFrame("p1")!!
+        assertThat(frameAfter.width).isWithin(1e-2f).of(frameBefore.width + 440f)
+        assertThat(frameAfter.height).isWithin(1e-2f).of(frameBefore.height + 300f)
+    }
 }

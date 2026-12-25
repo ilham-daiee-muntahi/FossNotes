@@ -123,6 +123,8 @@ data class EditorSettings(
     val lastAutoBackupSizeBytes: Long = 0L,
     val lastBackupTimestampMs: Long = 0L,
     val firstLaunchMs: Long = 0L,
+    val libraryGridMode: Boolean = true,
+    val lastUsedFontFamily: String = "sans-serif",
 ) {
     val isGoogleDriveConnected: Boolean
         get() = googleAccessToken.isNotBlank() || googleRefreshToken.isNotBlank()
@@ -231,6 +233,8 @@ class EditorPreferences @Inject constructor(
         val PEN_DOCK_EDGE = stringPreferencesKey("pen_dock_edge")
         val PEN_DOCK_OFFSET_FRACTION = floatPreferencesKey("pen_dock_offset_fraction")
         val PEN_DOCK_EXPANDED = booleanPreferencesKey("pen_dock_expanded")
+        val LIBRARY_GRID_MODE = booleanPreferencesKey("library_grid_mode")
+        val LAST_USED_FONT_FAMILY = stringPreferencesKey("last_used_font_family")
     }
 
     val settingsFlow: Flow<EditorSettings> = context.editorDataStore.data.map { prefs ->
@@ -343,6 +347,8 @@ class EditorPreferences @Inject constructor(
             lastAutoBackupSizeBytes = prefs[Keys.LAST_AUTO_BACKUP_SIZE_BYTES] ?: 0L,
             lastBackupTimestampMs = prefs[Keys.LAST_BACKUP_MS] ?: 0L,
             firstLaunchMs = prefs[Keys.FIRST_LAUNCH_MS] ?: 0L,
+            libraryGridMode = prefs[Keys.LIBRARY_GRID_MODE] ?: true,
+            lastUsedFontFamily = prefs[Keys.LAST_USED_FONT_FAMILY] ?: "sans-serif",
         )
     }
 
@@ -723,5 +729,13 @@ class EditorPreferences @Inject constructor(
 
     suspend fun setPenDockExpanded(expanded: Boolean) {
         context.editorDataStore.edit { it[Keys.PEN_DOCK_EXPANDED] = expanded }
+    }
+
+    suspend fun setLibraryGridMode(isGrid: Boolean) {
+        context.editorDataStore.edit { it[Keys.LIBRARY_GRID_MODE] = isGrid }
+    }
+
+    suspend fun setLastUsedFontFamily(fontFamily: String) {
+        context.editorDataStore.edit { it[Keys.LAST_USED_FONT_FAMILY] = fontFamily.ifBlank { "sans-serif" } }
     }
 }

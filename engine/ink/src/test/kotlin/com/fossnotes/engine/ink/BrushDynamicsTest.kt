@@ -92,4 +92,48 @@ class BrushDynamicsTest {
         assertEquals(orig.nibWidthRatio, restored.nibWidthRatio, 1e-4f)
         assertEquals(orig.lineStyle, restored.lineStyle)
     }
+
+    @Test
+    fun `pencil tilt factor responds smoothly from upright to tilted shading angle`() {
+        val upright = BrushDynamics.computePencilTiltFactor(0.05f)
+        val medium = BrushDynamics.computePencilTiltFactor(0.65f)
+        val steep = BrushDynamics.computePencilTiltFactor(1.25f)
+        assertEquals(0f, upright, 1e-4f)
+        assertTrue("Medium tilt ($medium) should be between 0.2 and 0.8", medium in 0.2f..0.8f)
+        assertEquals(1f, steep, 1e-4f)
+    }
+
+    @Test
+    fun `pencil metrics widen on tilt and darken with pressure`() {
+        val uprightLight = BrushDynamics.computePencilMetrics(
+            baseSize = 4f,
+            remappedPressure = 0.25f,
+            pressureSensitivity = 0.85f,
+            tiltRadians = 0.05f,
+        )
+        val uprightHeavy = BrushDynamics.computePencilMetrics(
+            baseSize = 4f,
+            remappedPressure = 0.90f,
+            pressureSensitivity = 0.85f,
+            tiltRadians = 0.05f,
+        )
+        val tiltedShading = BrushDynamics.computePencilMetrics(
+            baseSize = 4f,
+            remappedPressure = 0.55f,
+            pressureSensitivity = 0.85f,
+            tiltRadians = 1.15f,
+        )
+        assertTrue(
+            "Heavy pressure opacity (${uprightHeavy.opacityFraction}) should exceed light (${uprightLight.opacityFraction})",
+            uprightHeavy.opacityFraction > uprightLight.opacityFraction + 0.25f,
+        )
+        assertTrue(
+            "Tilted shading radius (${tiltedShading.radius}) should be >= 2.2x upright radius (${uprightLight.radius})",
+            tiltedShading.radius >= uprightLight.radius * 2.2f,
+        )
+        assertTrue(
+            "Tilted shading should reduce core fill vs upright heavy writing",
+            tiltedShading.coreFillFraction < uprightHeavy.coreFillFraction,
+        )
+    }
 }

@@ -29,6 +29,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -77,6 +79,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -109,6 +112,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -119,9 +123,29 @@ import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import com.fossnotes.core.designsystem.ColorSwatchPicker
 import com.fossnotes.core.designsystem.InkColorPalette
+import com.fossnotes.core.designsystem.LucideIcons
 import com.fossnotes.core.designsystem.NoteinIcons
 import com.fossnotes.core.designsystem.NoteinTheme
 import com.fossnotes.core.designsystem.StrokeWidthSlider
@@ -133,6 +157,7 @@ import com.fossnotes.core.model.DualLinkItem
 import com.fossnotes.core.model.EraserMode
 import com.fossnotes.core.model.ExportScope
 import com.fossnotes.core.model.ImageItem
+import com.fossnotes.core.model.PageModel
 import com.fossnotes.core.model.PageNumberPosition
 import com.fossnotes.core.model.PaperTheme
 import com.fossnotes.core.model.QuoteMarkupItem
@@ -141,11 +166,13 @@ import com.fossnotes.core.model.Rect2D
 import com.fossnotes.core.model.ShapeItem
 import com.fossnotes.core.model.ShapeKind
 import com.fossnotes.core.model.TableItem
+import com.fossnotes.core.model.TextAlignment
 import com.fossnotes.core.model.TextBoxItem
 import com.fossnotes.core.model.ToolKind
 import com.fossnotes.core.model.ToolbarItemId
 import com.fossnotes.engine.canvas.FossNotesCanvasView
 import com.fossnotes.engine.canvas.MutationDelta
+import com.fossnotes.engine.canvas.PaperStylePainter
 import com.fossnotes.engine.canvas.SelectedRichKind
 import kotlinx.coroutines.delay
 import java.io.File
@@ -238,11 +265,16 @@ fun EditorScreen(
     var showToolbarMoreMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showPageBadge by remember { mutableStateOf(false) }
+    var showGoToPageDialog by remember { mutableStateOf(false) }
     var hasSeenInitialPage by remember { mutableStateOf(false) }
     var lastThumbCapturedPageId by remember { mutableStateOf<String?>(null) }
 
-    var editingTextBox by remember { mutableStateOf<Pair<TextBoxItem, Boolean>?>(null) }
-    var editingTable by remember { mutableStateOf<TableItem?>(null) }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var inlineTextBoxId by remember { mutableStateOf<String?>(null) }
+    var inlineTableCell by remember { mutableStateOf<Triple<String, Int, Int>?>(null) } // tableId, row, col
+    var viewportZoom by remember { mutableFloatStateOf(1f) }
+    var canvasViewportTick by remember { mutableIntStateOf(0) }
+    var canvasBoxSize by remember { mutableStateOf(IntSize.Zero) }
     var croppingImage by remember { mutableStateOf<ImageItem?>(null) }
     var longPressAnchor by remember { mutableStateOf<LongPressAnchor?>(null) }
     var showStorageRationale by remember { mutableStateOf(false) }
@@ -255,6 +287,10 @@ fun EditorScreen(
     var selectedRichId by remember { mutableStateOf<String?>(null) }
     var selectedRichBounds by remember { mutableStateOf<android.graphics.RectF?>(null) }
     var showTableMoveTooltip by remember { mutableStateOf(false) }
+
+    LaunchedEffect(inlineTextBoxId, inlineTableCell, canvasRef) {
+        canvasRef?.setInlineEditingTarget(inlineTextBoxId, inlineTableCell)
+    }
 
     fun shareAudioFile(audio: AudioAttachment) {
         val file = File(audio.filePath)
@@ -328,10 +364,19 @@ fun EditorScreen(
         canvasRef?.setAudioReplayState(activeSync, state.audioPositionMs)
     }
 
-    // Capture outgoing page thumbnail on page switch & auto-fade page indicator pill
+    // Debounced outgoing page thumbnail capture (never stalls fast scrolling on large PDFs)
     LaunchedEffect(state.currentPageIndex, state.pages.size) {
-        val prevId = lastThumbCapturedPageId
         val curPage = state.pages.getOrNull(state.currentPageIndex)
+        if (!hasSeenInitialPage) {
+            hasSeenInitialPage = true
+            lastThumbCapturedPageId = curPage?.id
+            return@LaunchedEffect
+        }
+        val prevId = lastThumbCapturedPageId
+        if (state.pages.size > 1 && state.settings.pageNumberPosition != PageNumberPosition.HIDDEN) {
+            showPageBadge = true
+        }
+        delay(650L)
         if (prevId != null && curPage != null && prevId != curPage.id) {
             canvasRef?.renderPageThumbnail(prevId)?.let { bmp ->
                 val isCover = state.pages.firstOrNull()?.id == prevId
@@ -339,14 +384,8 @@ fun EditorScreen(
             }
         }
         lastThumbCapturedPageId = curPage?.id
-
-        if (!hasSeenInitialPage) {
-            hasSeenInitialPage = true
-            return@LaunchedEffect
-        }
-        if (state.pages.size > 1 && state.settings.pageNumberPosition != PageNumberPosition.HIDDEN) {
-            showPageBadge = true
-            delay(2200L)
+        if (showPageBadge) {
+            delay(1800L)
             showPageBadge = false
         }
     }
@@ -368,7 +407,7 @@ fun EditorScreen(
                 pageX = anchor?.pageX,
                 pageY = anchor?.pageY,
                 onInserted = { img ->
-                    canvasRef?.selectRichElement(SelectedRichKind.IMAGE, img.pageId, img.id)
+                    canvasRef?.upsertAndSelectRichElement(image = img)
                 },
             )
         }
@@ -395,13 +434,15 @@ fun EditorScreen(
         if (uri == null) {
             viewModel.showStatusMessage("File not selected")
         } else {
-            viewModel.insertFileAttachment(uri)
+            viewModel.insertFileAttachment(uri) { img ->
+                canvasRef?.upsertAndSelectRichElement(image = img)
+            }
         }
     }
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
         if (bmp != null) {
             viewModel.insertBitmapAsImage(bmp, "Photo") { img ->
-                canvasRef?.selectRichElement(SelectedRichKind.IMAGE, img.pageId, img.id)
+                canvasRef?.upsertAndSelectRichElement(image = img)
             }
         }
     }
@@ -555,10 +596,10 @@ fun EditorScreen(
                                 modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
-                                    imageVector = NoteinIcons.BackArrow,
+                                    imageVector = LucideIcons.ArrowLeft,
                                     contentDescription = "Back",
                                     tint = colors.iconPrimary,
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(19.dp),
                                 )
                             }
                             IconButton(
@@ -569,10 +610,10 @@ fun EditorScreen(
                                 modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
-                                    imageVector = NoteinIcons.PageGrid,
+                                    imageVector = LucideIcons.LayoutGrid,
                                     contentDescription = "Page Overview",
                                     tint = colors.iconPrimary,
-                                    modifier = Modifier.size(19.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                             IconButton(
@@ -580,10 +621,10 @@ fun EditorScreen(
                                 modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
-                                    imageVector = NoteinIcons.StylusSquiggle,
+                                    imageVector = LucideIcons.PenLine,
                                     contentDescription = "Stylus-Only Mode",
                                     tint = if (state.settings.stylusOnlyMode) colors.accentBlue else colors.iconPrimary,
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
@@ -605,7 +646,7 @@ fun EditorScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = NoteinIcons.Undo,
+                                    imageVector = LucideIcons.Undo2,
                                     contentDescription = "Undo",
                                     tint = if (state.canUndo) colors.iconPrimary else colors.iconDisabled,
                                     modifier = Modifier.size(18.dp),
@@ -619,7 +660,7 @@ fun EditorScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = NoteinIcons.Redo,
+                                    imageVector = LucideIcons.Redo2,
                                     contentDescription = "Redo",
                                     tint = if (state.canRedo) colors.iconPrimary else colors.iconDisabled,
                                     modifier = Modifier.size(18.dp),
@@ -651,10 +692,10 @@ fun EditorScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = NoteinIcons.MoreCircle,
+                                    imageVector = LucideIcons.Ellipsis,
                                     contentDescription = "More Tools",
                                     tint = if (showToolbarMoreMenu) colors.accentBlue else colors.iconPrimary,
-                                    modifier = Modifier.size(19.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                             Box(
@@ -682,10 +723,10 @@ fun EditorScreen(
                                 modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
-                                    imageVector = NoteinIcons.Plus,
+                                    imageVector = LucideIcons.Plus,
                                     contentDescription = "Quick Add",
                                     tint = if (showQuickAddMenu) colors.accentBlue else colors.iconPrimary,
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(19.dp),
                                 )
                             }
                             IconButton(
@@ -696,10 +737,10 @@ fun EditorScreen(
                                 modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
-                                    imageVector = NoteinIcons.ShareExport,
+                                    imageVector = LucideIcons.Share2,
                                     contentDescription = "Export",
                                     tint = colors.iconPrimary,
-                                    modifier = Modifier.size(19.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                             IconButton(
@@ -711,10 +752,10 @@ fun EditorScreen(
                                 modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
-                                    imageVector = NoteinIcons.MoreHorizontal,
+                                    imageVector = LucideIcons.Ellipsis,
                                     contentDescription = "Document Actions",
                                     tint = if (showMoreMenu) colors.accentBlue else colors.iconPrimary,
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(19.dp),
                                 )
                             }
                         }
@@ -822,7 +863,12 @@ fun EditorScreen(
                             )
                         } else {
                             Row(modifier = Modifier.fillMaxSize()) {
-                                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .onSizeChanged { canvasBoxSize = it },
+                                ) {
                                     AndroidView(
                                         modifier = Modifier.fillMaxSize(),
                                         factory = { ctx ->
@@ -830,13 +876,39 @@ fun EditorScreen(
                                                 canvasRef = view
                                                 view.pdfPageBitmapProvider = { pdfIdx -> viewModel.getPdfPageBitmap(pdfIdx) }
                                                 view.pagePdfBitmapProvider = { page -> viewModel.getPdfPageBitmapForPage(page) }
+                                                view.pdfZoomTileProvider = { page -> viewModel.getPdfZoomTileForPage(page) }
                                                 view.callbacks = object : FossNotesCanvasView.Callbacks {
                                                     override fun onStrokesChanged(delta: MutationDelta) = viewModel.persistStrokesDelta(delta)
                                                     override fun onHistoryStateChanged(canUndo: Boolean, canRedo: Boolean) = viewModel.onHistoryStateChanged(canUndo, canRedo)
                                                     override fun onCurrentPageChanged(pageIndex: Int) = viewModel.onCurrentPageChanged(pageIndex)
                                                     override fun onSelectionChanged(selectedCount: Int) = viewModel.onSelectionChanged(selectedCount)
-                                                    override fun onViewportChanged(pageIndex: Int, zoom: Float, offsetX: Float, offsetY: Float) =
+                                                    override fun onViewportChanged(pageIndex: Int, zoom: Float, offsetX: Float, offsetY: Float) {
+                                                        viewportZoom = zoom
+                                                        canvasViewportTick++
                                                         viewModel.onViewportChanged(pageIndex, zoom, offsetX, offsetY)
+                                                    }
+
+                                                    override fun onPdfZoomTileNeeded(
+                                                        page: PageModel,
+                                                        normLeft: Float,
+                                                        normTop: Float,
+                                                        normRight: Float,
+                                                        normBottom: Float,
+                                                        tileWidthPx: Int,
+                                                        tileHeightPx: Int,
+                                                        zoom: Float,
+                                                    ) {
+                                                        viewModel.requestPdfZoomTile(
+                                                            page = page,
+                                                            normLeft = normLeft,
+                                                            normTop = normTop,
+                                                            normRight = normRight,
+                                                            normBottom = normBottom,
+                                                            tileWidthPx = tileWidthPx,
+                                                            tileHeightPx = tileHeightPx,
+                                                            zoom = zoom,
+                                                        )
+                                                    }
 
                                                     override fun onInfinitePannedAwayChanged(pannedAway: Boolean) {
                                                         infinitePannedAway = pannedAway
@@ -859,11 +931,14 @@ fun EditorScreen(
                                                             text = "",
                                                             x = pageX,
                                                             y = pageY,
+                                                            fontFamily = currentState.settings.lastUsedFontFamily,
                                                             createdAt = now,
                                                             modifiedAt = now,
                                                         )
                                                         viewModel.saveTextBox(fresh)
-                                                        view.selectRichElement(SelectedRichKind.TEXT_BOX, pageId, fresh.id)
+                                                        view.upsertAndSelectRichElement(textBox = fresh)
+                                                        inlineTableCell = null
+                                                        inlineTextBoxId = fresh.id
                                                     }
 
                                                     override fun onTextBoxTapped(item: TextBoxItem) {
@@ -884,9 +959,16 @@ fun EditorScreen(
                                                             }
                                                         }
                                                         if (selectedRichKind == SelectedRichKind.TEXT_BOX && selectedRichId == item.id) {
-                                                            editingTextBox = item to true
+                                                            if (!item.isLocked) {
+                                                                inlineTableCell = null
+                                                                inlineTextBoxId = item.id
+                                                            }
                                                         } else {
                                                             view.selectRichElement(SelectedRichKind.TEXT_BOX, item.pageId, item.id)
+                                                            if (!item.isLocked && viewModel.uiState.value.activeTool == ToolKind.TEXT_BOX) {
+                                                                inlineTableCell = null
+                                                                inlineTextBoxId = item.id
+                                                            }
                                                         }
                                                     }
 
@@ -894,10 +976,16 @@ fun EditorScreen(
                                                         viewModel.saveTextBox(item)
                                                     }
 
+                                                    override fun onTableCellTapped(item: TableItem, row: Int, col: Int) {
+                                                        if (!item.isLocked) {
+                                                            inlineTextBoxId = null
+                                                            inlineTableCell = Triple(item.id, row, col)
+                                                            showTableMoveTooltip = false
+                                                        }
+                                                    }
+
                                                     override fun onTableTapped(item: TableItem) {
-                                                        if (selectedRichKind == SelectedRichKind.TABLE && selectedRichId == item.id) {
-                                                            editingTable = item
-                                                        } else {
+                                                        if (selectedRichKind != SelectedRichKind.TABLE || selectedRichId != item.id) {
                                                             view.selectRichElement(SelectedRichKind.TABLE, item.pageId, item.id)
                                                             showTableMoveTooltip = true
                                                         }
@@ -925,6 +1013,17 @@ fun EditorScreen(
                                                         selectedRichPageId = pageId
                                                         selectedRichId = elementId
                                                         selectedRichBounds = screenBounds
+                                                        viewportZoom = view.getViewportZoom()
+                                                        canvasViewportTick++
+                                                        if (inlineTextBoxId != null && (kind != SelectedRichKind.TEXT_BOX || elementId != inlineTextBoxId)) {
+                                                            inlineTextBoxId = null
+                                                        }
+                                                        if (inlineTableCell != null && (kind != SelectedRichKind.TABLE || elementId != inlineTableCell?.first)) {
+                                                            inlineTableCell = null
+                                                        }
+                                                        if (kind == null) {
+                                                            keyboardController?.hide()
+                                                        }
                                                     }
 
                                                     override fun onRichElementsBatchUpdated(
@@ -1074,6 +1173,23 @@ fun EditorScreen(
                                         },
                                     )
 
+                                    InlineOnDocumentRichOverlays(
+                                        state = state,
+                                        viewModel = viewModel,
+                                        canvasRef = canvasRef,
+                                        canvasBoxSize = canvasBoxSize,
+                                        viewportZoom = viewportZoom,
+                                        canvasViewportTick = canvasViewportTick,
+                                        selectedRichKind = selectedRichKind,
+                                        selectedRichPageId = selectedRichPageId,
+                                        selectedRichId = selectedRichId,
+                                        selectedRichBounds = selectedRichBounds,
+                                        inlineTextBoxId = inlineTextBoxId,
+                                        inlineTableCell = inlineTableCell,
+                                        onInlineTableCellChanged = { inlineTableCell = it },
+                                        onCropImage = { croppingImage = it },
+                                    )
+
                                     // In-Canvas Region Screenshot/Capture Overlay (1:1 aligned with canvas viewport!)
                                     if (showScreenCropOverlay) {
                                         InCanvasRegionCaptureOverlay(
@@ -1091,7 +1207,7 @@ fun EditorScreen(
                                             },
                                             onInsertOntoPage = { bmp ->
                                                 viewModel.insertBitmapAsImage(bmp, "Region Capture") { img ->
-                                                    canvasRef?.selectRichElement(SelectedRichKind.IMAGE, img.pageId, img.id)
+                                                    canvasRef?.upsertAndSelectRichElement(image = img)
                                                 }
                                             },
                                             onCopyToClipboard = { bmp -> viewModel.copyBitmapToSystemClipboard(bmp) },
@@ -1145,7 +1261,7 @@ fun EditorScreen(
                                                             pageX = anchor.pageX,
                                                             pageY = anchor.pageY,
                                                             onInserted = { img ->
-                                                                canvasRef?.selectRichElement(SelectedRichKind.IMAGE, img.pageId, img.id)
+                                                                canvasRef?.upsertAndSelectRichElement(image = img)
                                                             },
                                                         )
                                                     }
@@ -1161,11 +1277,14 @@ fun EditorScreen(
                                                             y = if (isInfinite2D) anchor.pageY - 50f else (anchor.pageY - 50f).coerceAtLeast(20f),
                                                             width = 420f,
                                                             height = 140f,
+                                                            fontFamily = state.settings.lastUsedFontFamily,
                                                             createdAt = now,
                                                             modifiedAt = now,
                                                         )
                                                         viewModel.saveTextBox(tb)
-                                                        canvasRef?.selectRichElement(SelectedRichKind.TEXT_BOX, anchor.pageId, tb.id)
+                                                        canvasRef?.upsertAndSelectRichElement(textBox = tb)
+                                                        inlineTableCell = null
+                                                        inlineTextBoxId = tb.id
                                                     }
                                                 }
                                             },
@@ -1178,12 +1297,14 @@ fun EditorScreen(
                                                     text = "",
                                                     x = anchor.pageX,
                                                     y = anchor.pageY,
+                                                    fontFamily = state.settings.lastUsedFontFamily,
                                                     createdAt = now,
                                                     modifiedAt = now,
                                                 )
                                                 viewModel.saveTextBox(tb)
-                                                canvasRef?.selectRichElement(SelectedRichKind.TEXT_BOX, anchor.pageId, tb.id)
-                                                editingTextBox = tb to true
+                                                canvasRef?.upsertAndSelectRichElement(textBox = tb)
+                                                inlineTableCell = null
+                                                inlineTextBoxId = tb.id
                                             },
                                             onInsertImage = {
                                                 hasMediaPermission = checkMediaImagesPermission(context)
@@ -1437,120 +1558,20 @@ fun EditorScreen(
                     )
                 }
 
-                // Selected Image Floating Bar (Crop, Duplicate, Cut, Copy, Lock, Delete, More)
-                if (selectedRichKind == SelectedRichKind.IMAGE && selectedRichPageId != null && selectedRichId != null) {
-                    val selectedImg = state.richElementsByPage[selectedRichPageId]?.images
-                        ?.firstOrNull { it.id == selectedRichId }
-                    if (selectedImg != null) {
-                        ImageFloatingBar(
-                            image = selectedImg,
-                            onCrop = {
-                                if (selectedImg.filePath.isNotBlank()) {
-                                    croppingImage = selectedImg
-                                }
-                            },
-                            onDuplicate = {
-                                val copy = viewModel.duplicateImage(selectedImg)
-                                canvasRef?.selectRichElement(SelectedRichKind.IMAGE, copy.pageId, copy.id)
-                            },
-                            onCut = {
-                                CanvasClipboardStore.set(CanvasClipboardPayload.ImagePayload(selectedImg))
-                                viewModel.deleteImage(selectedImg.pageId, selectedImg.id)
-                                canvasRef?.selectRichElement(null, null, null)
-                                viewModel.showStatusMessage("Cut · Long-press page to paste")
-                            },
-                            onCopy = {
-                                CanvasClipboardStore.set(CanvasClipboardPayload.ImagePayload(selectedImg))
-                                viewModel.showStatusMessage("Copied · Long-press page to paste")
-                            },
-                            onToggleLock = {
-                                viewModel.saveImage(selectedImg.copy(isLocked = !selectedImg.isLocked))
-                            },
-                            onDelete = {
-                                viewModel.deleteImage(selectedImg.pageId, selectedImg.id)
-                                canvasRef?.selectRichElement(null, null, null)
-                            },
-                            onResetAspectRatio = { viewModel.resetImageAspectRatio(selectedImg) },
-                            onFlipHorizontal = { viewModel.flipImageHorizontal(selectedImg) },
-                            onFlipVertical = { viewModel.flipImageVertical(selectedImg) },
-                            onSaveAsSticker = { viewModel.saveImageAsSticker(selectedImg) },
-                            onSaveToAlbum = { viewModel.saveImageToAlbum(selectedImg) },
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 60.dp, start = 12.dp, end = 12.dp),
-                        )
-                    }
-                }
-
-                // Selected Text Box Floating Bar
-                if (selectedRichKind == SelectedRichKind.TEXT_BOX && selectedRichPageId != null && selectedRichId != null) {
-                    val selectedTb = state.richElementsByPage[selectedRichPageId]?.textBoxes
-                        ?.firstOrNull { it.id == selectedRichId }
-                    if (selectedTb != null) {
-                        TextBoxFloatingBar(
-                            item = selectedTb,
-                            onUpdate = viewModel::saveTextBox,
-                            onEditFull = { editingTextBox = selectedTb to true },
-                            onCut = {
-                                CanvasClipboardStore.set(CanvasClipboardPayload.TextBoxPayload(selectedTb))
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("FossNotes Text", selectedTb.text))
-                                viewModel.deleteTextBox(selectedTb.pageId, selectedTb.id)
-                                canvasRef?.selectRichElement(null, null, null)
-                                viewModel.showStatusMessage("Cut · Long-press page to paste")
-                            },
-                            onDuplicate = {
-                                CanvasClipboardStore.set(CanvasClipboardPayload.TextBoxPayload(selectedTb))
-                                val copy = viewModel.duplicateTextBox(selectedTb)
-                                canvasRef?.selectRichElement(SelectedRichKind.TEXT_BOX, copy.pageId, copy.id)
-                            },
-                            onDelete = {
-                                viewModel.deleteTextBox(selectedTb.pageId, selectedTb.id)
-                                canvasRef?.selectRichElement(null, null, null)
-                            },
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 60.dp, start = 12.dp, end = 12.dp),
-                        )
-                    }
-                }
-
-                // Selected Table Floating Bar
-                if (selectedRichKind == SelectedRichKind.TABLE && selectedRichPageId != null && selectedRichId != null) {
-                    val selectedTbl = state.richElementsByPage[selectedRichPageId]?.tables
-                        ?.firstOrNull { it.id == selectedRichId }
-                    if (selectedTbl != null) {
-                        TableFloatingBar(
-                            table = selectedTbl,
-                            showMoveTooltip = showTableMoveTooltip,
-                            onUpdate = viewModel::saveTable,
-                            onUpdateDimensions = { r, c -> viewModel.updateTableDimensions(selectedTbl, r, c) },
-                            onResizeToFitContent = { viewModel.resizeTableToFitContent(selectedTbl) },
-                            onEditCells = { editingTable = selectedTbl },
-                            onCut = {
-                                CanvasClipboardStore.set(CanvasClipboardPayload.TablePayload(selectedTbl))
-                                val summary = selectedTbl.cells.joinToString("\n") { it.joinToString("\t") }
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("FossNotes Table", summary))
-                                viewModel.deleteTable(selectedTbl.pageId, selectedTbl.id)
-                                canvasRef?.selectRichElement(null, null, null)
-                                viewModel.showStatusMessage("Cut · Long-press page to paste")
-                            },
-                            onDuplicate = {
-                                CanvasClipboardStore.set(CanvasClipboardPayload.TablePayload(selectedTbl))
-                                val copy = viewModel.duplicateTable(selectedTbl)
-                                canvasRef?.selectRichElement(SelectedRichKind.TABLE, copy.pageId, copy.id)
-                            },
-                            onDelete = {
-                                viewModel.deleteTable(selectedTbl.pageId, selectedTbl.id)
-                                canvasRef?.selectRichElement(null, null, null)
-                            },
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 60.dp, start = 12.dp, end = 12.dp),
-                        )
-                    }
-                }
+                EditorRichBottomFormattingBars(
+                    state = state,
+                    viewModel = viewModel,
+                    canvasRef = canvasRef,
+                    keyboardController = keyboardController,
+                    selectedRichKind = selectedRichKind,
+                    selectedRichPageId = selectedRichPageId,
+                    selectedRichId = selectedRichId,
+                    inlineTextBoxId = inlineTextBoxId,
+                    inlineTableCell = inlineTableCell,
+                    showTableMoveTooltip = showTableMoveTooltip,
+                    onInlineTextBoxIdChanged = { inlineTextBoxId = it },
+                    onInlineTableCellChanged = { inlineTableCell = it },
+                )
 
                 // Draggable Floating Audio Recording / Playback Bar (with speed, scrubber, ink-sync & options)
                 if (state.isRecordingAudio) {
@@ -1593,36 +1614,28 @@ fun EditorScreen(
                     }
                 }
 
-                // Right-Edge Docked Floating Page Number Indicator Badge (Section 2)
+                // Edge-Docked Draggable Page Number Scroll Handle (drag vertically to scrub, double-tap to Go to Page)
                 if (state.content?.unboundedNote == false &&
                     state.pages.isNotEmpty() &&
                     state.settings.pageNumberPosition != PageNumberPosition.HIDDEN
                 ) {
                     val isLeft = state.settings.pageNumberPosition == PageNumberPosition.REVERSED
-                    Surface(
-                        shape = if (isLeft) {
-                            RoundedCornerShape(topEnd = 14.dp, bottomEnd = 14.dp)
-                        } else {
-                            RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp)
+                    DraggablePageScrollHandle(
+                        currentPageIndex = state.currentPageIndex,
+                        totalPages = state.pages.size,
+                        isLeftEdge = isLeft,
+                        isActivelyScrolling = showPageBadge,
+                        onJumpToPage = { idx -> canvasRef?.jumpToPage(idx) },
+                        onOpenOverview = {
+                            overviewInitialTab = OverviewTab.PAGES
+                            showOverviewSheet = true
                         },
-                        color = colors.surfaceBar.copy(alpha = 0.90f),
-                        border = BorderStroke(1.dp, colors.pillBorder),
-                        shadowElevation = 4.dp,
+                        onDoubleTapGoToPage = { showGoToPageDialog = true },
                         modifier = Modifier
                             .align(if (isLeft) Alignment.CenterStart else Alignment.CenterEnd)
-                            .clickable {
-                                overviewInitialTab = OverviewTab.PAGES
-                                showOverviewSheet = true
-                            },
-                    ) {
-                        Text(
-                            text = if (showPageBadge) "${state.currentPageIndex + 1}/${state.pages.size}" else "${state.currentPageIndex + 1}",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.textPrimary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                    }
+                            .fillMaxHeight()
+                            .padding(top = 112.dp, bottom = 92.dp),
+                    )
                 }
 
                 // Dismiss scrim for any floating popover menu
@@ -2179,27 +2192,7 @@ fun EditorScreen(
         )
     }
 
-    // TextBox Dialog
-    editingTextBox?.let { (tb, existing) ->
-        TextBoxEditorDialog(
-            initial = tb,
-            isExisting = existing,
-            onDismiss = { editingTextBox = null },
-            onSave = { updated ->
-                viewModel.saveTextBox(updated)
-                editingTextBox = null
-            },
-            onDelete = if (existing) {
-                {
-                    viewModel.deleteTextBox(tb.pageId, tb.id)
-                    canvasRef?.selectRichElement(null, null, null)
-                    editingTextBox = null
-                }
-            } else null,
-        )
-    }
-
-    // Interactive Table Dimension Picker & Table Cell Editor
+    // Interactive Table Dimension Picker (inserts directly on canvas with inline cell editing active)
     if (showTableGridPicker) {
         InteractiveTableDimensionPickerDialog(
             onDismiss = { showTableGridPicker = false },
@@ -2217,27 +2210,14 @@ fun EditorScreen(
                     rows = rows,
                     cols = cols,
                     cells = List(rows) { r -> List(cols) { c -> if (r == 0) "Col ${c + 1}" else "" } },
+                    fontFamily = state.settings.lastUsedFontFamily,
                     createdAt = System.currentTimeMillis(),
                 )
                 viewModel.saveTable(tbl)
-                canvasRef?.selectRichElement(SelectedRichKind.TABLE, page.id, tbl.id)
+                canvasRef?.upsertAndSelectRichElement(table = tbl)
+                inlineTextBoxId = null
+                inlineTableCell = Triple(tbl.id, 0, 0)
                 showTableMoveTooltip = true
-            },
-        )
-    }
-
-    editingTable?.let { tbl ->
-        TableCellEditorDialog(
-            table = tbl,
-            onDismiss = { editingTable = null },
-            onSave = { updated ->
-                viewModel.saveTable(updated)
-                editingTable = null
-            },
-            onDelete = {
-                viewModel.deleteTable(tbl.pageId, tbl.id)
-                canvasRef?.selectRichElement(null, null, null)
-                editingTable = null
             },
         )
     }
@@ -2271,7 +2251,7 @@ fun EditorScreen(
             onDismiss = { showImageInsertSheet = false },
             onPickImageUri = { uri ->
                 viewModel.insertImageFromUri(uri) { img ->
-                    canvasRef?.selectRichElement(SelectedRichKind.IMAGE, img.pageId, img.id)
+                    canvasRef?.upsertAndSelectRichElement(image = img)
                 }
             },
             onOpenPhotoLibrary = { imagePickerLauncher.launch("image/*") },
@@ -2284,7 +2264,7 @@ fun EditorScreen(
                     }
                     sysClipUri != null -> {
                         viewModel.insertImageFromUri(sysClipUri) { img ->
-                            canvasRef?.selectRichElement(SelectedRichKind.IMAGE, img.pageId, img.id)
+                            canvasRef?.upsertAndSelectRichElement(image = img)
                         }
                     }
                 }
@@ -2316,7 +2296,11 @@ fun EditorScreen(
             recognizedText = state.ocrModalText,
             onDismiss = viewModel::dismissOcrModal,
             onCopied = { viewModel.showStatusMessage("Recognized text copied") },
-            onInsertAsTextBox = viewModel::insertRecognizedTextAsTextBox,
+            onInsertAsTextBox = { text ->
+                viewModel.insertRecognizedTextAsTextBox(text) { tb ->
+                    canvasRef?.upsertAndSelectRichElement(textBox = tb)
+                }
+            },
         )
     }
 
@@ -2354,20 +2338,12 @@ fun EditorScreen(
         StickerPickerDialog(
             customStickers = state.customStickers,
             onDismiss = { showStickerPicker = false },
-            onPick = { emoji ->
-                showStickerPicker = false
-                val anchor = longPressAnchor
-                longPressAnchor = null
-                viewModel.insertSticker(emoji, anchor?.pageX ?: 220f, anchor?.pageY ?: 260f)?.let { img ->
-                    canvasRef?.selectRichElement(SelectedRichKind.IMAGE, img.pageId, img.id)
-                }
-            },
             onPickCustomSticker = { sticker ->
                 showStickerPicker = false
                 val anchor = longPressAnchor
                 longPressAnchor = null
                 viewModel.insertCustomSticker(sticker, anchor?.pageX ?: 200f, anchor?.pageY ?: 220f)?.let { img ->
-                    canvasRef?.selectRichElement(SelectedRichKind.IMAGE, img.pageId, img.id)
+                    canvasRef?.upsertAndSelectRichElement(image = img)
                 }
             },
             onRenameCustomSticker = viewModel::renameCustomSticker,
@@ -2442,16 +2418,37 @@ fun EditorScreen(
         if (page != null) {
             AdjustMarginsDialog(
                 page = page,
+                totalPageCount = state.pages.size,
                 onDismiss = { showMarginsDialog = false },
-                onApply = { l, t, r, b ->
+                onApply = { l, t, r, b, applyAll ->
                     showMarginsDialog = false
-                    viewModel.adjustPageMargins(page.id, l, t, r, b) { canvasRef?.invalidatePageVisual(page.id) }
+                    val curIdx = state.currentPageIndex
+                    viewModel.adjustPageMargins(
+                        pageId = page.id,
+                        left = l,
+                        top = t,
+                        right = r,
+                        bottom = b,
+                        applyToAllPages = applyAll,
+                        shiftLiveStrokes = { pid, dx, dy ->
+                            canvasRef?.shiftPageStrokesInMemory(pid, dx, dy).orEmpty()
+                        },
+                        onUpdated = {
+                            canvasRef?.post {
+                                canvasRef?.invalidateAllPages()
+                                canvasRef?.refitPageAfterMarginChange(curIdx)
+                            }
+                        },
+                    )
                 },
             )
         }
     }
 
     if (showWordStudyDialog) {
+        LaunchedEffect(state.currentPage?.id) {
+            viewModel.ensureCurrentPageTextExtracted()
+        }
         WordStudyPopupDialog(
             pageText = state.currentPageExtractedText.ifBlank {
                 state.currentPage?.let { p ->
@@ -2489,25 +2486,31 @@ fun EditorScreen(
             state = state,
             initialTab = aiSheetInitialTab,
             onDismiss = { showAiSheet = false },
-            onRunCircleAction = viewModel::runCircleToAskAction,
+            onSendMessage = viewModel::sendAiChatMessage,
+            onAttachCurrentPage = viewModel::attachCurrentPageContextToAiChat,
+            onClearAttachment = viewModel::clearAiPendingAttachment,
+            onClearChatHistory = viewModel::clearAiChatHistory,
             onGenerateSummary = viewModel::generateDocumentSummary,
+            onCopiedMessage = { viewModel.showStatusMessage("Copied to clipboard") },
             onInsertAnswerAsTextBox = { answer ->
                 val page = state.currentPage ?: return@AiAssistantSheet
-                viewModel.saveTextBox(
-                    TextBoxItem(
-                        id = UUID.randomUUID().toString(),
-                        pageId = page.id,
-                        layerId = state.activeLayerId,
-                        text = answer,
-                        x = 100f,
-                        y = 140f,
-                        width = 640f,
-                        height = 280f,
-                        backgroundColorArgb = 0xEEF3E5F5.toInt(),
-                        createdAt = System.currentTimeMillis(),
-                        modifiedAt = System.currentTimeMillis(),
-                    ),
+                val now = System.currentTimeMillis()
+                val tb = TextBoxItem(
+                    id = UUID.randomUUID().toString(),
+                    pageId = page.id,
+                    layerId = state.activeLayerId,
+                    text = answer,
+                    x = 100f,
+                    y = 140f,
+                    width = 640f,
+                    height = 280f,
+                    fontFamily = state.settings.lastUsedFontFamily,
+                    backgroundColorArgb = 0xEEF3E5F5.toInt(),
+                    createdAt = now,
+                    modifiedAt = now,
                 )
+                viewModel.saveTextBox(tb)
+                canvasRef?.upsertAndSelectRichElement(textBox = tb)
                 showAiSheet = false
             },
         )
@@ -2525,6 +2528,288 @@ fun EditorScreen(
             dismissButton = { TextButton(onClick = { showRenameDialog = false }) { Text(tr("Cancel")) } },
         )
     }
+
+    if (showGoToPageDialog && state.pages.isNotEmpty()) {
+        GoToPageDialog(
+            currentPage = state.currentPageIndex + 1,
+            totalPages = state.pages.size,
+            onDismiss = { showGoToPageDialog = false },
+            onGoToPage = { oneBasedPage ->
+                showGoToPageDialog = false
+                canvasRef?.jumpToPage((oneBasedPage - 1).coerceIn(0, state.pages.lastIndex))
+            },
+        )
+    }
+}
+
+@Composable
+private fun DraggablePageScrollHandle(
+    currentPageIndex: Int,
+    totalPages: Int,
+    isLeftEdge: Boolean,
+    isActivelyScrolling: Boolean,
+    onJumpToPage: (Int) -> Unit,
+    onOpenOverview: () -> Unit,
+    onDoubleTapGoToPage: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = NoteinTheme.colors
+    val density = LocalDensity.current
+    var trackHeightPx by remember { mutableIntStateOf(0) }
+    var thumbHeightPx by remember { mutableIntStateOf(with(density) { 42.dp.roundToPx() }) }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+
+    val currentIdxRef = remember { mutableIntStateOf(currentPageIndex) }
+    currentIdxRef.intValue = currentPageIndex
+    val totalPagesRef = remember { mutableIntStateOf(totalPages) }
+    totalPagesRef.intValue = totalPages
+    val usableTrackPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1)
+    val usableTrackRef = remember { mutableFloatStateOf(1f) }
+    usableTrackRef.floatValue = usableTrackPx.toFloat()
+
+    val effectiveFraction = if (isDragging) {
+        dragFraction
+    } else if (totalPages <= 1) {
+        0.5f
+    } else {
+        (currentPageIndex.toFloat() / (totalPages - 1)).coerceIn(0f, 1f)
+    }
+    val thumbOffsetY = (effectiveFraction * usableTrackPx).roundToInt().coerceIn(0, usableTrackPx)
+    val activePageOneBased = if (isDragging && totalPages > 1) {
+        (dragFraction * (totalPages - 1)).roundToInt().coerceIn(0, totalPages - 1) + 1
+    } else {
+        (currentPageIndex + 1).coerceIn(1, totalPages.coerceAtLeast(1))
+    }
+
+    val thumbShape = if (isLeftEdge) {
+        RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
+    } else {
+        RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp)
+    }
+
+    Box(
+        modifier = modifier.onSizeChanged { trackHeightPx = it.height },
+        contentAlignment = if (isLeftEdge) Alignment.TopStart else Alignment.TopEnd,
+    ) {
+        // Subtle vertical scroll rail shown while scrubbing through pages
+        if (isDragging && totalPages > 1) {
+            Box(
+                modifier = Modifier
+                    .align(if (isLeftEdge) Alignment.CenterStart else Alignment.CenterEnd)
+                    .padding(horizontal = 3.dp)
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(colors.accentBlue.copy(alpha = 0.28f)),
+            )
+        }
+
+        // Thumb + optional floating preview bubble docked along the track
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .offset { IntOffset(0, thumbOffsetY) }
+                .onSizeChanged { if (it.height > 0) thumbHeightPx = it.height },
+        ) {
+            if (!isLeftEdge && isDragging) {
+                PageScrubPreviewBubble(current = activePageOneBased, total = totalPages)
+            }
+
+            Surface(
+                shape = thumbShape,
+                color = if (isDragging) {
+                    colors.surfacePopover
+                } else {
+                    colors.surfaceBar.copy(alpha = if (isActivelyScrolling) 0.94f else 0.78f)
+                },
+                border = BorderStroke(
+                    width = if (isDragging) 1.5.dp else 1.dp,
+                    color = if (isDragging) colors.accentBlue else colors.pillBorder,
+                ),
+                shadowElevation = if (isDragging) 8.dp else 4.dp,
+                modifier = Modifier
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = { onOpenOverview() },
+                            onDoubleTap = { onDoubleTapGoToPage() },
+                        )
+                    }
+                    .pointerInput(Unit) {
+                        var lastJumped = -1
+                        detectVerticalDragGestures(
+                            onDragStart = {
+                                val count = totalPagesRef.intValue
+                                val cur = currentIdxRef.intValue
+                                isDragging = true
+                                lastJumped = cur
+                                dragFraction = if (count <= 1) 0.5f else (cur.toFloat() / (count - 1)).coerceIn(0f, 1f)
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                val count = totalPagesRef.intValue
+                                if (count <= 1) return@detectVerticalDragGestures
+                                val track = usableTrackRef.floatValue.coerceAtLeast(1f)
+                                dragFraction = (dragFraction + dragAmount / track).coerceIn(0f, 1f)
+                                val target = (dragFraction * (count - 1)).roundToInt().coerceIn(0, count - 1)
+                                if (target != lastJumped) {
+                                    lastJumped = target
+                                    onJumpToPage(target)
+                                }
+                            },
+                            onDragEnd = { isDragging = false },
+                            onDragCancel = { isDragging = false },
+                        )
+                    },
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                ) {
+                    if (totalPages > 1) {
+                        Icon(
+                            imageVector = LucideIcons.GripVertical,
+                            contentDescription = null,
+                            tint = if (isDragging) colors.accentBlue else colors.textSecondary.copy(alpha = 0.7f),
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
+                    Text(
+                        text = if (isDragging || isActivelyScrolling) "$activePageOneBased/$totalPages" else "$activePageOneBased",
+                        fontSize = 12.sp,
+                        fontWeight = if (isDragging) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isDragging) colors.accentBlue else colors.textPrimary,
+                    )
+                }
+            }
+
+            if (isLeftEdge && isDragging) {
+                PageScrubPreviewBubble(current = activePageOneBased, total = totalPages)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageScrubPreviewBubble(current: Int, total: Int) {
+    val colors = NoteinTheme.colors
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = colors.accentBlue,
+        shadowElevation = 6.dp,
+    ) {
+        Text(
+            text = "${tr("Page")} $current / $total",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun GoToPageDialog(
+    currentPage: Int,
+    totalPages: Int,
+    onDismiss: () -> Unit,
+    onGoToPage: (Int) -> Unit,
+) {
+    val colors = NoteinTheme.colors
+    val focusRequester = remember { FocusRequester() }
+    var inputValue by remember {
+        val initial = currentPage.toString()
+        mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length)))
+    }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+    }
+
+    fun trySubmit() {
+        val parsed = inputValue.text.trim().toIntOrNull()
+        if (parsed == null || parsed !in 1..totalPages) {
+            errorText = "${AppStrings.translate("Enter a page between")} 1 – $totalPages"
+        } else {
+            onGoToPage(parsed)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surfacePopover,
+        title = {
+            Text(
+                text = tr("Go to Page"),
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "${tr("Enter page number")} (1 – $totalPages)",
+                    fontSize = 12.sp,
+                    color = colors.textSecondary,
+                )
+                OutlinedTextField(
+                    value = inputValue,
+                    onValueChange = { next ->
+                        val digitsOnly = next.text.filter { it.isDigit() }.take(5)
+                        inputValue = next.copy(text = digitsOnly, selection = TextRange(digitsOnly.length))
+                        errorText = null
+                    },
+                    singleLine = true,
+                    isError = errorText != null,
+                    supportingText = errorText?.let { err -> { Text(err, fontSize = 11.sp) } },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Go,
+                    ),
+                    keyboardActions = KeyboardActions(onGo = { trySubmit() }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
+                )
+                if (totalPages > 2) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        val quickTargets = listOf(
+                            1 to tr("First"),
+                            ((totalPages + 1) / 2) to tr("Middle"),
+                            totalPages to tr("Last"),
+                        )
+                        quickTargets.forEach { (pg, label) ->
+                            FilterChip(
+                                selected = inputValue.text.toIntOrNull() == pg,
+                                onClick = { onGoToPage(pg) },
+                                label = { Text("$label ($pg)", fontSize = 11.sp) },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { trySubmit() },
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
+            ) {
+                Text(tr("Go"), color = Color.White, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(tr("Cancel"), color = colors.textSecondary)
+            }
+        },
+    )
 }
 
 @Composable
@@ -2568,10 +2853,10 @@ private fun FloatingPillCoreToolbar(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = NoteinIcons.Undo,
+                        imageVector = LucideIcons.Undo2,
                         contentDescription = "Undo",
                         tint = if (state.canUndo) colors.iconPrimary else colors.iconDisabled,
-                        modifier = Modifier.size(19.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
                 Box(
@@ -2582,10 +2867,10 @@ private fun FloatingPillCoreToolbar(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = NoteinIcons.Redo,
+                        imageVector = LucideIcons.Redo2,
                         contentDescription = "Redo",
                         tint = if (state.canRedo) colors.iconPrimary else colors.iconDisabled,
-                        modifier = Modifier.size(19.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
 
@@ -2607,7 +2892,7 @@ private fun FloatingPillCoreToolbar(
                     modifier = Modifier.weight(1f),
                 )
 
-                // Right divider + MoreCircle button
+                // Right divider + More button
                 Box(
                     modifier = Modifier
                         .padding(horizontal = 6.dp)
@@ -2623,10 +2908,10 @@ private fun FloatingPillCoreToolbar(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = NoteinIcons.MoreCircle,
+                        imageVector = LucideIcons.Ellipsis,
                         contentDescription = "More Tools",
                         tint = if (toolbarMoreOpen) colors.accentBlue else colors.iconPrimary,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -2666,26 +2951,26 @@ private fun ScrollableToolbarStrip(
                 else -> false
             }
             val icon: ImageVector = when (item) {
-                ToolbarItemId.PEN_BOX -> NoteinIcons.CalligraphyPen
-                ToolbarItemId.ERASER -> Icons.Default.BorderColor
-                ToolbarItemId.LASSO -> Icons.Default.SelectAll
-                ToolbarItemId.TEXT_BOX -> NoteinIcons.TextBoxA
-                ToolbarItemId.SHAPE -> Icons.Default.Edit
-                ToolbarItemId.STUDY_TAPE -> Icons.Default.Highlight
-                ToolbarItemId.INSERT_IMAGE -> NoteinIcons.ImageFrame
-                ToolbarItemId.INSERT_FILE -> Icons.Default.AttachFile
-                ToolbarItemId.INSERT_STICKER -> NoteinIcons.StickerCard
-                ToolbarItemId.INSERT_AUDIO -> NoteinIcons.Mic
-                ToolbarItemId.AUDIO_PLAYBACK -> NoteinIcons.PlayCircle
-                ToolbarItemId.TABLE -> NoteinIcons.TableGrid
-                ToolbarItemId.RULER -> NoteinIcons.Ruler
-                ToolbarItemId.SNIP_BIDI_LINK -> NoteinIcons.CropSnip
-                ToolbarItemId.SCREENSHOT -> Icons.Default.Screenshot
-                ToolbarItemId.RECOGNIZE_PAGE -> NoteinIcons.ScanPage
-                ToolbarItemId.ANNOTATION -> Icons.Default.Highlight
-                ToolbarItemId.CIRCLE_TO_ASK -> NoteinIcons.AiSparkles
-                ToolbarItemId.LASER_POINTER -> Icons.Default.Highlight
-                ToolbarItemId.HAND -> Icons.Default.PanTool
+                ToolbarItemId.PEN_BOX -> LucideIcons.PenTool
+                ToolbarItemId.ERASER -> LucideIcons.Eraser
+                ToolbarItemId.LASSO -> LucideIcons.Lasso
+                ToolbarItemId.TEXT_BOX -> LucideIcons.Type
+                ToolbarItemId.SHAPE -> LucideIcons.Shapes
+                ToolbarItemId.STUDY_TAPE -> LucideIcons.Highlighter
+                ToolbarItemId.INSERT_IMAGE -> LucideIcons.Image
+                ToolbarItemId.INSERT_FILE -> LucideIcons.Paperclip
+                ToolbarItemId.INSERT_STICKER -> LucideIcons.Sticker
+                ToolbarItemId.INSERT_AUDIO -> LucideIcons.Mic
+                ToolbarItemId.AUDIO_PLAYBACK -> LucideIcons.Volume2
+                ToolbarItemId.TABLE -> LucideIcons.Table2
+                ToolbarItemId.RULER -> LucideIcons.Ruler
+                ToolbarItemId.SNIP_BIDI_LINK -> LucideIcons.Crop
+                ToolbarItemId.SCREENSHOT -> LucideIcons.SquareDashed
+                ToolbarItemId.RECOGNIZE_PAGE -> LucideIcons.ScanText
+                ToolbarItemId.ANNOTATION -> LucideIcons.Bookmark
+                ToolbarItemId.CIRCLE_TO_ASK -> LucideIcons.Sparkles
+                ToolbarItemId.LASER_POINTER -> LucideIcons.WandSparkles
+                ToolbarItemId.HAND -> LucideIcons.Hand
             }
             val tint = when {
                 item == ToolbarItemId.INSERT_AUDIO && state.isRecordingAudio -> Color(0xFFFF5C77)
@@ -2703,7 +2988,7 @@ private fun ScrollableToolbarStrip(
                     imageVector = icon,
                     contentDescription = item.displayName,
                     tint = tint,
-                    modifier = Modifier.size(19.dp),
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }

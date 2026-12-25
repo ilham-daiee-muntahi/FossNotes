@@ -21,12 +21,28 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
 
 /**
+ * High-DPI clipped PDF viewport tile rendered on demand when zoomed in (>1.35x up to 10x)
+ * so text PDFs stay razor-sharp without allocating multi-hundred-MB full-page bitmaps.
+ */
+data class PdfZoomTile(
+    val pageId: String,
+    val pdfPageIndex: Int,
+    val normLeft: Float,
+    val normTop: Float,
+    val normRight: Float,
+    val normBottom: Float,
+    val zoomLevel: Float,
+    val bitmap: Bitmap,
+)
+
+/**
  * Hardware-accelerated API 29+ RenderNode display-list cache per page.
- * Renders paper template + extended margins + rotated PDF page bitmap + rich elements + committed ink
- * with thread-safe stroke caching, live texture binding, and Audio-Synced Ink Replay dimming/illumination.
+ * Renders paper template + extended margins + rotated PDF page bitmap + crisp zoom tile +
+ * rich elements + committed ink with thread-safe stroke caching, live texture binding,
+ * and Audio-Synced Ink Replay dimming/illumination.
  */
 class RenderNodePageCache(
-    private val maxEntries: Int = 32,
+    private val maxEntries: Int = 12,
 ) {
     private class CachedEntry(
         val node: RenderNode,
@@ -37,9 +53,14 @@ class RenderNodePageCache(
         val pdfBitmapIdentity: Int,
     )
 
-    private val lru = object : LinkedHashMap<String, CachedEntry>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEntry>?): Boolean =
-            size > maxEntries
+    private val lru = object : LinkedHashMap<String, CachedEntry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEntry>?): Boolean {
+            if (size > maxEntries) {
+                eldest?.value?.node?.discardDisplayList()
+                return true
+            }
+            return false
+        }
     }
 
     private val strokeCache = ConcurrentHashMap<String, CachedStrokeRenderables>()
@@ -55,16 +76,30 @@ class RenderNodePageCache(
         CanvasStrokeRenderer.create(BrushRegistry.textureBitmapStore())
     }
     private val bitmapFilterPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val marginGuidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x3378909C
+    private val marginZonePaintLight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFEEF1F6.toInt()
+        style = Paint.Style.FILL
+    }
+    private val marginZonePaintDark = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF1E242D.toInt()
+        style = Paint.Style.FILL
+    }
+    private val marginGuidePaintLight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x8864748B.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = 1.5f
-        pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
+        strokeWidth = 2f
+        pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
+    }
+    private val marginGuidePaintDark = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x9994A3B8.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
     }
 
     fun invalidatePage(pageId: String) {
         pageVersions[pageId] = (pageVersions[pageId] ?: 0L) + 1L
-        lru.remove(pageId)
+        lru.remove(pageId)?.node?.discardDisplayList()
     }
 
     fun invalidateStroke(strokeId: String) {
@@ -88,6 +123,7 @@ class RenderNodePageCache(
         strokes: List<RawStrokeData>,
         richElements: PageRichElements = PageRichElements(),
         pdfPageBitmap: Bitmap? = null,
+        pdfZoomTile: PdfZoomTile? = null,
         visibleLayerIds: Set<String>,
         layerOrder: List<String>,
         layerVisibilityMask: Long,
@@ -98,12 +134,18 @@ class RenderNodePageCache(
         bypassRenderNodeCache: Boolean = false,
         audioSyncOffsets: Map<String, Long>? = null,
         audioPlayheadMs: Long = -1L,
+        hiddenTextBoxTextId: String? = null,
+        hiddenTableCell: Triple<String, Int, Int>? = null,
     ) {
         val (pageW, pageH) = page.resolvedSizeWithMargins()
         val safePdfBmp = pdfPageBitmap?.takeIf { !it.isRecycled }
+        val safeZoomTile = pdfZoomTile?.takeIf { !it.bitmap.isRecycled && it.pdfPageIndex == page.pdfPageIndex }
         val audioSyncActive = audioSyncOffsets != null && audioSyncOffsets.isNotEmpty() && audioPlayheadMs >= 0L
+        val inlineEditActive = hiddenTextBoxTextId != null || hiddenTableCell != null
 
-        if (!canvas.isHardwareAccelerated || bypassRenderNodeCache || audioSyncActive) {
+        // When zoomed in with a crisp PDF tile (or >2.2x zoom where quantized RenderNode would blur ink/text),
+        // or while typing inline on the document, draw directly to the hardware canvas.
+        if (!canvas.isHardwareAccelerated || bypassRenderNodeCache || audioSyncActive || inlineEditActive || safeZoomTile != null || currentZoom > 2.2f) {
             canvas.save()
             canvas.translate(screenOffsetX, screenOffsetY)
             canvas.scale(currentZoom, currentZoom)
@@ -115,12 +157,15 @@ class RenderNodePageCache(
                 strokes = strokes,
                 richElements = richElements,
                 pdfPageBitmap = safePdfBmp,
+                pdfZoomTile = safeZoomTile,
                 visibleLayerIds = visibleLayerIds,
                 layerOrder = layerOrder,
                 darkInvert = darkInvert,
                 audioSyncOffsets = audioSyncOffsets,
                 audioPlayheadMs = audioPlayheadMs,
                 canvasScale = currentZoom,
+                hiddenTextBoxTextId = hiddenTextBoxTextId,
+                hiddenTableCell = hiddenTableCell,
             )
             canvas.restore()
             return
@@ -140,6 +185,7 @@ class RenderNodePageCache(
             entry.cachedZoom != bucket
 
         if (needsRecord) {
+            entry?.node?.discardDisplayList()
             val node = RenderNode("FossNotesPage_${page.id}")
             val recW = ceil(pageW * bucket).toInt().coerceAtLeast(1)
             val recH = ceil(pageH * bucket).toInt().coerceAtLeast(1)
@@ -155,6 +201,7 @@ class RenderNodePageCache(
                     strokes = strokes,
                     richElements = richElements,
                     pdfPageBitmap = safePdfBmp,
+                    pdfZoomTile = null,
                     visibleLayerIds = visibleLayerIds,
                     layerOrder = layerOrder,
                     darkInvert = darkInvert,
@@ -202,6 +249,8 @@ class RenderNodePageCache(
         darkInvert: Boolean,
         audioSyncOffsets: Map<String, Long>? = null,
         audioPlayheadMs: Long = -1L,
+        hiddenTextBoxTextId: String? = null,
+        hiddenTableCell: Triple<String, Int, Int>? = null,
     ) {
         val (pageW, _) = page.resolvedSizeWithMargins()
         val cullRect = visibleWorldRect.expanded(240f)
@@ -249,7 +298,14 @@ class RenderNodePageCache(
             )
         }
 
-        RichElementPainter.drawAll(canvas, richElements, visibleLayerIds, darkInvert)
+        RichElementPainter.drawAll(
+            canvas = canvas,
+            elements = richElements,
+            visibleLayerIds = visibleLayerIds,
+            darkInvert = darkInvert,
+            hiddenTextBoxTextId = hiddenTextBoxTextId,
+            hiddenTableCell = hiddenTableCell,
+        )
 
         val visibleStrokes = if (strokes.size > 40) {
             strokes.filter { it.computeWorldBounds().intersects(cullRect) }
@@ -277,6 +333,7 @@ class RenderNodePageCache(
         strokes: List<RawStrokeData>,
         richElements: PageRichElements = PageRichElements(),
         pdfPageBitmap: Bitmap? = null,
+        pdfZoomTile: PdfZoomTile? = null,
         visibleLayerIds: Set<String>,
         layerOrder: List<String>,
         darkInvert: Boolean,
@@ -285,29 +342,65 @@ class RenderNodePageCache(
         audioSyncOffsets: Map<String, Long>? = null,
         audioPlayheadMs: Long = -1L,
         canvasScale: Float = 1f,
+        hiddenTextBoxTextId: String? = null,
+        hiddenTableCell: Triple<String, Int, Int>? = null,
     ) {
         if (withBackground) {
-            PaperStylePainter.drawPaperBackground(canvas, pageW, pageH, page.paperTheme, darkInvert)
             val (baseW, baseH) = page.resolvedSize()
-            if (pdfPageBitmap != null && !pdfPageBitmap.isRecycled) {
+            if (page.hasExtendedMargins()) {
+                // Distinct softly-tinted extended margin canvas surrounding the inner page
+                canvas.drawRect(0f, 0f, pageW, pageH, if (darkInvert) marginZonePaintDark else marginZonePaintLight)
+                canvas.save()
+                canvas.translate(page.marginLeftPx, page.marginTopPx)
+                canvas.clipRect(0f, 0f, baseW, baseH)
+                PaperStylePainter.drawPaperBackground(canvas, baseW, baseH, page.paperTheme, darkInvert)
+                canvas.restore()
+            } else {
+                PaperStylePainter.drawPaperBackground(canvas, pageW, pageH, page.paperTheme, darkInvert)
+            }
+
+            val safeTile = pdfZoomTile?.takeIf { !it.bitmap.isRecycled && it.pdfPageIndex == page.pdfPageIndex }
+            if ((pdfPageBitmap != null && !pdfPageBitmap.isRecycled) || safeTile != null) {
                 val cx = page.marginLeftPx + baseW * 0.5f
                 val cy = page.marginTopPx + baseH * 0.5f
                 val rot = page.rotation
                 if (rot == PageRotation.DEG_0) {
-                    val dest = RectF(
-                        page.marginLeftPx,
-                        page.marginTopPx,
-                        page.marginLeftPx + baseW,
-                        page.marginTopPx + baseH,
-                    )
-                    canvas.drawBitmap(pdfPageBitmap, null, dest, bitmapFilterPaint)
+                    if (pdfPageBitmap != null && !pdfPageBitmap.isRecycled) {
+                        val dest = RectF(
+                            page.marginLeftPx,
+                            page.marginTopPx,
+                            page.marginLeftPx + baseW,
+                            page.marginTopPx + baseH,
+                        )
+                        canvas.drawBitmap(pdfPageBitmap, null, dest, bitmapFilterPaint)
+                    }
+                    if (safeTile != null) {
+                        val tileDest = RectF(
+                            page.marginLeftPx + safeTile.normLeft * baseW,
+                            page.marginTopPx + safeTile.normTop * baseH,
+                            page.marginLeftPx + safeTile.normRight * baseW,
+                            page.marginTopPx + safeTile.normBottom * baseH,
+                        )
+                        canvas.drawBitmap(safeTile.bitmap, null, tileDest, bitmapFilterPaint)
+                    }
                 } else {
                     val (unrotW, unrotH) = page.paperSpec.resolvedSize(page.orientation, PageRotation.DEG_0)
                     canvas.save()
                     canvas.translate(cx, cy)
                     canvas.rotate(rot.degrees.toFloat())
-                    val dest = RectF(-unrotW * 0.5f, -unrotH * 0.5f, unrotW * 0.5f, unrotH * 0.5f)
-                    canvas.drawBitmap(pdfPageBitmap, null, dest, bitmapFilterPaint)
+                    if (pdfPageBitmap != null && !pdfPageBitmap.isRecycled) {
+                        val dest = RectF(-unrotW * 0.5f, -unrotH * 0.5f, unrotW * 0.5f, unrotH * 0.5f)
+                        canvas.drawBitmap(pdfPageBitmap, null, dest, bitmapFilterPaint)
+                    }
+                    if (safeTile != null) {
+                        val tileDest = RectF(
+                            -unrotW * 0.5f + safeTile.normLeft * unrotW,
+                            -unrotH * 0.5f + safeTile.normTop * unrotH,
+                            -unrotW * 0.5f + safeTile.normRight * unrotW,
+                            -unrotH * 0.5f + safeTile.normBottom * unrotH,
+                        )
+                        canvas.drawBitmap(safeTile.bitmap, null, tileDest, bitmapFilterPaint)
+                    }
                     canvas.restore()
                 }
             }
@@ -317,14 +410,21 @@ class RenderNodePageCache(
                     page.marginTopPx,
                     page.marginLeftPx + baseW,
                     page.marginTopPx + baseH,
-                    marginGuidePaint,
+                    if (darkInvert) marginGuidePaintDark else marginGuidePaintLight,
                 )
             }
         }
 
         if (!withElements) return
 
-        RichElementPainter.drawAll(canvas, richElements, visibleLayerIds, darkInvert)
+        RichElementPainter.drawAll(
+            canvas = canvas,
+            elements = richElements,
+            visibleLayerIds = visibleLayerIds,
+            darkInvert = darkInvert,
+            hiddenTextBoxTextId = hiddenTextBoxTextId,
+            hiddenTableCell = hiddenTableCell,
+        )
         drawStrokesList(
             canvas = canvas,
             strokes = strokes,
@@ -433,8 +533,7 @@ class RenderNodePageCache(
         zoom <= 0.45f -> 0.35f
         zoom <= 0.85f -> 0.65f
         zoom <= 1.5f -> 1.0f
-        zoom <= 3.0f -> 2.0f
-        else -> 3.0f
+        else -> 2.0f
     }
 
     companion object {

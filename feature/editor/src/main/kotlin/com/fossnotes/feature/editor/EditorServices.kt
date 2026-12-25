@@ -9,6 +9,7 @@ import android.util.Base64
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.fossnotes.core.model.AiChatMessage
 import com.fossnotes.core.model.DocumentSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -254,27 +255,111 @@ object AiAssistantService {
         buildExtractiveSummary(noteId, noteTitle, cleanText)
     }
 
+    suspend fun sendChatConversation(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        history: List<AiChatMessage>,
+        userPrompt: String,
+        contextLabel: String = "",
+        contextText: String = "",
+        attachedImageBitmap: Bitmap? = null,
+    ): String = withContext(Dispatchers.IO) {
+        val cleanPrompt = userPrompt.trim()
+        val cleanContext = contextText.trim().take(8000)
+
+        if (apiKey.isBlank() && !baseUrl.contains("localhost") && !baseUrl.contains("127.0.0.1")) {
+            return@withContext buildLocalChatFallback(cleanPrompt, contextLabel, cleanContext)
+        }
+
+        val imageDataUrl = attachedImageBitmap?.takeIf { !it.isRecycled }?.let { bmp ->
+            val baos = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+            "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+        }
+
+        val combinedUserText = buildString {
+            if (cleanContext.isNotBlank()) {
+                val label = contextLabel.ifBlank { "Note Context" }
+                append("[$label]\n").append(cleanContext).append("\n\n")
+            }
+            append(cleanPrompt.ifBlank { "Explain the attached content." })
+        }
+
+        val latestUserContent: kotlinx.serialization.json.JsonElement = if (imageDataUrl != null) {
+            buildJsonArray {
+                add(buildJsonObject {
+                    put("type", JsonPrimitive("text"))
+                    put("text", JsonPrimitive(combinedUserText))
+                })
+                add(buildJsonObject {
+                    put("type", JsonPrimitive("image_url"))
+                    put("image_url", buildJsonObject { put("url", JsonPrimitive(imageDataUrl)) })
+                })
+            }
+        } else {
+            JsonPrimitive(combinedUserText)
+        }
+
+        val messages = buildJsonArray {
+            add(buildJsonObject {
+                put("role", JsonPrimitive("system"))
+                put(
+                    "content",
+                    JsonPrimitive(
+                        "You are FossNotes AI, a clear and helpful study & note-taking assistant. " +
+                            "Respond in clean GitHub-flavored Markdown (use headings, bullet lists, bold key terms, tables, and fenced code blocks when helpful).",
+                    ),
+                )
+            })
+            history.takeLast(12).forEach { msg ->
+                val role = if (msg.role == "assistant") "assistant" else "user"
+                add(buildJsonObject {
+                    put("role", JsonPrimitive(role))
+                    put("content", JsonPrimitive(msg.content))
+                })
+            }
+            add(buildJsonObject {
+                put("role", JsonPrimitive("user"))
+                put("content", latestUserContent)
+            })
+        }
+
+        callChatCompletionMessages(baseUrl, apiKey, model, messages)
+            ?: buildLocalChatFallback(cleanPrompt, contextLabel, cleanContext)
+    }
+
     private fun callChatCompletion(
         baseUrl: String,
         apiKey: String,
         model: String,
         systemPrompt: String,
         userContent: kotlinx.serialization.json.JsonElement,
+    ): String? {
+        val messages = buildJsonArray {
+            add(buildJsonObject {
+                put("role", JsonPrimitive("system"))
+                put("content", JsonPrimitive(systemPrompt))
+            })
+            add(buildJsonObject {
+                put("role", JsonPrimitive("user"))
+                put("content", userContent)
+            })
+        }
+        return callChatCompletionMessages(baseUrl, apiKey, model, messages)
+    }
+
+    private fun callChatCompletionMessages(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        messages: JsonArray,
     ): String? = runCatching {
         val cleanBase = baseUrl.trimEnd('/')
         val url = if (cleanBase.endsWith("/chat/completions")) cleanBase else "$cleanBase/chat/completions"
         val bodyJson = buildJsonObject {
             put("model", JsonPrimitive(model.ifBlank { "gpt-4o-mini" }))
-            put("messages", buildJsonArray {
-                add(buildJsonObject {
-                    put("role", JsonPrimitive("system"))
-                    put("content", JsonPrimitive(systemPrompt))
-                })
-                add(buildJsonObject {
-                    put("role", JsonPrimitive("user"))
-                    put("content", userContent)
-                })
-            })
+            put("messages", messages)
             put("temperature", JsonPrimitive(0.3))
         }.toString()
 
@@ -293,6 +378,30 @@ object AiAssistantService {
                 ?.get("content")?.jsonPrimitive?.contentOrNull?.trim()
         }
     }.getOrNull()
+
+    private fun buildLocalChatFallback(prompt: String, contextLabel: String, contextText: String): String {
+        val isExtractOnly = prompt.equals("Extract Text", ignoreCase = true) ||
+            prompt.startsWith("Extract text", ignoreCase = true)
+        if (isExtractOnly) {
+            return if (contextText.isBlank()) {
+                "No readable text was detected in the attached region."
+            } else {
+                "### Extracted Text\n\n> ${contextText.replace("\n", "\n> ")}"
+            }
+        }
+        return buildString {
+            if (contextText.isNotBlank()) {
+                val heading = contextLabel.ifBlank { "Attached Context" }
+                append("### $heading\n")
+                val excerpt = contextText.take(600).replace("\n", "\n> ")
+                append("> $excerpt\n\n")
+            }
+            append("**Offline Assistant Mode**\n\n")
+            append("Add your own API key in **Settings → AI Assistant** to get full multi-turn AI responses:\n")
+            append("- Supports **OpenAI**, **OpenRouter**, **Groq**, or local **Ollama**\n")
+            append("- Your chat history for this note is saved locally on your device")
+        }
+    }
 
     private fun parseSummaryJson(noteId: String, rawReply: String): DocumentSummary? = runCatching {
         val start = rawReply.indexOf('{')

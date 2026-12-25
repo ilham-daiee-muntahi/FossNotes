@@ -213,4 +213,79 @@ class DatabaseIntegrationTest {
         assertThat(after.strokesByPage[pageId]).isEmpty()
         assertThat(after.richElementsByPage[pageId]!!.textBoxes).isEmpty()
     }
+
+    @Test
+    fun aiChatHistoryTableFontAndAtomicMarginShift_persistAndCascadeCleanly() = runTest {
+        val note = repository.createNote("Physics Notes")
+        val bundle = repository.loadNoteBundle(note.id)!!
+        val page = bundle.pages[0]
+        val layerId = bundle.layers[0].id
+
+        val tbl = TableItem(
+            id = "tbl_font",
+            pageId = page.id,
+            layerId = layerId,
+            x = 100f,
+            y = 150f,
+            rows = 2,
+            cols = 2,
+            cells = listOf(listOf("F", "ma"), listOf("E", "mc2")),
+            fontFamily = "caveat",
+        )
+        val tb = TextBoxItem("tb_shift", page.id, layerId, "Formula", 50f, 80f)
+        repository.upsertTable(tbl)
+        repository.upsertTextBox(tb)
+
+        val shiftedPage = page.copy(marginLeftPx = 160f, marginTopPx = 120f, marginRightPx = 240f, marginBottomPx = 200f)
+        val shiftedRich = mapOf(
+            page.id to com.fossnotes.core.model.PageRichElements(
+                textBoxes = listOf(tb.copy(x = tb.x + 160f, y = tb.y + 120f)),
+                tables = listOf(tbl.copy(x = tbl.x + 160f, y = tbl.y + 120f)),
+            ),
+        )
+        repository.updatePagesMarginsAndContent(
+            updatedPages = listOf(shiftedPage),
+            updatedRichByPage = shiftedRich,
+            updatedStrokes = emptyList(),
+        )
+
+        val m1 = com.fossnotes.core.model.AiChatMessage("m1", note.id, "user", "Explain F=ma", "Page 1", 1000L)
+        val m2 = com.fossnotes.core.model.AiChatMessage("m2", note.id, "assistant", "**Newton's Second Law**", "", 2000L)
+        repository.addAiChatMessage(m1)
+        repository.addAiChatMessage(m2)
+
+        val chat = repository.observeAiChatMessages(note.id).first()
+        assertThat(chat.map { it.id }).containsExactly("m1", "m2").inOrder()
+
+        val reloaded = repository.loadNoteBundle(note.id)!!
+        assertThat(reloaded.pages[0].marginLeftPx).isEqualTo(160f)
+        assertThat(reloaded.pages[0].marginBottomPx).isEqualTo(200f)
+        val reloadedTbl = reloaded.richElementsByPage[page.id]!!.tables.single()
+        assertThat(reloadedTbl.fontFamily).isEqualTo("caveat")
+        assertThat(reloadedTbl.x).isEqualTo(260f)
+        val reloadedTb = reloaded.richElementsByPage[page.id]!!.textBoxes.single()
+        assertThat(reloadedTb.x).isEqualTo(210f)
+        assertThat(reloadedTb.y).isEqualTo(200f)
+
+        repository.deleteNotePermanently(note.id)
+        assertThat(repository.getAiChatMessages(note.id)).isEmpty()
+    }
+
+    @Test
+    fun bulkLoadNoteBundle_handlesOver500PagesWithoutSqliteBindLimitCrash() = runTest {
+        val pageSizes = List(520) { 595f to 842f }
+        val note = repository.createPdfNote(
+            title = "Large Physiology Manual",
+            pdfFilePath = "/tmp/manual.pdf",
+            pageSizesPt = pageSizes,
+        )
+        val loaded = repository.loadNoteBundle(note.id)
+        assertThat(loaded).isNotNull()
+        assertThat(loaded!!.pages).hasSize(520)
+        val lastPage = loaded.pages.last()
+        repository.upsertTextBox(TextBoxItem("tb_last", lastPage.id, loaded.layers[0].id, "End", 20f, 20f))
+
+        val reloaded = repository.loadNoteBundle(note.id)!!
+        assertThat(reloaded.richElementsByPage[lastPage.id]?.textBoxes?.map { it.id }).containsExactly("tb_last")
+    }
 }

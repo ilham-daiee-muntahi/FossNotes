@@ -1256,6 +1256,8 @@ private class StylusTestPadView(context: Context) : View(context) {
                     else -> StrokeToolType.UNKNOWN
                 }
                 val rawP = event.pressure
+                val rawTilt = event.getAxisValue(MotionEvent.AXIS_TILT, 0)
+                val rawOrient = event.orientation
                 val remapped = BrushDynamics.remapStylusPressure(rawP, currentParams.pressureSensitivity, activeToolType, isFirstSample = true)
                 val stab = RealTimeStrokeStabilizer(currentParams.stability)
                 stabilizer = stab
@@ -1265,7 +1267,7 @@ private class StylusTestPadView(context: Context) : View(context) {
                     colorArgb = currentColorArgb,
                     size = currentSize,
                     params = currentParams,
-                    points = mutableListOf(StrokeSamplePoint(fx, fy, 0L, fp)),
+                    points = mutableListOf(StrokeSamplePoint(fx, fy, 0L, fp, rawTilt, rawOrient)),
                 )
                 activeStroke = padStroke
                 strokes.add(padStroke)
@@ -1283,9 +1285,11 @@ private class StylusTestPadView(context: Context) : View(context) {
                     val hx = if (h < hist) event.getHistoricalX(0, h) else event.x
                     val hy = if (h < hist) event.getHistoricalY(0, h) else event.y
                     val hp = if (h < hist) event.getHistoricalPressure(0, h) else event.pressure
+                    val ht = if (h < hist) event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, 0, h) else event.getAxisValue(MotionEvent.AXIS_TILT, 0)
+                    val ho = if (h < hist) event.getHistoricalOrientation(0, h) else event.orientation
                     val remapped = BrushDynamics.remapStylusPressure(hp, s.params.pressureSensitivity, activeToolType, isFirstSample = false)
                     val (fx, fy, fp) = stab.filter(hx, hy, remapped)
-                    s.points.add(StrokeSamplePoint(fx, fy, h * 4L, fp))
+                    s.points.add(StrokeSamplePoint(fx, fy, h * 4L, fp, ht, ho))
                 }
                 onLivePressureChanged?.invoke((event.pressure.coerceIn(0f, 1f) * 100f).toInt())
                 invalidate()
@@ -1296,8 +1300,9 @@ private class StylusTestPadView(context: Context) : View(context) {
                 val stab = stabilizer
                 if (s != null && stab != null) {
                     val lastP = s.points.lastOrNull()?.pressure ?: 0.5f
+                    val lastTilt = s.points.lastOrNull()?.tiltRadians ?: 0f
                     for ((fx, fy, fp) in stab.finishToward(event.x, event.y, lastP)) {
-                        s.points.add(StrokeSamplePoint(fx, fy, 0L, fp))
+                        s.points.add(StrokeSamplePoint(fx, fy, 0L, fp, lastTilt, 0f))
                     }
                 }
                 activeStroke = null
@@ -1313,20 +1318,22 @@ private class StylusTestPadView(context: Context) : View(context) {
     override fun onDraw(canvas: AndroidCanvas) {
         super.onDraw(canvas)
         if (strokes.isEmpty()) {
-            // Draw live synthetic pressure wave preview reflecting current Thickness / Pressure / Ink Flow / Nib Angle
+            // Draw live synthetic pressure (and tilt for Pencil) wave preview
             val w = width.toFloat()
             val h = height.toFloat()
             if (w <= 20f || h <= 10f) return
-            val samplePts = ArrayList<StrokeSamplePoint>(32)
-            val padX = w * 0.14f
-            for (i in 0..31) {
-                val t = i / 31f
+            val isPencil = currentFamilyId == com.fossnotes.core.model.RawStrokeData.BRUSH_PENCIL
+            val samplePts = ArrayList<StrokeSamplePoint>(36)
+            val padX = w * 0.12f
+            for (i in 0..35) {
+                val t = i / 35f
                 val px = padX + (w - padX * 2f) * t
                 val py = h * 0.52f + kotlin.math.sin(t * Math.PI * 2.0).toFloat() * (h * 0.24f)
-                // Simulate soft->firm->soft stylus pressure curve
-                val simRawP = (0.12f + 0.80f * kotlin.math.sin(t * Math.PI).toFloat()).coerceIn(0.05f, 1f)
+                val simRawP = (0.14f + 0.78f * kotlin.math.sin(t * Math.PI).toFloat()).coerceIn(0.05f, 1f)
                 val p = BrushDynamics.remapStylusPressure(simRawP, currentParams.pressureSensitivity, StrokeToolType.STYLUS)
-                samplePts.add(StrokeSamplePoint(px, py, i * 8L, p))
+                // For Pencil, gently showcase upright tip on left transitioning to tilted shading on right
+                val simTilt = if (isPencil) ((t - 0.45f) * 1.45f).coerceIn(0f, 0.85f) else 0f
+                samplePts.add(StrokeSamplePoint(px, py, i * 8L, p, simTilt, 0f))
             }
             DynamicStrokeRenderer.drawPolyline(
                 canvas = canvas,

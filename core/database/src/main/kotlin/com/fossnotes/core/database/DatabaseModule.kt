@@ -28,7 +28,7 @@ object DatabaseModule {
     fun provideContentDatabase(@ApplicationContext context: Context): ContentDatabase =
         Room.databaseBuilder(context, ContentDatabase::class.java, "fossnotes_content.db")
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-            .addMigrations(ContentDatabase.MIGRATION_3_4)
+            .addMigrations(ContentDatabase.MIGRATION_3_4, ContentDatabase.MIGRATION_4_5)
             .fallbackToDestructiveMigrationFrom(1, 2)
             .build()
 
@@ -73,4 +73,7 @@ object DatabaseModule {
 
     @Provides
     fun provideDocumentSummaryDao(db: ContentDatabase): DocumentSummaryDao = db.documentSummaryDao()
+
+    @Provides
+    fun provideAiChatDao(db: ContentDatabase): AiChatDao = db.aiChatDao()
 }

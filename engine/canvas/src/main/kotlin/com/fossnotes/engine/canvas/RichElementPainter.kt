@@ -61,6 +61,8 @@ object RichElementPainter {
         elements: PageRichElements,
         visibleLayerIds: Set<String>,
         darkInvert: Boolean,
+        hiddenTextBoxTextId: String? = null,
+        hiddenTableCell: Triple<String, Int, Int>? = null,
     ) {
         for (q in elements.quotes) {
             drawQuote(canvas, q)
@@ -77,12 +79,17 @@ object RichElementPainter {
         }
         for (table in elements.tables) {
             if (isLayerVisible(table.layerId, visibleLayerIds)) {
-                drawTable(canvas, table, darkInvert)
+                val skipCell = if (hiddenTableCell != null && hiddenTableCell.first == table.id) {
+                    hiddenTableCell.second to hiddenTableCell.third
+                } else {
+                    null
+                }
+                drawTable(canvas, table, darkInvert, skipCell)
             }
         }
         for (tb in elements.textBoxes) {
             if (isLayerVisible(tb.layerId, visibleLayerIds)) {
-                drawTextBox(canvas, tb, darkInvert)
+                drawTextBox(canvas, tb, darkInvert, hideText = hiddenTextBoxTextId == tb.id)
             }
         }
         for (link in elements.dualLinks) {
@@ -493,7 +500,12 @@ object RichElementPainter {
         }
     }
 
-    private fun drawTable(canvas: Canvas, table: TableItem, darkInvert: Boolean) {
+    private fun drawTable(
+        canvas: Canvas,
+        table: TableItem,
+        darkInvert: Boolean,
+        hiddenCell: Pair<Int, Int>? = null,
+    ) {
         val rows = table.rows.coerceAtLeast(1)
         val cols = table.cols.coerceAtLeast(1)
         val rowH = table.height / rows
@@ -519,25 +531,39 @@ object RichElementPainter {
             canvas.drawLine(x, table.y, x, table.y + table.height, borderPaint)
         }
 
+        val headerTypeface = BundledFontRegistry.resolve(table.fontFamily, Typeface.BOLD)
+        val bodyTypeface = BundledFontRegistry.resolve(table.fontFamily, Typeface.NORMAL)
         val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (darkInvert) PaperStylePainter.invertColorPreservingHue(table.textColorArgb) else table.textColorArgb
-            textSize = (table.fontSizeSp * 1.25f).coerceIn(12f, max(16f, rowH * 0.52f))
+            textSize = (table.fontSizeSp * 1.25f).coerceIn(12f, max(16f, rowH * 0.56f))
         }
         for (r in 0 until rows) {
-            textPaint.isFakeBoldText = r == 0
+            textPaint.typeface = if (r == 0) headerTypeface else bodyTypeface
+            val fm = textPaint.fontMetrics
             for (c in 0 until cols) {
+                if (hiddenCell != null && hiddenCell.first == r && hiddenCell.second == c) continue
                 val value = table.cells.getOrNull(r)?.getOrNull(c).orEmpty()
                 if (value.isNotEmpty()) {
-                    val cellX = table.x + c * colW + 8f
-                    val cellY = table.y + r * rowH + rowH * 0.64f
-                    val maxChars = textPaint.breakText(value, true, (colW - 16f).coerceAtLeast(12f), null)
-                    canvas.drawText(value, 0, maxChars, cellX, cellY, textPaint)
+                    val cellLeft = table.x + c * colW
+                    val cellTop = table.y + r * rowH
+                    val cellCenterY = cellTop + rowH * 0.5f
+                    val baseline = cellCenterY - (fm.ascent + fm.descent) * 0.5f
+                    val maxChars = textPaint.breakText(value, true, (colW - 14f).coerceAtLeast(12f), null)
+                    canvas.save()
+                    canvas.clipRect(cellLeft + 2f, cellTop + 2f, cellLeft + colW - 2f, cellTop + rowH - 2f)
+                    canvas.drawText(value, 0, maxChars, cellLeft + 8f, baseline, textPaint)
+                    canvas.restore()
                 }
             }
         }
     }
 
-    fun drawTextBox(canvas: Canvas, tb: TextBoxItem, darkInvert: Boolean) {
+    fun drawTextBox(
+        canvas: Canvas,
+        tb: TextBoxItem,
+        darkInvert: Boolean,
+        hideText: Boolean = false,
+    ) {
         val rect = RectF(tb.x, tb.y, tb.x + tb.width, tb.y + tb.height)
         val hasBg = Color.alpha(tb.backgroundColorArgb) > 0
         if (hasBg) {
@@ -563,6 +589,8 @@ object RichElementPainter {
             }
         }
         canvas.drawRoundRect(rect, 10f, 10f, framePaint)
+
+        if (hideText) return
 
         val style = when {
             tb.isBold && tb.isItalic -> Typeface.BOLD_ITALIC

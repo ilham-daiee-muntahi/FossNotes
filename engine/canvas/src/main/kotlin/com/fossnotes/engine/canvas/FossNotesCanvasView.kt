@@ -96,6 +96,7 @@ class FossNotesCanvasView(
         fun onTextBoxTapped(item: TextBoxItem) {}
         fun onTextBoxUpdated(item: TextBoxItem) {}
         fun onTableTapped(item: TableItem) {}
+        fun onTableCellTapped(item: TableItem, row: Int, col: Int) {}
         fun onTableUpdated(item: TableItem) {}
         fun onImageTapped(item: ImageItem) {}
         fun onImageUpdated(item: ImageItem) {}
@@ -132,15 +133,28 @@ class FossNotesCanvasView(
             image: ImageItem? = null,
         ) {}
         fun onInfinitePannedAwayChanged(pannedAway: Boolean) {}
+        fun onPdfZoomTileNeeded(
+            page: PageModel,
+            normLeft: Float,
+            normTop: Float,
+            normRight: Float,
+            normBottom: Float,
+            tileWidthPx: Int,
+            tileHeightPx: Int,
+            zoom: Float,
+        ) {}
     }
 
     var callbacks: Callbacks? = null
     var pdfPageBitmapProvider: ((Int) -> Bitmap?)? = null
     var pagePdfBitmapProvider: ((PageModel) -> Bitmap?)? = null
+    var pdfZoomTileProvider: ((PageModel) -> PdfZoomTile?)? = null
 
     val viewport = ViewportController()
-    val pageCache = RenderNodePageCache(maxEntries = 32)
+    val pageCache = RenderNodePageCache(maxEntries = 12)
     val undoRedo = UndoRedoManager(maxDepth = 100)
+
+    private var zoomTileRunnable: Runnable? = null
 
     private val dryView = DryCanvasView(context)
     private val wetInkView = InProgressStrokesView(context)
@@ -210,6 +224,8 @@ class FossNotesCanvasView(
     private var selectedRichKind: SelectedRichKind? = null
     private var selectedRichPageId: String? = null
     private var selectedRichId: String? = null
+    private var inlineEditingTextBoxId: String? = null
+    private var inlineEditingTableCell: Triple<String, Int, Int>? = null
     private var richDragMode: Int = 0 // 0=none, 1=move, 2..9=8 resize handles (TL,T,TR,R,BR,B,BL,L), 10=rotate
     private var richDragStartScreen: Point2D? = null
     private var richDragOrigRect: Rect2D? = null
@@ -412,7 +428,8 @@ class FossNotesCanvasView(
         pages = newPages
         layers = newLayers
         activeLayerId = newActiveLayerId
-        if (isNewNote || prevPages != newPages || viewport.isUnbounded != unbounded) {
+        val layoutChanged = isNewNote || viewport.isUnbounded != unbounded || hasPageLayoutChanged(prevPages, newPages)
+        if (layoutChanged) {
             viewport.setPages(newPages, unbounded)
         }
 
@@ -458,12 +475,13 @@ class FossNotesCanvasView(
             val validLayerIds = newLayers.mapTo(HashSet()) { it.id }
             val prevPageMap = prevPages.associateBy { it.id }
             val layersChanged = prevLayers != newLayers
-            var anyInvalidated = false
+            var anyInvalidated = layoutChanged
 
             strokesByPage.keys.retainAll(validPageIds)
             for (p in newPages) {
                 val existing = strokesByPage[p.id]
-                var pageChanged = layersChanged || prevPageMap[p.id] != p || prevRichByPage[p.id] != richByPage[p.id]
+                val prevP = prevPageMap[p.id]
+                var pageChanged = layersChanged || hasPageVisualChanged(prevP, p) || prevRichByPage[p.id] != richByPage[p.id]
                 if (existing == null) {
                     strokesByPage[p.id] = newStrokes[p.id]?.toMutableList() ?: mutableListOf()
                     pageChanged = true
@@ -488,6 +506,42 @@ class FossNotesCanvasView(
                 overlayView.invalidate()
             }
         }
+    }
+
+    private fun hasPageLayoutChanged(oldPages: List<PageModel>, newPages: List<PageModel>): Boolean {
+        if (oldPages.size != newPages.size) return true
+        for (i in oldPages.indices) {
+            val a = oldPages[i]
+            val b = newPages[i]
+            if (a.id != b.id ||
+                a.paperSpec != b.paperSpec ||
+                a.orientation != b.orientation ||
+                a.rotation != b.rotation ||
+                a.unbounded != b.unbounded ||
+                a.marginLeftPx != b.marginLeftPx ||
+                a.marginTopPx != b.marginTopPx ||
+                a.marginRightPx != b.marginRightPx ||
+                a.marginBottomPx != b.marginBottomPx
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun hasPageVisualChanged(oldPage: PageModel?, newPage: PageModel): Boolean {
+        if (oldPage == null) return true
+        return oldPage.paperSpec != newPage.paperSpec ||
+            oldPage.orientation != newPage.orientation ||
+            oldPage.paperTheme != newPage.paperTheme ||
+            oldPage.rotation != newPage.rotation ||
+            oldPage.unbounded != newPage.unbounded ||
+            oldPage.pdfPageIndex != newPage.pdfPageIndex ||
+            oldPage.sourcePdfPath != newPage.sourcePdfPath ||
+            oldPage.marginLeftPx != newPage.marginLeftPx ||
+            oldPage.marginTopPx != newPage.marginTopPx ||
+            oldPage.marginRightPx != newPage.marginRightPx ||
+            oldPage.marginBottomPx != newPage.marginBottomPx
     }
 
     fun updateRichElements(newRichElements: Map<String, PageRichElements>) {
@@ -613,9 +667,119 @@ class FossNotesCanvasView(
         selectedRichKind = kind
         selectedRichPageId = pageId
         selectedRichId = elementId
+        if (kind == null) {
+            inlineEditingTextBoxId = null
+            inlineEditingTableCell = null
+        }
         activeRotationBadgeDeg = null
         overlayView.invalidate()
+        dryView.invalidate()
         callbacks?.onRichElementSelected(kind, pageId, elementId, getSelectedRichScreenBounds())
+    }
+
+    /**
+     * Marks a TextBox or Table cell as currently being edited inline in Compose so the dry canvas
+     * suppresses duplicate underlying text drawing while keeping borders, fills, and handles crisp.
+     */
+    fun setInlineEditingTarget(textBoxId: String?, tableCell: Triple<String, Int, Int>?) {
+        if (inlineEditingTextBoxId == textBoxId && inlineEditingTableCell == tableCell) return
+        inlineEditingTextBoxId = textBoxId
+        inlineEditingTableCell = tableCell
+        dryView.invalidate()
+        overlayView.invalidate()
+    }
+
+    fun getViewportZoom(): Float = viewport.zoom
+
+    fun getTableCellScreenRect(pageId: String, tableId: String, row: Int, col: Int): RectF? {
+        val table = richByPage[pageId]?.tables?.firstOrNull { it.id == tableId } ?: return null
+        val tr = viewport.pageToScreenTransform(pageId) ?: return null
+        val rows = table.rows.coerceAtLeast(1)
+        val cols = table.cols.coerceAtLeast(1)
+        val r = row.coerceIn(0, rows - 1)
+        val c = col.coerceIn(0, cols - 1)
+        val rowH = table.height / rows
+        val colW = table.width / cols
+        val cellPageRect = Rect2D(
+            table.x + c * colW,
+            table.y + r * rowH,
+            table.x + (c + 1) * colW,
+            table.y + (r + 1) * rowH,
+        )
+        val sb = tr.mapBoundingBox(cellPageRect)
+        return RectF(sb.left, sb.top, sb.right, sb.bottom)
+    }
+
+    /**
+     * Immediately stages a newly inserted/updated rich element into the canvas before Compose runs
+     * AndroidView.update, then selects it so its screen bounds and editing menu open on frame 1.
+     */
+    fun upsertAndSelectRichElement(
+        textBox: TextBoxItem? = null,
+        table: TableItem? = null,
+        image: ImageItem? = null,
+    ) {
+        when {
+            textBox != null -> {
+                val cur = richByPage[textBox.pageId] ?: PageRichElements()
+                richByPage[textBox.pageId] = cur.copy(
+                    textBoxes = cur.textBoxes.filterNot { it.id == textBox.id } + textBox,
+                )
+                pageCache.invalidatePage(textBox.pageId)
+                dryView.invalidate()
+                selectRichElement(SelectedRichKind.TEXT_BOX, textBox.pageId, textBox.id)
+            }
+            table != null -> {
+                val cur = richByPage[table.pageId] ?: PageRichElements()
+                richByPage[table.pageId] = cur.copy(
+                    tables = cur.tables.filterNot { it.id == table.id } + table,
+                )
+                pageCache.invalidatePage(table.pageId)
+                dryView.invalidate()
+                selectRichElement(SelectedRichKind.TABLE, table.pageId, table.id)
+            }
+            image != null -> {
+                val cur = richByPage[image.pageId] ?: PageRichElements()
+                richByPage[image.pageId] = cur.copy(
+                    images = cur.images.filterNot { it.id == image.id } + image,
+                )
+                pageCache.invalidatePage(image.pageId)
+                dryView.invalidate()
+                selectRichElement(SelectedRichKind.IMAGE, image.pageId, image.id)
+            }
+        }
+    }
+
+    /**
+     * Shifts all in-memory strokes on [pageId] by (dx, dy) when left/top extended margins change
+     * so existing PDF annotations and drawings remain anchored over the original page content.
+     * Returns the updated stroke list so the ViewModel can persist them atomically to Room.
+     */
+    fun shiftPageStrokesInMemory(pageId: String, dx: Float, dy: Float): List<RawStrokeData> {
+        if (abs(dx) < 0.01f && abs(dy) < 0.01f) return emptyList()
+        val list = strokesByPage[pageId] ?: return emptyList()
+        if (list.isEmpty()) return emptyList()
+        for (i in list.indices) {
+            val s = list[i]
+            val shifted = s.copy(transform = s.transform.translated(dx, dy))
+            list[i] = shifted
+            pageCache.invalidateStroke(shifted.id)
+        }
+        pageCache.invalidatePage(pageId)
+        dryView.invalidate()
+        overlayView.invalidate()
+        return list.toList()
+    }
+
+    /**
+     * Re-fits page width smoothly after margins expand so newly added margin space is visible immediately.
+     */
+    fun refitPageAfterMarginChange(pageIndex: Int) {
+        if (pageIndex !in pages.indices || viewport.isInfinite) return
+        viewport.fitPageWidth(pageIndex)
+        dryView.invalidate()
+        overlayView.invalidate()
+        notifyViewportChanged()
     }
 
     fun getSelectedRichScreenBounds(): RectF? {
@@ -1203,17 +1367,21 @@ class FossNotesCanvasView(
         }
 
         val (pageW, pageH) = if (includeMargins) page.resolvedSizeWithMargins() else page.resolvedSize()
+        val (fullW, fullH) = page.resolvedSizeWithMargins()
         val scale = (maxSidePx.toFloat() / max(pageW, pageH)).coerceAtMost(1.25f)
         val bmpW = (pageW * scale).toInt().coerceAtLeast(1)
         val bmpH = (pageH * scale).toInt().coerceAtLeast(1)
         val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.scale(scale, scale)
+        if (!includeMargins && page.hasExtendedMargins()) {
+            canvas.translate(-page.marginLeftPx, -page.marginTopPx)
+        }
         val pdfBmp = resolvePdfBitmap(page)
         pageCache.drawPageDirect(
             canvas = canvas,
-            pageW = pageW,
-            pageH = pageH,
+            pageW = fullW,
+            pageH = fullH,
             page = page,
             strokes = pageStrokes,
             richElements = pageRich,
@@ -1266,6 +1434,8 @@ class FossNotesCanvasView(
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         cancelHoldToEraseTimer()
+        zoomTileRunnable?.let { removeCallbacks(it) }
+        zoomTileRunnable = null
         gestureRouter.cancelLongPressTimer()
         if (finishedListenerAttached) {
             wetInkView.removeFinishedStrokesListener(this)
@@ -1561,7 +1731,16 @@ class FossNotesCanvasView(
                 } else if (!wasMoved) {
                     when (kind) {
                         SelectedRichKind.TEXT_BOX -> curRich.textBoxes.firstOrNull { it.id == id }?.let { callbacks?.onTextBoxTapped(it) }
-                        SelectedRichKind.TABLE -> curRich.tables.firstOrNull { it.id == id }?.let { callbacks?.onTableTapped(it) }
+                        SelectedRichKind.TABLE -> curRich.tables.firstOrNull { it.id == id }?.let { tbl ->
+                            val rows = tbl.rows.coerceAtLeast(1)
+                            val cols = tbl.cols.coerceAtLeast(1)
+                            val relX = ((localPt.x - box.left) / box.width().coerceAtLeast(1f)).coerceIn(0f, 0.9999f)
+                            val relY = ((localPt.y - box.top) / box.height().coerceAtLeast(1f)).coerceIn(0f, 0.9999f)
+                            val tappedCol = (relX * cols).toInt().coerceIn(0, cols - 1)
+                            val tappedRow = (relY * rows).toInt().coerceIn(0, rows - 1)
+                            callbacks?.onTableCellTapped(tbl, tappedRow, tappedCol)
+                            callbacks?.onTableTapped(tbl)
+                        }
                         SelectedRichKind.IMAGE -> curRich.images.firstOrNull { it.id == id }?.let { callbacks?.onImageTapped(it) }
                         SelectedRichKind.SHAPE -> Unit
                     }
@@ -3007,6 +3186,8 @@ class FossNotesCanvasView(
         val upPagePt = viewport.screenToPage(pageId, safeUp.x, safeUp.y)
         if (upPagePt != null && stabilizer != null) {
             val nowRel = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+            val lastTilt = dynamicStrokePoints.lastOrNull()?.tiltRadians ?: 0f
+            val lastOrient = dynamicStrokePoints.lastOrNull()?.orientationRadians ?: 0f
             for ((fx, fy, fp) in stabilizer.finishToward(upPagePt.x, upPagePt.y, dynamicLastPressure)) {
                 dynamicStrokePoints.add(
                     StrokeSamplePoint(
@@ -3014,6 +3195,8 @@ class FossNotesCanvasView(
                         y = fy,
                         elapsedTimeMs = nowRel,
                         pressure = fp,
+                        tiltRadians = lastTilt,
+                        orientationRadians = lastOrient,
                     ),
                 )
             }
@@ -3219,6 +3402,13 @@ class FossNotesCanvasView(
             for (table in rich.tables.asReversed()) {
                 if (pt.x in table.x..(table.x + table.width) && pt.y in table.y..(table.y + table.height)) {
                     if (selectedRichKind == SelectedRichKind.TABLE && selectedRichId == table.id) {
+                        val rows = table.rows.coerceAtLeast(1)
+                        val cols = table.cols.coerceAtLeast(1)
+                        val relX = ((pt.x - table.x) / table.width.coerceAtLeast(1f)).coerceIn(0f, 0.9999f)
+                        val relY = ((pt.y - table.y) / table.height.coerceAtLeast(1f)).coerceIn(0f, 0.9999f)
+                        val tappedCol = (relX * cols).toInt().coerceIn(0, cols - 1)
+                        val tappedRow = (relY * rows).toInt().coerceIn(0, rows - 1)
+                        callbacks?.onTableCellTapped(table, tappedRow, tappedCol)
                         callbacks?.onTableTapped(table)
                     } else {
                         selectRichElement(SelectedRichKind.TABLE, pageId, table.id)
@@ -3675,6 +3865,121 @@ class FossNotesCanvasView(
         if (selectedRichKind != null) {
             callbacks?.onRichElementSelected(selectedRichKind, selectedRichPageId, selectedRichId, getSelectedRichScreenBounds())
         }
+        scheduleZoomTileUpdate()
+    }
+
+    private fun scheduleZoomTileUpdate() {
+        zoomTileRunnable?.let { removeCallbacks(it) }
+        if (viewport.isInfinite || viewport.zoom <= 1.35f || pages.isEmpty()) {
+            zoomTileRunnable = null
+            return
+        }
+        val r = Runnable {
+            requestCrispPdfZoomTilesForVisibleViewport()
+        }
+        zoomTileRunnable = r
+        postDelayed(r, 110L)
+    }
+
+    private fun requestCrispPdfZoomTilesForVisibleViewport() {
+        val cb = callbacks ?: return
+        val zoom = viewport.zoom
+        if (viewport.isInfinite || zoom <= 1.35f || width <= 0 || height <= 0) return
+        val visWorld = viewport.visibleWorldRect()
+        val visRange = viewport.visiblePageIndices()
+        if (visRange.isEmpty()) return
+
+        // Prioritize the current page and at most 1 adjacent visible PDF page
+        val candidateIndices = ArrayList<Int>(2)
+        val curIdx = viewport.currentPageIndex()
+        if (curIdx in visRange) candidateIndices.add(curIdx)
+        for (idx in visRange) {
+            if (idx != curIdx && candidateIndices.size < 2) candidateIndices.add(idx)
+        }
+
+        for (idx in candidateIndices) {
+            val page = pages.getOrNull(idx) ?: continue
+            if (page.pdfPageIndex < 0) continue
+            val frame = viewport.getPageWorldFrame(page.id) ?: continue
+            val (baseW, baseH) = page.resolvedSize()
+            if (baseW <= 1f || baseH <= 1f) continue
+
+            val visLeft = max(0f, visWorld.left - frame.left)
+            val visTop = max(0f, visWorld.top - frame.top)
+            val visRight = min(frame.width, visWorld.right - frame.left)
+            val visBottom = min(frame.height, visWorld.bottom - frame.top)
+            if (visRight <= visLeft || visBottom <= visTop) continue
+
+            val (unrotW, unrotH) = page.paperSpec.resolvedSize(page.orientation, com.fossnotes.core.model.PageRotation.DEG_0)
+            var nl: Float
+            var nt: Float
+            var nr: Float
+            var nb: Float
+            if (page.rotation == com.fossnotes.core.model.PageRotation.DEG_0) {
+                nl = ((visLeft - page.marginLeftPx) / baseW).coerceIn(0f, 1f)
+                nt = ((visTop - page.marginTopPx) / baseH).coerceIn(0f, 1f)
+                nr = ((visRight - page.marginLeftPx) / baseW).coerceIn(0f, 1f)
+                nb = ((visBottom - page.marginTopPx) / baseH).coerceIn(0f, 1f)
+            } else {
+                val cx = page.marginLeftPx + baseW * 0.5f
+                val cy = page.marginTopPx + baseH * 0.5f
+                val rad = Math.toRadians(-page.rotation.degrees.toDouble())
+                val cosA = cos(rad).toFloat()
+                val sinA = sin(rad).toFloat()
+                val corners = listOf(
+                    visLeft to visTop,
+                    visRight to visTop,
+                    visRight to visBottom,
+                    visLeft to visBottom,
+                )
+                var minUx = Float.MAX_VALUE
+                var minUy = Float.MAX_VALUE
+                var maxUx = -Float.MAX_VALUE
+                var maxUy = -Float.MAX_VALUE
+                for ((px, py) in corners) {
+                    val dx = px - cx
+                    val dy = py - cy
+                    val ux = dx * cosA - dy * sinA + unrotW * 0.5f
+                    val uy = dx * sinA + dy * cosA + unrotH * 0.5f
+                    if (ux < minUx) minUx = ux
+                    if (uy < minUy) minUy = uy
+                    if (ux > maxUx) maxUx = ux
+                    if (uy > maxUy) maxUy = uy
+                }
+                nl = (minUx / unrotW).coerceIn(0f, 1f)
+                nt = (minUy / unrotH).coerceIn(0f, 1f)
+                nr = (maxUx / unrotW).coerceIn(0f, 1f)
+                nb = (maxUy / unrotH).coerceIn(0f, 1f)
+            }
+            if (nr - nl < 0.01f || nb - nt < 0.01f) continue
+
+            // Add 12% overscan padding around visible slice so small pans keep using the crisp tile
+            val padX = (nr - nl) * 0.12f
+            val padY = (nb - nt) * 0.12f
+            val reqL = (nl - padX).coerceIn(0f, 0.99f)
+            val reqT = (nt - padY).coerceIn(0f, 0.99f)
+            val reqR = (nr + padX).coerceIn(reqL + 0.01f, 1f)
+            val reqB = (nb + padY).coerceIn(reqT + 0.01f, 1f)
+
+            val existingTile = pdfZoomTileProvider?.invoke(page)
+            if (existingTile != null &&
+                !existingTile.bitmap.isRecycled &&
+                existingTile.pdfPageIndex == page.pdfPageIndex &&
+                existingTile.normLeft <= nl + 0.005f &&
+                existingTile.normTop <= nt + 0.005f &&
+                existingTile.normRight >= nr - 0.005f &&
+                existingTile.normBottom >= nb - 0.005f &&
+                abs(existingTile.zoomLevel - zoom) / zoom.coerceAtLeast(1f) < 0.18f
+            ) {
+                continue
+            }
+
+            // Target native display pixels for the visible region (capped at 2048px for RAM safety)
+            val densityBoost = 1.15f
+            val tileW = ((reqR - reqL) * unrotW * zoom * densityBoost).roundToInt().coerceIn(256, 2048)
+            val tileH = ((reqB - reqT) * unrotH * zoom * densityBoost).roundToInt().coerceIn(256, 2048)
+            cb.onPdfZoomTileNeeded(page, reqL, reqT, reqR, reqB, tileW, tileH, zoom)
+        }
     }
 
     private inner class DryCanvasView(context: Context) : View(context) {
@@ -3727,6 +4032,8 @@ class FossNotesCanvasView(
                     darkInvert = darkInvert,
                     audioSyncOffsets = audioSyncOffsets,
                     audioPlayheadMs = audioPlayheadMs,
+                    hiddenTextBoxTextId = inlineEditingTextBoxId,
+                    hiddenTableCell = inlineEditingTableCell,
                 )
                 return
             }
@@ -3751,12 +4058,18 @@ class FossNotesCanvasView(
                     darkInversionEnabled,
                 )
                 val pdfBmp = resolvePdfBitmap(page)
+                val zoomTile = if (viewport.zoom > 1.35f && page.pdfPageIndex >= 0) {
+                    pdfZoomTileProvider?.invoke(page)
+                } else {
+                    null
+                }
                 pageCache.drawPage(
                     canvas = canvas,
                     page = page,
                     strokes = strokesByPage[page.id].orEmpty(),
                     richElements = richByPage[page.id] ?: PageRichElements(),
                     pdfPageBitmap = pdfBmp,
+                    pdfZoomTile = zoomTile,
                     visibleLayerIds = visibleLayerIds,
                     layerOrder = layerOrder,
                     layerVisibilityMask = layerMask,
@@ -3767,6 +4080,8 @@ class FossNotesCanvasView(
                     bypassRenderNodeCache = bypassCache,
                     audioSyncOffsets = audioSyncOffsets,
                     audioPlayheadMs = audioPlayheadMs,
+                    hiddenTextBoxTextId = inlineEditingTextBoxId,
+                    hiddenTableCell = inlineEditingTableCell,
                 )
 
                 canvas.drawRect(topLeft.x, topLeft.y, topLeft.x + screenW, topLeft.y + screenH, borderPaint)
@@ -3997,6 +4312,17 @@ class FossNotesCanvasView(
                         canvas.drawText("🔒", gx, gy + 4.5f * density, richGripTextPaint)
                     }
                     canvas.restore()
+
+                    // Highlight currently inline-edited table cell
+                    if (selectedRichKind == SelectedRichKind.TABLE && pid != null) {
+                        val activeCell = inlineEditingTableCell
+                        if (activeCell != null && activeCell.first == id) {
+                            getTableCellScreenRect(pid, id, activeCell.second, activeCell.third)?.let { cellRect ->
+                                canvas.drawRect(cellRect, selectionFillPaint)
+                                canvas.drawRect(cellRect, richBorderPaint)
+                            }
+                        }
+                    }
 
                     // Live rotation angle pill above image while dragging rotation handle
                     activeRotationBadgeDeg?.let { deg ->

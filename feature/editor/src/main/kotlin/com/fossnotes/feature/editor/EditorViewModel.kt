@@ -18,6 +18,7 @@ import com.fossnotes.core.database.EditorSettings
 import com.fossnotes.core.database.NoteRepository
 import com.fossnotes.core.database.StrokeEntity
 import com.fossnotes.core.sync.CloudSyncManager
+import com.fossnotes.core.model.AiChatMessage
 import com.fossnotes.core.model.AudioAttachment
 import com.fossnotes.core.model.AudioStrokeSync
 import com.fossnotes.core.model.CustomSticker
@@ -50,6 +51,7 @@ import com.fossnotes.core.model.TableItem
 import com.fossnotes.core.model.TextBoxItem
 import com.fossnotes.core.model.ToolKind
 import com.fossnotes.engine.canvas.MutationDelta
+import com.fossnotes.engine.canvas.PdfZoomTile
 import com.fossnotes.engine.canvas.RichElementPainter
 import com.fossnotes.engine.ink.InkStrokeProtoCodec
 import com.fossnotes.engine.pdf.ExportScopeResolver
@@ -155,11 +157,15 @@ data class EditorUiState(
     val dictionaryResult: DictionaryResult? = null,
     val translatedText: String = "",
     val isTranslating: Boolean = false,
-    // AI Assistant
+    // AI Assistant & Persisted Multi-Turn Chat
     val aiLoading: Boolean = false,
     val aiRegionBitmap: Bitmap? = null,
     val aiExtractedText: String = "",
     val aiAnswer: String = "",
+    val aiChatMessages: List<AiChatMessage> = emptyList(),
+    val aiPendingContextLabel: String = "",
+    val aiPendingContextText: String = "",
+    val aiChatSending: Boolean = false,
     // Audio state & Ink-Sync Replay
     val isRecordingAudio: Boolean = false,
     val recordingElapsedMs: Long = 0L,
@@ -206,16 +212,46 @@ class EditorViewModel @Inject constructor(
     private var loadedNoteId: String? = null
     private var viewportSaveJob: Job? = null
     private var trashedPagesJob: Job? = null
+    private var aiChatJob: Job? = null
     private var audioTickerJob: Job? = null
+    private var zoomTileJob: Job? = null
+    private var searchJob: Job? = null
     private val pdfBitmapLock = Any()
+    private val maxPdfBitmapCacheBytes = 48L * 1024L * 1024L
+    private var currentPdfBitmapCacheBytes = 0L
     // Never manually call Bitmap.recycle() on LRU eviction because HWUI RenderThread display lists
     // may still reference a recently drawn page bitmap; NativeAllocationRegistry frees it safely via GC.
-    private val pdfBitmapCache = object : LinkedHashMap<String, Bitmap>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean =
-            size > 24
-    }
+    private val pdfBitmapCache = LinkedHashMap<String, Bitmap>(24, 0.75f, true)
+    private val pdfZoomTileCache = LinkedHashMap<String, PdfZoomTile>(4, 0.75f, true)
     private val pdfTextCache = ConcurrentHashMap<String, String>()
     private val inFlightPdfPages = ConcurrentHashMap.newKeySet<String>()
+
+    private fun putPdfBitmapLocked(key: String, bmp: Bitmap) {
+        pdfBitmapCache.remove(key)?.let { old ->
+            currentPdfBitmapCacheBytes = (currentPdfBitmapCacheBytes - old.allocationByteCount.toLong()).coerceAtLeast(0L)
+        }
+        pdfBitmapCache[key] = bmp
+        currentPdfBitmapCacheBytes += bmp.allocationByteCount.toLong()
+        val it = pdfBitmapCache.entries.iterator()
+        while (currentPdfBitmapCacheBytes > maxPdfBitmapCacheBytes && pdfBitmapCache.size > 2 && it.hasNext()) {
+            val eldest = it.next()
+            if (eldest.key == key) continue
+            currentPdfBitmapCacheBytes = (currentPdfBitmapCacheBytes - eldest.value.allocationByteCount.toLong()).coerceAtLeast(0L)
+            it.remove()
+        }
+    }
+
+    private fun clearPdfCaches() {
+        zoomTileJob?.cancel()
+        zoomTileJob = null
+        synchronized(pdfBitmapLock) {
+            pdfBitmapCache.clear()
+            currentPdfBitmapCacheBytes = 0L
+            pdfZoomTileCache.clear()
+        }
+        pdfTextCache.clear()
+        inFlightPdfPages.clear()
+    }
 
     init {
         viewModelScope.launch {
@@ -260,12 +296,13 @@ class EditorViewModel @Inject constructor(
         super.onCleared()
         viewportSaveJob?.cancel()
         trashedPagesJob?.cancel()
+        aiChatJob?.cancel()
         audioTickerJob?.cancel()
+        zoomTileJob?.cancel()
+        searchJob?.cancel()
         audioEngine.release()
-        synchronized(pdfBitmapLock) {
-            pdfBitmapCache.clear()
-        }
-        inFlightPdfPages.clear()
+        clearPdfCaches()
+        PdfDocumentEngine.closeAllRenderers()
     }
 
     fun clearStatusMessage() {
@@ -278,11 +315,12 @@ class EditorViewModel @Inject constructor(
 
     fun loadNote(noteId: String, forceReload: Boolean = false) {
         if (!forceReload && loadedNoteId == noteId && _uiState.value.noteMeta != null) return
-        // Clean up active audio when switching notes
+        // Clean up active audio & previous note's PDF bitmap cache when switching notes
         if (loadedNoteId != null && loadedNoteId != noteId) {
             audioTickerJob?.cancel()
             audioEngine.stopPlayback()
             if (audioEngine.isRecording) audioEngine.stopRecording()
+            clearPdfCaches()
             _uiState.update {
                 it.copy(
                     playingAudioId = null,
@@ -292,6 +330,12 @@ class EditorViewModel @Inject constructor(
                     activeAudioSyncMap = emptyMap(),
                     isRecordingAudio = false,
                     recordingElapsedMs = 0L,
+                    currentPageExtractedText = "",
+                    aiRegionBitmap = null,
+                    aiExtractedText = "",
+                    aiPendingContextLabel = "",
+                    aiPendingContextText = "",
+                    aiAnswer = "",
                 )
             }
         }
@@ -300,6 +344,12 @@ class EditorViewModel @Inject constructor(
         trashedPagesJob = viewModelScope.launch {
             repository.observeTrashedPagesForNote(noteId).collect { trashed ->
                 _uiState.update { it.copy(trashedPages = trashed) }
+            }
+        }
+        aiChatJob?.cancel()
+        aiChatJob = viewModelScope.launch {
+            repository.observeAiChatMessages(noteId).collect { msgs ->
+                _uiState.update { it.copy(aiChatMessages = msgs) }
             }
         }
         viewModelScope.launch {
@@ -340,6 +390,12 @@ class EditorViewModel @Inject constructor(
             val startPdfPath = startPage?.resolvedPdfPath(bundle.meta.pdfFilePath).orEmpty()
             if (startPage != null && startPdfPath.isNotBlank() && startPage.pdfPageIndex >= 0) {
                 prefetchPdfPage(startPdfPath, startPage.pdfPageIndex)
+                // Warm next page in background for smooth initial scroll
+                val nextPage = bundle.pages.getOrNull(startIdx + 1)
+                val nextPath = nextPage?.resolvedPdfPath(bundle.meta.pdfFilePath).orEmpty()
+                if (nextPage != null && nextPath.isNotBlank() && nextPage.pdfPageIndex >= 0) {
+                    prefetchPdfPage(nextPath, nextPage.pdfPageIndex)
+                }
             }
         }
     }
@@ -367,6 +423,60 @@ class EditorViewModel @Inject constructor(
         return null
     }
 
+    fun getPdfZoomTileForPage(page: PageModel): PdfZoomTile? {
+        if (page.pdfPageIndex < 0) return null
+        synchronized(pdfBitmapLock) {
+            return pdfZoomTileCache[page.id]?.takeIf { !it.bitmap.isRecycled && it.pdfPageIndex == page.pdfPageIndex }
+        }
+    }
+
+    fun requestPdfZoomTile(
+        page: PageModel,
+        normLeft: Float,
+        normTop: Float,
+        normRight: Float,
+        normBottom: Float,
+        tileWidthPx: Int,
+        tileHeightPx: Int,
+        zoom: Float,
+    ) {
+        val meta = _uiState.value.noteMeta ?: return
+        val path = page.resolvedPdfPath(meta.pdfFilePath)
+        if (path.isBlank() || page.pdfPageIndex < 0) return
+        zoomTileJob?.cancel()
+        zoomTileJob = viewModelScope.launch(Dispatchers.IO) {
+            val bmp = PdfDocumentEngine.renderPdfViewportTile(
+                pdfFile = File(path),
+                pageIndex = page.pdfPageIndex,
+                normLeft = normLeft,
+                normTop = normTop,
+                normRight = normRight,
+                normBottom = normBottom,
+                tileWidthPx = tileWidthPx,
+                tileHeightPx = tileHeightPx,
+            ) ?: return@launch
+            val tile = PdfZoomTile(
+                pageId = page.id,
+                pdfPageIndex = page.pdfPageIndex,
+                normLeft = normLeft,
+                normTop = normTop,
+                normRight = normRight,
+                normBottom = normBottom,
+                zoomLevel = zoom,
+                bitmap = bmp,
+            )
+            synchronized(pdfBitmapLock) {
+                pdfZoomTileCache[page.id] = tile
+                while (pdfZoomTileCache.size > 2) {
+                    val eldestKey = pdfZoomTileCache.entries.firstOrNull()?.key ?: break
+                    if (eldestKey == page.id) break
+                    pdfZoomTileCache.remove(eldestKey)
+                }
+            }
+            _uiState.update { it.copy(pdfBitmapRefreshTick = it.pdfBitmapRefreshTick + 1) }
+        }
+    }
+
     /** Synchronous PDF page bitmap fetch for background export workers (never returns null for uncached PDF pages). */
     fun getPdfPageBitmapSync(page: PageModel): Bitmap? {
         val meta = _uiState.value.noteMeta ?: return null
@@ -379,12 +489,17 @@ class EditorViewModel @Inject constructor(
         val rendered = PdfDocumentEngine.renderPdfPageBitmap(File(path), page.pdfPageIndex, 1500)
         if (rendered != null) {
             synchronized(pdfBitmapLock) {
-                pdfBitmapCache[key] = rendered
+                putPdfBitmapLocked(key, rendered)
             }
         }
         return rendered
     }
 
+    /**
+     * Renders only the lightweight RGB_565 base PDF bitmap via pooled native PdfRenderer.
+     * Does NOT invoke PDFBox text extraction on scroll (text is extracted strictly on demand
+     * for Word Study / Search / AI Context, preventing OOM crashes on large PDFs).
+     */
     private fun prefetchPdfPage(pdfPath: String, pdfPageIndex: Int) {
         val key = "$pdfPath#$pdfPageIndex"
         synchronized(pdfBitmapLock) {
@@ -393,24 +508,51 @@ class EditorViewModel @Inject constructor(
         if (!inFlightPdfPages.add(key)) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val bmp = PdfDocumentEngine.renderPdfPageBitmap(File(pdfPath), pdfPageIndex, 1300)
+                val bmp = PdfDocumentEngine.renderPdfPageBitmap(File(pdfPath), pdfPageIndex, 1280)
                 if (bmp != null) {
                     synchronized(pdfBitmapLock) {
-                        pdfBitmapCache[key] = bmp
+                        putPdfBitmapLocked(key, bmp)
                     }
                     _uiState.update { it.copy(pdfBitmapRefreshTick = it.pdfBitmapRefreshTick + 1) }
                 }
-                if (!pdfTextCache.containsKey(key)) {
-                    val txt = PdfDocumentEngine.extractPageText(context, File(pdfPath), pdfPageIndex)
-                    pdfTextCache[key] = txt
-                    val current = _uiState.value.currentPage
-                    val curPath = current?.resolvedPdfPath(_uiState.value.noteMeta?.pdfFilePath.orEmpty()).orEmpty()
-                    if (current != null && curPath == pdfPath && current.pdfPageIndex == pdfPageIndex) {
-                        _uiState.update { it.copy(currentPageExtractedText = txt) }
-                    }
-                }
             } finally {
                 inFlightPdfPages.remove(key)
+            }
+        }
+    }
+
+    /**
+     * Lazily extracts embedded PDF text for the current page only when explicitly needed
+     * (Word Study dialog or AI Page Context), using temp-file-backed PDFBox.
+     */
+    fun ensureCurrentPageTextExtracted(onReady: ((String) -> Unit)? = null) {
+        val st = _uiState.value
+        val page = st.currentPage ?: return
+        val meta = st.noteMeta ?: return
+        val pdfPath = page.resolvedPdfPath(meta.pdfFilePath)
+        if (pdfPath.isBlank() || page.pdfPageIndex < 0) {
+            val richText = st.richElementsByPage[page.id]?.textBoxes
+                ?.filter { it.attachmentFilePath.isBlank() }
+                ?.joinToString("\n") { it.text }
+                .orEmpty()
+            onReady?.invoke(richText)
+            return
+        }
+        val key = "$pdfPath#${page.pdfPageIndex}"
+        val cached = pdfTextCache[key]
+        if (cached != null) {
+            _uiState.update { it.copy(currentPageExtractedText = cached) }
+            onReady?.invoke(cached)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val txt = PdfDocumentEngine.extractPageText(context, File(pdfPath), page.pdfPageIndex)
+            pdfTextCache[key] = txt
+            if (_uiState.value.currentPage?.id == page.id) {
+                _uiState.update { it.copy(currentPageExtractedText = txt) }
+            }
+            withContext(Dispatchers.Main) {
+                onReady?.invoke(txt)
             }
         }
     }
@@ -604,16 +746,22 @@ class EditorViewModel @Inject constructor(
 
     fun onCurrentPageChanged(pageIndex: Int) {
         _uiState.update { it.copy(currentPageIndex = pageIndex) }
-        val page = _uiState.value.pages.getOrNull(pageIndex) ?: return
-        val meta = _uiState.value.noteMeta ?: return
+        val st = _uiState.value
+        val page = st.pages.getOrNull(pageIndex) ?: return
+        val meta = st.noteMeta ?: return
         val pdfPath = page.resolvedPdfPath(meta.pdfFilePath)
         if (pdfPath.isNotBlank() && page.pdfPageIndex >= 0) {
             val key = "$pdfPath#${page.pdfPageIndex}"
             val cached = pdfTextCache[key]
-            if (cached != null) {
-                _uiState.update { it.copy(currentPageExtractedText = cached) }
-            } else {
-                prefetchPdfPage(pdfPath, page.pdfPageIndex)
+            _uiState.update { it.copy(currentPageExtractedText = cached.orEmpty()) }
+            prefetchPdfPage(pdfPath, page.pdfPageIndex)
+            // Warm ±1 adjacent PDF page bitmaps via pooled native PdfRenderer
+            for (delta in intArrayOf(1, -1)) {
+                val adj = st.pages.getOrNull(pageIndex + delta) ?: continue
+                val adjPath = adj.resolvedPdfPath(meta.pdfFilePath)
+                if (adjPath.isNotBlank() && adj.pdfPageIndex >= 0) {
+                    prefetchPdfPage(adjPath, adj.pdfPageIndex)
+                }
             }
         }
     }
@@ -1289,7 +1437,16 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    fun insertRecognizedTextAsTextBox(text: String) {
+    fun setLastUsedFontFamily(fontFamily: String) {
+        viewModelScope.launch {
+            preferences.setLastUsedFontFamily(fontFamily)
+        }
+    }
+
+    fun insertRecognizedTextAsTextBox(
+        text: String,
+        onInserted: ((TextBoxItem) -> Unit)? = null,
+    ) {
         val page = _uiState.value.currentPage ?: return
         if (text.isBlank()) return
         val tb = TextBoxItem(
@@ -1301,12 +1458,14 @@ class EditorViewModel @Inject constructor(
             y = 80f,
             width = 620f,
             height = 280f,
+            fontFamily = _uiState.value.settings.lastUsedFontFamily,
             backgroundColorArgb = 0xEEFFFDF7.toInt(),
             createdAt = System.currentTimeMillis(),
             modifiedAt = System.currentTimeMillis(),
         )
         saveTextBox(tb)
         _uiState.update { it.copy(statusMessage = "Inserted recognized text") }
+        onInserted?.invoke(tb)
     }
 
     fun duplicateTextBox(item: TextBoxItem): TextBoxItem {
@@ -1369,10 +1528,10 @@ class EditorViewModel @Inject constructor(
         return updated
     }
 
-    fun insertFileAttachment(uri: Uri) {
+    fun insertFileAttachment(uri: Uri, onImageInserted: ((ImageItem) -> Unit)? = null) {
         val mime = context.contentResolver.getType(uri).orEmpty()
         if (mime.startsWith("image/")) {
-            insertImageFromUri(uri)
+            insertImageFromUri(uri, onInserted = { img -> onImageInserted?.invoke(img) })
             return
         }
         viewModelScope.launch {
@@ -1542,28 +1701,149 @@ class EditorViewModel @Inject constructor(
     }
 
     fun startCircleToAsk(cropped: Bitmap?) {
-        _uiState.update { it.copy(aiRegionBitmap = cropped, aiExtractedText = "", aiAnswer = "", aiLoading = true) }
+        _uiState.update {
+            it.copy(
+                aiRegionBitmap = cropped,
+                aiExtractedText = "",
+                aiPendingContextLabel = if (cropped != null) "Selected Region" else "",
+                aiPendingContextText = "",
+                aiAnswer = "",
+                aiLoading = cropped != null,
+            )
+        }
+        if (cropped == null) return
         viewModelScope.launch {
-            val extracted = if (cropped != null) PageOcrService.recognizeBitmap(cropped) else ""
-            _uiState.update { it.copy(aiExtractedText = extracted, aiLoading = false) }
+            val extracted = PageOcrService.recognizeBitmap(cropped)
+            _uiState.update {
+                it.copy(
+                    aiExtractedText = extracted,
+                    aiPendingContextText = extracted,
+                    aiLoading = false,
+                )
+            }
+        }
+    }
+
+    fun attachCurrentPageContextToAiChat() {
+        val st = _uiState.value
+        val page = st.currentPage ?: return
+        val pageNumber = st.currentPageIndex + 1
+        viewModelScope.launch {
+            val extracted = withContext(Dispatchers.IO) {
+                buildString {
+                    val pdfPath = page.sourcePdfPath.ifBlank { st.noteMeta?.pdfFilePath.orEmpty() }
+                    if (page.pdfPageIndex >= 0 && pdfPath.isNotBlank()) {
+                        val cacheKey = "${pdfPath}#${page.pdfPageIndex}"
+                        val pdfText = pdfTextCache[cacheKey]
+                            ?: PdfDocumentEngine.extractPageText(context, File(pdfPath), page.pdfPageIndex)
+                                .also { pdfTextCache[cacheKey] = it }
+                        if (pdfText.isNotBlank()) append(pdfText.trim()).append("\n\n")
+                    }
+                    st.richElementsByPage[page.id]?.let { rich ->
+                        rich.textBoxes.forEach { if (it.text.isNotBlank()) append(it.text.trim()).append("\n") }
+                        rich.quotes.forEach { if (it.quotedText.isNotBlank()) append(it.quotedText.trim()).append("\n") }
+                        rich.tables.forEach { t ->
+                            t.cells.forEach { row ->
+                                val joined = row.joinToString(" | ").trim()
+                                if (joined.isNotBlank()) append(joined).append("\n")
+                            }
+                        }
+                    }
+                }.trim()
+            }
+            _uiState.update {
+                it.copy(
+                    aiPendingContextLabel = "Page $pageNumber",
+                    aiPendingContextText = extracted.ifBlank { "(Page $pageNumber — no selectable text detected)" },
+                    statusMessage = "Attached Page $pageNumber context to AI Chat",
+                )
+            }
+        }
+    }
+
+    fun clearAiPendingAttachment() {
+        _uiState.update {
+            it.copy(
+                aiRegionBitmap = null,
+                aiExtractedText = "",
+                aiPendingContextLabel = "",
+                aiPendingContextText = "",
+            )
+        }
+    }
+
+    fun clearAiChatHistory() {
+        val noteId = _uiState.value.noteMeta?.id ?: return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repository.clearAiChatMessages(noteId) }
+            _uiState.update { it.copy(aiAnswer = "", statusMessage = "AI chat history cleared") }
+        }
+    }
+
+    fun sendAiChatMessage(rawPrompt: String) {
+        val st = _uiState.value
+        val noteId = st.noteMeta?.id ?: return
+        val prompt = rawPrompt.trim()
+        if (prompt.isEmpty() || st.aiChatSending) return
+
+        val pendingLabel = st.aiPendingContextLabel
+        val pendingText = st.aiPendingContextText.ifBlank { st.aiExtractedText }
+        val pendingBitmap = st.aiRegionBitmap
+        val historySnapshot = st.aiChatMessages
+        val now = System.currentTimeMillis()
+        val userMsg = AiChatMessage(
+            id = UUID.randomUUID().toString(),
+            noteId = noteId,
+            role = "user",
+            content = prompt,
+            contextLabel = pendingLabel,
+            createdAt = now,
+        )
+
+        _uiState.update {
+            it.copy(
+                aiChatSending = true,
+                aiRegionBitmap = null,
+                aiExtractedText = "",
+                aiPendingContextLabel = "",
+                aiPendingContextText = "",
+            )
+        }
+
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repository.addAiChatMessage(userMsg) }
+            val reply = AiAssistantService.sendChatConversation(
+                baseUrl = st.settings.aiBaseUrl,
+                apiKey = st.settings.aiApiKey,
+                model = st.settings.aiModel,
+                history = historySnapshot,
+                userPrompt = prompt,
+                contextLabel = pendingLabel,
+                contextText = pendingText,
+                attachedImageBitmap = pendingBitmap,
+            )
+            val assistantMsg = AiChatMessage(
+                id = UUID.randomUUID().toString(),
+                noteId = noteId,
+                role = "assistant",
+                content = reply,
+                contextLabel = "",
+                createdAt = System.currentTimeMillis(),
+            )
+            withContext(Dispatchers.IO) { repository.addAiChatMessage(assistantMsg) }
+            _uiState.update { it.copy(aiAnswer = reply, aiChatSending = false) }
         }
     }
 
     fun runCircleToAskAction(action: String, customQuestion: String = "") {
-        val st = _uiState.value
-        viewModelScope.launch {
-            _uiState.update { it.copy(aiLoading = true) }
-            val answer = AiAssistantService.askAboutRegion(
-                baseUrl = st.settings.aiBaseUrl,
-                apiKey = st.settings.aiApiKey,
-                model = st.settings.aiModel,
-                action = action,
-                extractedText = st.aiExtractedText,
-                customQuestion = customQuestion,
-                croppedBitmap = st.aiRegionBitmap,
-            )
-            _uiState.update { it.copy(aiAnswer = answer, aiLoading = false) }
+        val prompt = when {
+            customQuestion.isNotBlank() -> customQuestion.trim()
+            action.equals("Extract Text", ignoreCase = true) -> "Extract Text"
+            action.equals("Explain", ignoreCase = true) -> "Explain this clearly step by step."
+            action.equals("Solve", ignoreCase = true) -> "Solve this step by step and show the final answer."
+            else -> action
         }
+        sendAiChatMessage(prompt)
     }
 
     fun generateDocumentSummary() {
@@ -1615,6 +1895,7 @@ class EditorViewModel @Inject constructor(
 
     fun searchInDocument(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
+        searchJob?.cancel()
         val q = query.trim().lowercase()
         if (q.isEmpty()) {
             _uiState.update { it.copy(searchHits = emptyList()) }
@@ -1622,7 +1903,26 @@ class EditorViewModel @Inject constructor(
         }
         val st = _uiState.value
         val meta = st.noteMeta ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        searchJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(180L)
+            // Batch-extract uncached PDF pages ONCE per unique PDF file (avoids OOM & N-times PDDocument.load)
+            val missingByPdf = LinkedHashMap<String, MutableList<Int>>()
+            for (page in st.pages) {
+                val pdfPath = page.resolvedPdfPath(meta.pdfFilePath)
+                if (pdfPath.isNotBlank() && page.pdfPageIndex >= 0) {
+                    val key = "$pdfPath#${page.pdfPageIndex}"
+                    if (!pdfTextCache.containsKey(key)) {
+                        missingByPdf.getOrPut(pdfPath) { ArrayList() }.add(page.pdfPageIndex)
+                    }
+                }
+            }
+            for ((pdfPath, indices) in missingByPdf) {
+                val extracted = PdfDocumentEngine.extractPagesTextBatch(context, File(pdfPath), indices)
+                for ((pIdx, txt) in extracted) {
+                    pdfTextCache["$pdfPath#$pIdx"] = txt
+                }
+            }
+
             val hits = ArrayList<SearchHit>()
             st.pages.forEachIndexed { idx, page ->
                 val rich = st.richElementsByPage[page.id]
@@ -1638,9 +1938,7 @@ class EditorViewModel @Inject constructor(
                 }
                 val pdfPath = page.resolvedPdfPath(meta.pdfFilePath)
                 if (pdfPath.isNotBlank() && page.pdfPageIndex >= 0) {
-                    val key = "$pdfPath#${page.pdfPageIndex}"
-                    val txt = pdfTextCache[key] ?: PdfDocumentEngine.extractPageText(context, File(pdfPath), page.pdfPageIndex)
-                        .also { pdfTextCache[key] = it }
+                    val txt = pdfTextCache["$pdfPath#${page.pdfPageIndex}"].orEmpty()
                     val pos = txt.lowercase().indexOf(q)
                     if (pos >= 0) {
                         val start = (pos - 24).coerceAtLeast(0)
@@ -1925,13 +2223,29 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(outlineGenerating = true) }
             val entries = withContext(Dispatchers.IO) {
-                val pageTexts = st.pages.mapIndexed { idx, page ->
-                    val sb = StringBuilder()
+                val pagesToScan = st.pages.take(60)
+                val missingByPdf = LinkedHashMap<String, MutableList<Int>>()
+                for (page in pagesToScan) {
                     val pdfPath = page.resolvedPdfPath(meta.pdfFilePath)
                     if (pdfPath.isNotBlank() && page.pdfPageIndex >= 0) {
                         val key = "$pdfPath#${page.pdfPageIndex}"
-                        val pdfTxt = pdfTextCache[key] ?: PdfDocumentEngine.extractPageText(context, File(pdfPath), page.pdfPageIndex)
-                            .also { pdfTextCache[key] = it }
+                        if (!pdfTextCache.containsKey(key)) {
+                            missingByPdf.getOrPut(pdfPath) { ArrayList() }.add(page.pdfPageIndex)
+                        }
+                    }
+                }
+                for ((pdfPath, indices) in missingByPdf) {
+                    val extracted = PdfDocumentEngine.extractPagesTextBatch(context, File(pdfPath), indices)
+                    for ((pIdx, txt) in extracted) {
+                        pdfTextCache["$pdfPath#$pIdx"] = txt
+                    }
+                }
+
+                val pageTexts = pagesToScan.mapIndexed { idx, page ->
+                    val sb = StringBuilder()
+                    val pdfPath = page.resolvedPdfPath(meta.pdfFilePath)
+                    if (pdfPath.isNotBlank() && page.pdfPageIndex >= 0) {
+                        val pdfTxt = pdfTextCache["$pdfPath#${page.pdfPageIndex}"].orEmpty()
                         if (pdfTxt.isNotBlank()) sb.append(pdfTxt).append('\n')
                     }
                     st.richElementsByPage[page.id]?.textBoxes?.forEach { tb ->
@@ -2020,17 +2334,125 @@ class EditorViewModel @Inject constructor(
         onUpdated()
     }
 
-    fun adjustPageMargins(pageId: String, left: Float, top: Float, right: Float, bottom: Float, onUpdated: () -> Unit) {
-        _uiState.update { st ->
-            st.copy(
-                pages = st.pages.map {
-                    if (it.id == pageId) it.copy(marginLeftPx = left, marginTopPx = top, marginRightPx = right, marginBottomPx = bottom) else it
-                },
+    fun adjustPageMargins(
+        pageId: String,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        applyToAllPages: Boolean = false,
+        shiftLiveStrokes: (pageId: String, dx: Float, dy: Float) -> List<RawStrokeData> = { _, _, _ -> emptyList() },
+        onUpdated: () -> Unit = {},
+    ) {
+        val safeLeft = left.coerceIn(0f, 600f)
+        val safeTop = top.coerceIn(0f, 600f)
+        val safeRight = right.coerceIn(0f, 600f)
+        val safeBottom = bottom.coerceIn(0f, 600f)
+
+        val st = _uiState.value
+        val targetIds = if (applyToAllPages) st.pages.mapTo(LinkedHashSet()) { it.id } else setOf(pageId)
+        val updatedPagesList = ArrayList<PageModel>()
+        val updatedRichMap = LinkedHashMap<String, PageRichElements>()
+        val shiftedRawStrokes = ArrayList<RawStrokeData>()
+        val newInitialStrokes = st.initialStrokesByPage.toMutableMap()
+        val newRichByPage = st.richElementsByPage.toMutableMap()
+
+        val nextPages = st.pages.map { p ->
+            if (p.id !in targetIds) {
+                p
+            } else {
+                val dx = safeLeft - p.marginLeftPx
+                val dy = safeTop - p.marginTopPx
+                val nextPage = p.copy(
+                    marginLeftPx = safeLeft,
+                    marginTopPx = safeTop,
+                    marginRightPx = safeRight,
+                    marginBottomPx = safeBottom,
+                )
+                updatedPagesList.add(nextPage)
+
+                if (kotlin.math.abs(dx) >= 0.01f || kotlin.math.abs(dy) >= 0.01f) {
+                    val curRich = st.richElementsByPage[p.id]
+                    if (curRich != null) {
+                        val shiftedRich = shiftPageRichElements(curRich, dx, dy)
+                        newRichByPage[p.id] = shiftedRich
+                        updatedRichMap[p.id] = shiftedRich
+                    }
+                    val liveShifted = shiftLiveStrokes(p.id, dx, dy)
+                    if (liveShifted.isNotEmpty()) {
+                        shiftedRawStrokes.addAll(liveShifted)
+                        newInitialStrokes[p.id] = liveShifted
+                    } else {
+                        val existingInitial = st.initialStrokesByPage[p.id].orEmpty()
+                        if (existingInitial.isNotEmpty()) {
+                            val shiftedInit = existingInitial.map { s ->
+                                s.copy(transform = s.transform.translated(dx, dy))
+                            }
+                            shiftedRawStrokes.addAll(shiftedInit)
+                            newInitialStrokes[p.id] = shiftedInit
+                        }
+                    }
+                }
+                nextPage
+            }
+        }
+
+        if (updatedPagesList.isEmpty()) return
+
+        _uiState.update { cur ->
+            cur.copy(
+                pages = nextPages,
+                richElementsByPage = newRichByPage,
+                initialStrokesByPage = newInitialStrokes,
+                statusMessage = if (applyToAllPages) "Margins updated for all pages" else "Page margins updated",
             )
         }
-        viewModelScope.launch(Dispatchers.IO) { repository.updatePageMargins(pageId, left, top, right, bottom) }
+
+        val noteId = st.noteMeta?.id
+        persistScope.launch {
+            val strokeEntities = shiftedRawStrokes.map { raw ->
+                val bounds = raw.computeWorldBounds()
+                StrokeEntity(
+                    id = raw.id,
+                    pageId = raw.pageId,
+                    layerId = raw.layerId,
+                    creationTimeMs = raw.creationTimeMs,
+                    inkStrokeBlob = InkStrokeProtoCodec.encode(raw),
+                    left = bounds.left,
+                    top = bounds.top,
+                    right = bounds.right,
+                    bottom = bounds.bottom,
+                    localTransform = raw.transform.serialize(),
+                )
+            }
+            repository.updatePagesMarginsAndContent(updatedPagesList, updatedRichMap, strokeEntities)
+            if (noteId != null) repository.touchNoteModified(noteId)
+        }
         onUpdated()
     }
+
+    private fun shiftPageRichElements(rich: PageRichElements, dx: Float, dy: Float): PageRichElements =
+        rich.copy(
+            textBoxes = rich.textBoxes.map { it.copy(x = it.x + dx, y = it.y + dy) },
+            images = rich.images.map { it.copy(x = it.x + dx, y = it.y + dy) },
+            shapes = rich.shapes.map {
+                it.copy(
+                    startX = it.startX + dx,
+                    startY = it.startY + dy,
+                    endX = it.endX + dx,
+                    endY = it.endY + dy,
+                )
+            },
+            tables = rich.tables.map { it.copy(x = it.x + dx, y = it.y + dy) },
+            quotes = rich.quotes.map { q ->
+                q.copy(
+                    rects = q.rects.map { r ->
+                        Rect2D(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy)
+                    },
+                )
+            },
+            dualLinks = rich.dualLinks.map { it.copy(targetX = it.targetX + dx, targetY = it.targetY + dy) },
+        )
 
     fun addPage(onAdded: (Int) -> Unit = {}) {
         val meta = _uiState.value.noteMeta ?: return

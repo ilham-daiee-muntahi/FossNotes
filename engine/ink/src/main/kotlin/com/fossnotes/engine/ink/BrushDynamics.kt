@@ -16,6 +16,13 @@ import kotlin.math.sin
  * Pure Kotlin brush dynamics math for stylus pressure sensitivity, ink flow,
  * real-time stroke stabilization, and calligraphy chisel nib projection.
  */
+data class PencilSampleMetrics(
+    val radius: Float,
+    val opacityFraction: Float,
+    val coreFillFraction: Float,
+    val tiltFactor: Float,
+)
+
 data class BrushDynamicsParams(
     val pressureSensitivity: Float = 1.0f,
     val inkFlow: Float = 0.6f,
@@ -170,6 +177,53 @@ object BrushDynamics {
         val edge = abs(cos(delta)).toFloat()
         val factor = (broad + minRatio * edge).coerceIn(minRatio, 1.0f)
         return (diameter * factor).coerceAtLeast(0.5f)
+    }
+
+    /**
+     * Maps Android MotionEvent `AXIS_TILT` (0 = upright, ~1.2 rad = tilted flat on side)
+     * into a smooth `[0f, 1f]` shading factor, ignoring minor accidental writing tilt (<18°).
+     */
+    fun computePencilTiltFactor(tiltRadians: Float): Float {
+        if (!tiltRadians.isFinite() || tiltRadians <= 0.32f) return 0f
+        return ((tiltRadians - 0.32f) / 0.73f).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Computes physical graphite pencil stroke metrics for a sample point:
+     * - Pressure controls graphite density/darkness (light dusty gray -> rich 4B graphite) and subtle width.
+     * - Stylus tilt widens the contact patch up to ~3.15x and softens opacity for velvety side-shading.
+     */
+    fun computePencilMetrics(
+        baseSize: Float,
+        remappedPressure: Float,
+        pressureSensitivity: Float,
+        tiltRadians: Float,
+    ): PencilSampleMetrics {
+        val safeBase = baseSize.coerceAtLeast(0.8f)
+        val s = pressureSensitivity.coerceIn(0f, 1f)
+        val p = remappedPressure.coerceIn(0.04f, 1.0f)
+        val tiltFactor = computePencilTiltFactor(tiltRadians)
+
+        // Upright pencil widens subtly with pressure; tilting lays the side of the lead flat for broad shading
+        val pressureWidthMult = 1.0f * (1f - s) + (0.62f + 0.72f * p) * s
+        val tiltWidthMult = 1.0f + tiltFactor * 2.15f
+        val diameter = (safeBase * pressureWidthMult * tiltWidthMult).coerceAtLeast(0.75f)
+
+        // Light pressure = dusty faint graphite; heavy pressure = dense dark graphite; tilt softens shading
+        val pressureOpacity = 0.74f * (1f - s) + (0.28f + 0.70f * p.pow(0.85f)) * s
+        val tiltOpacityMult = 1.0f - 0.38f * tiltFactor
+        val opacityFraction = (pressureOpacity * tiltOpacityMult).coerceIn(0.16f, 0.98f)
+
+        // Higher pressure pushes graphite deeper into paper tooth valleys (stronger dense core)
+        val coreFillFraction = (((p - 0.32f) / 0.68f).coerceIn(0f, 1f) * (1f - 0.65f * tiltFactor) * s +
+            0.35f * (1f - s) * (1f - 0.65f * tiltFactor)).coerceIn(0f, 0.85f)
+
+        return PencilSampleMetrics(
+            radius = (diameter * 0.5f).coerceAtLeast(0.45f),
+            opacityFraction = opacityFraction,
+            coreFillFraction = coreFillFraction,
+            tiltFactor = tiltFactor,
+        )
     }
 
     /**

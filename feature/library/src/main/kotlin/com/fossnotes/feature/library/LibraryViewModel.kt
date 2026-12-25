@@ -178,13 +178,12 @@ class LibraryViewModel @Inject constructor(
     }
 
     private val metaFlow = combine(
-        isGridMode,
         repository.observeActiveNoteCount(),
         storageUsedBytes,
         preferences.settingsFlow,
         statusMessage,
-    ) { grid, noteCount, bytes, settings, status ->
-        MetaPack(grid, noteCount, bytes, settings, status)
+    ) { noteCount, bytes, settings, status ->
+        MetaPack(settings.libraryGridMode, noteCount, bytes, settings, status)
     }
 
     private data class MetaPack(
@@ -326,7 +325,11 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun toggleGridMode() {
-        isGridMode.value = !isGridMode.value
+        val next = !uiState.value.isGridMode
+        isGridMode.value = next
+        viewModelScope.launch {
+            preferences.setLibraryGridMode(next)
+        }
     }
 
     fun createFolder(title: String, coverColorArgb: Int = 0xFF4A78C2.toInt()) {

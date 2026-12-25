@@ -22,6 +22,14 @@ object BundledFontRegistry {
         "playwrite-us-trad" to "fonts/Playwrite US Trad.ttf",
     )
 
+    val systemFamilies: List<Pair<String, String>> = listOf(
+        "sans-serif" to "Default Sans",
+        "serif" to "Serif",
+        "monospace" to "Monospace",
+        "sans-serif-condensed" to "Condensed",
+        "sans-serif-light" to "Light",
+    )
+
     val bundledFamilies: List<Pair<String, String>> = listOf(
         "caveat" to "Caveat",
         "caveat-brush" to "Caveat Brush",
@@ -34,6 +42,13 @@ object BundledFontRegistry {
         "playwrite-us-modern" to "Playwrite Modern",
         "playwrite-us-trad" to "Playwrite Trad",
     )
+
+    val allFamilies: List<Pair<String, String>> = systemFamilies + bundledFamilies
+
+    fun displayName(family: String): String {
+        val key = family.lowercase()
+        return allFamilies.firstOrNull { it.first == key }?.second ?: "Default Sans"
+    }
 
     @Volatile
     private var appContext: Context? = null
@@ -48,6 +63,8 @@ object BundledFontRegistry {
         val base = when (key) {
             "serif" -> Typeface.SERIF
             "monospace" -> Typeface.MONOSPACE
+            "sans-serif-condensed" -> Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+            "sans-serif-light" -> Typeface.create("sans-serif-light", Typeface.NORMAL)
             "sans-serif", "" -> Typeface.SANS_SERIF
             else -> {
                 val path = assetPathByFamily[key]

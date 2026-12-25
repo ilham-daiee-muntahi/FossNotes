@@ -202,6 +202,7 @@ data class TableEntity(
     val createdAt: Long,
     val textColorArgb: Int = 0xFF1A1C1E.toInt(),
     val fontSizeSp: Float = 14f,
+    val fontFamily: String = "sans-serif",
     val isLocked: Boolean = false,
 )
 
@@ -274,6 +275,16 @@ data class DocumentSummaryEntity(
     val highlightsJson: String,
     val keyTermsJson: String,
     val generatedAt: Long,
+)
+
+@Entity(tableName = "ai_chat_messages", indices = [Index(value = ["note_id"])])
+data class AiChatMessageEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "note_id") val noteId: String,
+    val role: String,
+    val content: String,
+    val contextLabel: String = "",
+    val createdAt: Long,
 )
 
 @Dao
@@ -362,6 +373,9 @@ interface StrokeDao {
     @Query("SELECT * FROM strokes WHERE page_id = :pageId ORDER BY creationTimeMs ASC")
     suspend fun getByPageId(pageId: String): List<StrokeEntity>
 
+    @Query("SELECT * FROM strokes WHERE page_id IN (:pageIds) ORDER BY creationTimeMs ASC")
+    suspend fun getByPageIds(pageIds: List<String>): List<StrokeEntity>
+
     @Query(
         "SELECT * FROM strokes WHERE page_id = :pageId " +
             "AND right >= :left AND left <= :right AND bottom >= :top AND top <= :bottom " +
@@ -396,8 +410,14 @@ interface RichElementDao {
     @Query("SELECT * FROM text_boxes WHERE page_id = :pageId ORDER BY createdAt ASC")
     suspend fun getTextBoxes(pageId: String): List<TextBoxEntity>
 
+    @Query("SELECT * FROM text_boxes WHERE page_id IN (:pageIds) ORDER BY createdAt ASC")
+    suspend fun getTextBoxesByPages(pageIds: List<String>): List<TextBoxEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTextBox(item: TextBoxEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTextBoxes(items: List<TextBoxEntity>)
 
     @Query("DELETE FROM text_boxes WHERE id = :id")
     suspend fun deleteTextBox(id: String)
@@ -411,8 +431,14 @@ interface RichElementDao {
     @Query("SELECT * FROM images WHERE page_id = :pageId ORDER BY createdAt ASC")
     suspend fun getImages(pageId: String): List<ImageEntity>
 
+    @Query("SELECT * FROM images WHERE page_id IN (:pageIds) ORDER BY createdAt ASC")
+    suspend fun getImagesByPages(pageIds: List<String>): List<ImageEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertImage(item: ImageEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertImages(items: List<ImageEntity>)
 
     @Query("DELETE FROM images WHERE id = :id")
     suspend fun deleteImage(id: String)
@@ -426,8 +452,14 @@ interface RichElementDao {
     @Query("SELECT * FROM shapes WHERE page_id = :pageId ORDER BY createdAt ASC")
     suspend fun getShapes(pageId: String): List<ShapeEntity>
 
+    @Query("SELECT * FROM shapes WHERE page_id IN (:pageIds) ORDER BY createdAt ASC")
+    suspend fun getShapesByPages(pageIds: List<String>): List<ShapeEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertShape(item: ShapeEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertShapes(items: List<ShapeEntity>)
 
     @Query("DELETE FROM shapes WHERE id = :id")
     suspend fun deleteShape(id: String)
@@ -441,8 +473,14 @@ interface RichElementDao {
     @Query("SELECT * FROM tables WHERE page_id = :pageId ORDER BY createdAt ASC")
     suspend fun getTables(pageId: String): List<TableEntity>
 
+    @Query("SELECT * FROM tables WHERE page_id IN (:pageIds) ORDER BY createdAt ASC")
+    suspend fun getTablesByPages(pageIds: List<String>): List<TableEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTable(item: TableEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTables(items: List<TableEntity>)
 
     @Query("DELETE FROM tables WHERE id = :id")
     suspend fun deleteTable(id: String)
@@ -456,8 +494,14 @@ interface RichElementDao {
     @Query("SELECT * FROM quote_markups WHERE page_id = :pageId ORDER BY createdAt ASC")
     suspend fun getQuotes(pageId: String): List<QuoteMarkupEntity>
 
+    @Query("SELECT * FROM quote_markups WHERE page_id IN (:pageIds) ORDER BY createdAt ASC")
+    suspend fun getQuotesByPages(pageIds: List<String>): List<QuoteMarkupEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertQuote(item: QuoteMarkupEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertQuotes(items: List<QuoteMarkupEntity>)
 
     @Query("DELETE FROM quote_markups WHERE id = :id")
     suspend fun deleteQuote(id: String)
@@ -468,11 +512,17 @@ interface RichElementDao {
     @Query("SELECT * FROM dual_links WHERE target_page_id = :pageId ORDER BY createdAt ASC")
     suspend fun getDualLinksByTargetPage(pageId: String): List<DualLinkEntity>
 
+    @Query("SELECT * FROM dual_links WHERE target_page_id IN (:pageIds) ORDER BY createdAt ASC")
+    suspend fun getDualLinksByTargetPages(pageIds: List<String>): List<DualLinkEntity>
+
     @Query("SELECT * FROM dual_links WHERE source_note_id = :noteId OR target_note_id = :noteId ORDER BY createdAt DESC")
     suspend fun getDualLinksForNote(noteId: String): List<DualLinkEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertDualLink(item: DualLinkEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDualLinks(items: List<DualLinkEntity>)
 
     @Query("DELETE FROM dual_links WHERE id = :id")
     suspend fun deleteDualLink(id: String)
@@ -565,6 +615,24 @@ interface DocumentSummaryDao {
     suspend fun deleteByNoteId(noteId: String)
 }
 
+@Dao
+interface AiChatDao {
+    @Query("SELECT * FROM ai_chat_messages WHERE note_id = :noteId ORDER BY createdAt ASC")
+    fun observeByNoteId(noteId: String): Flow<List<AiChatMessageEntity>>
+
+    @Query("SELECT * FROM ai_chat_messages WHERE note_id = :noteId ORDER BY createdAt ASC")
+    suspend fun getByNoteId(noteId: String): List<AiChatMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(message: AiChatMessageEntity)
+
+    @Query("DELETE FROM ai_chat_messages WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM ai_chat_messages WHERE note_id = :noteId")
+    suspend fun deleteByNoteId(noteId: String)
+}
+
 @Database(
     entities = [
         NoteContentEntity::class,
@@ -581,8 +649,9 @@ interface DocumentSummaryDao {
         AudioAttachmentEntity::class,
         AudioStrokeSyncEntity::class,
         DocumentSummaryEntity::class,
+        AiChatMessageEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class ContentDatabase : RoomDatabase() {
@@ -594,6 +663,7 @@ abstract class ContentDatabase : RoomDatabase() {
     abstract fun outlineDao(): OutlineDao
     abstract fun audioDao(): AudioDao
     abstract fun documentSummaryDao(): DocumentSummaryDao
+    abstract fun aiChatDao(): AiChatDao
 
     companion object {
         val MIGRATION_3_4 = object : Migration(3, 4) {
@@ -614,6 +684,23 @@ abstract class ContentDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE `images` ADD COLUMN `lockAspectRatio` INTEGER NOT NULL DEFAULT 1")
 
                 db.execSQL("ALTER TABLE `outlines` ADD COLUMN `isAiGenerated` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `tables` ADD COLUMN `fontFamily` TEXT NOT NULL DEFAULT 'sans-serif'")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `ai_chat_messages` (" +
+                        "`id` TEXT NOT NULL, " +
+                        "`note_id` TEXT NOT NULL, " +
+                        "`role` TEXT NOT NULL, " +
+                        "`content` TEXT NOT NULL, " +
+                        "`contextLabel` TEXT NOT NULL DEFAULT '', " +
+                        "`createdAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`id`))",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_chat_messages_note_id` ON `ai_chat_messages` (`note_id`)")
             }
         }
     }

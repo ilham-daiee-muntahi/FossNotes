@@ -1,6 +1,7 @@
 package com.fossnotes.core.database
 
 import androidx.room.withTransaction
+import com.fossnotes.core.model.AiChatMessage
 import com.fossnotes.core.model.AudioAttachment
 import com.fossnotes.core.model.AudioStrokeSync
 import com.fossnotes.core.model.CustomSticker
@@ -646,19 +647,57 @@ class NoteRepository @Inject constructor(
         val orderedLayers = content.orderedLayerIds.mapNotNull { layersById[it]?.toModel() }
             .ifEmpty { layersById.values.sortedBy { it.sortOrder }.map { it.toModel() } }
 
-        val strokesByPage = LinkedHashMap<String, List<StrokeEntity>>()
-        val richByPage = LinkedHashMap<String, PageRichElements>()
+        val strokesByPage = LinkedHashMap<String, List<StrokeEntity>>(orderedPages.size)
+        val richByPage = LinkedHashMap<String, PageRichElements>(orderedPages.size)
+        val pageIds = orderedPages.map { it.id }
         val richDao = contentDb.richElementDao()
-        for (page in orderedPages) {
-            strokesByPage[page.id] = contentDb.strokeDao().getByPageId(page.id)
-            richByPage[page.id] = PageRichElements(
-                textBoxes = richDao.getTextBoxes(page.id).map { it.toModel() },
-                images = richDao.getImages(page.id).map { it.toModel() },
-                shapes = richDao.getShapes(page.id).map { it.toModel() },
-                tables = richDao.getTables(page.id).map { it.toModel() },
-                quotes = richDao.getQuotes(page.id).map { it.toModel() },
-                dualLinks = richDao.getDualLinksByTargetPage(page.id).map { it.toModel() },
-            )
+        val strokeDao = contentDb.strokeDao()
+
+        if (pageIds.isNotEmpty()) {
+            val strokesGrouped = HashMap<String, MutableList<StrokeEntity>>()
+            val textBoxesGrouped = HashMap<String, MutableList<TextBoxItem>>()
+            val imagesGrouped = HashMap<String, MutableList<ImageItem>>()
+            val shapesGrouped = HashMap<String, MutableList<ShapeItem>>()
+            val tablesGrouped = HashMap<String, MutableList<TableItem>>()
+            val quotesGrouped = HashMap<String, MutableList<QuoteMarkupItem>>()
+            val dualLinksGrouped = HashMap<String, MutableList<DualLinkItem>>()
+
+            // SQLite limits bind parameters to 999 per query; chunk at 450 for safe single-digit query count
+            for (chunk in pageIds.chunked(450)) {
+                for (s in strokeDao.getByPageIds(chunk)) {
+                    strokesGrouped.getOrPut(s.pageId) { ArrayList() }.add(s)
+                }
+                for (tb in richDao.getTextBoxesByPages(chunk)) {
+                    textBoxesGrouped.getOrPut(tb.pageId) { ArrayList() }.add(tb.toModel())
+                }
+                for (img in richDao.getImagesByPages(chunk)) {
+                    imagesGrouped.getOrPut(img.pageId) { ArrayList() }.add(img.toModel())
+                }
+                for (sh in richDao.getShapesByPages(chunk)) {
+                    shapesGrouped.getOrPut(sh.pageId) { ArrayList() }.add(sh.toModel())
+                }
+                for (tbl in richDao.getTablesByPages(chunk)) {
+                    tablesGrouped.getOrPut(tbl.pageId) { ArrayList() }.add(tbl.toModel())
+                }
+                for (q in richDao.getQuotesByPages(chunk)) {
+                    quotesGrouped.getOrPut(q.pageId) { ArrayList() }.add(q.toModel())
+                }
+                for (dl in richDao.getDualLinksByTargetPages(chunk)) {
+                    dualLinksGrouped.getOrPut(dl.targetPageId) { ArrayList() }.add(dl.toModel())
+                }
+            }
+
+            for (page in orderedPages) {
+                strokesByPage[page.id] = strokesGrouped[page.id].orEmpty()
+                richByPage[page.id] = PageRichElements(
+                    textBoxes = textBoxesGrouped[page.id].orEmpty(),
+                    images = imagesGrouped[page.id].orEmpty(),
+                    shapes = shapesGrouped[page.id].orEmpty(),
+                    tables = tablesGrouped[page.id].orEmpty(),
+                    quotes = quotesGrouped[page.id].orEmpty(),
+                    dualLinks = dualLinksGrouped[page.id].orEmpty(),
+                )
+            }
         }
         val outlines = contentDb.outlineDao().getByNoteId(noteId).map { it.toModel() }
         val audio = contentDb.audioDao().getByNoteId(noteId).map { it.toModel() }
@@ -726,6 +765,7 @@ class NoteRepository @Inject constructor(
             contentDb.audioDao().deleteSyncsByNote(id)
             contentDb.audioDao().deleteByNoteId(id)
             contentDb.documentSummaryDao().deleteByNoteId(id)
+            contentDb.aiChatDao().deleteByNoteId(id)
             contentDb.pageDao().deleteByNoteId(id)
             contentDb.pageLayerDao().deleteByNoteId(id)
             contentDb.noteContentDao().deleteByNoteId(id)
@@ -1036,6 +1076,44 @@ class NoteRepository @Inject constructor(
                 modifiedAt = System.currentTimeMillis(),
             ),
         )
+    }
+
+    suspend fun updatePagesMarginsAndContent(
+        updatedPages: List<PageModel>,
+        updatedRichByPage: Map<String, PageRichElements>,
+        updatedStrokes: List<StrokeEntity>,
+    ) {
+        if (updatedPages.isEmpty()) return
+        val now = System.currentTimeMillis()
+        contentDb.withTransaction {
+            val pageDao = contentDb.pageDao()
+            val entities = updatedPages.map { p ->
+                p.copy(
+                    marginLeftPx = p.marginLeftPx.coerceAtLeast(0f),
+                    marginTopPx = p.marginTopPx.coerceAtLeast(0f),
+                    marginRightPx = p.marginRightPx.coerceAtLeast(0f),
+                    marginBottomPx = p.marginBottomPx.coerceAtLeast(0f),
+                    modifiedAt = now,
+                ).toEntity()
+            }
+            pageDao.upsertAll(entities)
+
+            val richDao = contentDb.richElementDao()
+            for ((_, rich) in updatedRichByPage) {
+                if (rich.textBoxes.isNotEmpty()) richDao.upsertTextBoxes(rich.textBoxes.map { it.toEntity() })
+                if (rich.images.isNotEmpty()) richDao.upsertImages(rich.images.map { it.toEntity() })
+                if (rich.shapes.isNotEmpty()) richDao.upsertShapes(rich.shapes.map { it.toEntity() })
+                if (rich.tables.isNotEmpty()) richDao.upsertTables(rich.tables.map { it.toEntity() })
+                if (rich.quotes.isNotEmpty()) richDao.upsertQuotes(rich.quotes.map { it.toEntity() })
+                if (rich.dualLinks.isNotEmpty()) richDao.upsertDualLinks(rich.dualLinks.map { it.toEntity() })
+            }
+
+            if (updatedStrokes.isNotEmpty()) {
+                for (chunk in updatedStrokes.chunked(300)) {
+                    contentDb.strokeDao().upsertAll(chunk)
+                }
+            }
+        }
     }
 
     suspend fun setPageBookmarked(pageId: String, bookmarked: Boolean) {
@@ -1644,6 +1722,25 @@ class NoteRepository @Inject constructor(
     suspend fun getDocumentSummary(noteId: String): DocumentSummary? =
         contentDb.documentSummaryDao().getByNoteId(noteId)?.toModel()
 
+    // AI Chat Messages (persisted per note)
+    fun observeAiChatMessages(noteId: String): Flow<List<AiChatMessage>> =
+        contentDb.aiChatDao().observeByNoteId(noteId).map { list -> list.map { it.toModel() } }
+
+    suspend fun getAiChatMessages(noteId: String): List<AiChatMessage> =
+        contentDb.aiChatDao().getByNoteId(noteId).map { it.toModel() }
+
+    suspend fun addAiChatMessage(message: AiChatMessage) {
+        contentDb.aiChatDao().upsert(message.toEntity())
+    }
+
+    suspend fun deleteAiChatMessage(id: String) {
+        contentDb.aiChatDao().deleteById(id)
+    }
+
+    suspend fun clearAiChatMessages(noteId: String) {
+        contentDb.aiChatDao().deleteByNoteId(noteId)
+    }
+
     // Mapping helpers
     private fun FolderEntity.toModel() = Folder(id, title, parentId, isFavorite, isInTrashBin, coverColorArgb, sortKey, createdAt, modifiedAt)
     private fun Folder.toEntity() = FolderEntity(id, title, parentId, isFavorite, isInTrashBin, coverColorArgb, sortKey, createdAt, modifiedAt)
@@ -1926,6 +2023,7 @@ class NoteRepository @Inject constructor(
         borderColorArgb = borderColorArgb,
         textColorArgb = textColorArgb,
         fontSizeSp = fontSizeSp,
+        fontFamily = fontFamily.ifBlank { "sans-serif" },
         isLocked = isLocked,
         createdAt = createdAt,
     )
@@ -1946,6 +2044,7 @@ class NoteRepository @Inject constructor(
         createdAt = createdAt,
         textColorArgb = textColorArgb,
         fontSizeSp = fontSizeSp,
+        fontFamily = fontFamily.ifBlank { "sans-serif" },
         isLocked = isLocked,
     )
 
@@ -1994,5 +2093,23 @@ class NoteRepository @Inject constructor(
         highlightsJson = json.encodeToString(highlights),
         keyTermsJson = json.encodeToString(keyTerms),
         generatedAt = generatedAt,
+    )
+
+    private fun AiChatMessageEntity.toModel() = AiChatMessage(
+        id = id,
+        noteId = noteId,
+        role = role,
+        content = content,
+        contextLabel = contextLabel,
+        createdAt = createdAt,
+    )
+
+    private fun AiChatMessage.toEntity() = AiChatMessageEntity(
+        id = id,
+        noteId = noteId,
+        role = role,
+        content = content,
+        contextLabel = contextLabel,
+        createdAt = createdAt,
     )
 }

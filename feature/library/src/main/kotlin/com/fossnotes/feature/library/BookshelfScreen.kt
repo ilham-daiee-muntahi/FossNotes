@@ -122,6 +122,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fossnotes.core.database.TrashedPageEntry
+import com.fossnotes.core.designsystem.LucideIcons
 import com.fossnotes.core.designsystem.NoteinIcons
 import com.fossnotes.core.designsystem.NoteinTheme
 import com.fossnotes.core.model.Folder
@@ -534,13 +535,13 @@ fun BookshelfScreen(
                 ) {
                     IconButton(
                         onClick = { scope.launch { drawerState.open() } },
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(38.dp),
                     ) {
                         Icon(
-                            imageVector = NoteinIcons.MenuLines,
+                            imageVector = LucideIcons.Menu,
                             contentDescription = "Menu",
                             tint = colors.iconPrimary,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
 
@@ -575,7 +576,7 @@ fun BookshelfScreen(
                             )
                             if (state.searchQuery.isNotEmpty()) {
                                 Icon(
-                                    imageVector = Icons.Default.Close,
+                                    imageVector = LucideIcons.X,
                                     contentDescription = "Clear",
                                     tint = colors.textSecondary,
                                     modifier = Modifier
@@ -591,10 +592,10 @@ fun BookshelfScreen(
                             modifier = Modifier.size(34.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Default.ChevronLeft,
+                                imageVector = LucideIcons.ChevronLeft,
                                 contentDescription = "Up",
                                 tint = colors.iconPrimary,
-                                modifier = Modifier.size(22.dp),
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                         Text(
@@ -610,7 +611,7 @@ fun BookshelfScreen(
                         Spacer(Modifier.weight(1f))
                     }
 
-                    // Right action icons: Cloud, Search, Settings, CheckCircle, MoreCircle
+                    // Right action icons: Cloud, Search, Direct Grid/List Toggle, Settings, Multi-Select, More
                     IconButton(
                         onClick = {
                             if (state.settings.isCloudSyncReady) {
@@ -620,20 +621,20 @@ fun BookshelfScreen(
                                 onOpenSettings()
                             }
                         },
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(38.dp),
                     ) {
                         if (state.syncState.isSyncing) {
                             CircularProgressIndicator(
                                 strokeWidth = 2.dp,
                                 color = colors.accentBlue,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(17.dp),
                             )
                         } else {
                             Icon(
-                                imageVector = NoteinIcons.CloudCheck,
+                                imageVector = LucideIcons.Cloud,
                                 contentDescription = "Cloud Sync",
                                 tint = if (state.settings.isCloudSyncReady) colors.accentBlue else colors.iconPrimary,
-                                modifier = Modifier.size(22.dp),
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }
@@ -642,24 +643,35 @@ fun BookshelfScreen(
                             showSearchField = !showSearchField
                             if (!showSearchField) viewModel.updateSearchQuery("")
                         },
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(38.dp),
                     ) {
                         Icon(
-                            imageVector = NoteinIcons.Search,
+                            imageVector = LucideIcons.Search,
                             contentDescription = "Search",
                             tint = if (showSearchField) colors.accentBlue else colors.iconPrimary,
-                            modifier = Modifier.size(21.dp),
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = { viewModel.toggleGridMode() },
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (state.isGridMode) LucideIcons.List else LucideIcons.LayoutGrid,
+                            contentDescription = if (state.isGridMode) "Switch to List View" else "Switch to Grid View",
+                            tint = colors.iconPrimary,
+                            modifier = Modifier.size(19.dp),
                         )
                     }
                     IconButton(
                         onClick = onOpenSettings,
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(38.dp),
                     ) {
                         Icon(
-                            imageVector = NoteinIcons.SettingsGear,
+                            imageVector = LucideIcons.Settings,
                             contentDescription = "Settings",
                             tint = colors.iconPrimary,
-                            modifier = Modifier.size(21.dp),
+                            modifier = Modifier.size(19.dp),
                         )
                     }
                     IconButton(
@@ -667,25 +679,25 @@ fun BookshelfScreen(
                             selectionMode = !selectionMode
                             if (!selectionMode) selectedNoteIds = emptySet()
                         },
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(38.dp),
                     ) {
                         Icon(
-                            imageVector = NoteinIcons.CheckCircle,
+                            imageVector = LucideIcons.CircleCheck,
                             contentDescription = "Select",
                             tint = if (selectionMode) colors.accentBlue else colors.iconPrimary,
-                            modifier = Modifier.size(21.dp),
+                            modifier = Modifier.size(19.dp),
                         )
                     }
                     Box {
                         IconButton(
                             onClick = { showTopMoreMenu = true },
-                            modifier = Modifier.size(40.dp),
+                            modifier = Modifier.size(38.dp),
                         ) {
                             Icon(
-                                imageVector = NoteinIcons.MoreCircle,
+                                imageVector = LucideIcons.Ellipsis,
                                 contentDescription = "More",
                                 tint = colors.iconPrimary,
-                                modifier = Modifier.size(21.dp),
+                                modifier = Modifier.size(19.dp),
                             )
                         }
                         DropdownMenu(
@@ -697,34 +709,35 @@ fun BookshelfScreen(
                             DropdownMenuItem(
                                 leadingIcon = {
                                     Icon(
-                                        if (state.isGridMode) Icons.Default.ViewList else Icons.Default.GridView,
+                                        if (state.isGridMode) LucideIcons.List else LucideIcons.LayoutGrid,
                                         contentDescription = null,
                                         tint = colors.iconPrimary,
+                                        modifier = Modifier.size(18.dp),
                                     )
                                 },
-                                text = { Text(if (state.isGridMode) "List View" else "Grid View", color = colors.textPrimary) },
+                                text = { Text(if (state.isGridMode) tr("List View") else tr("Grid View"), color = colors.textPrimary) },
                                 onClick = { showTopMoreMenu = false; viewModel.toggleGridMode() },
                             )
                             DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Default.CreateNewFolder, null, tint = colors.iconPrimary) },
+                                leadingIcon = { Icon(LucideIcons.FolderPlus, null, tint = colors.iconPrimary, modifier = Modifier.size(18.dp)) },
                                 text = { Text(tr("New Folder"), color = colors.textPrimary) },
                                 onClick = { showTopMoreMenu = false; showNewFolderDialog = true },
                             )
                             DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Default.Label, null, tint = colors.iconPrimary) },
+                                leadingIcon = { Icon(Icons.Default.Label, null, tint = colors.iconPrimary, modifier = Modifier.size(18.dp)) },
                                 text = { Text(tr("New Label"), color = colors.textPrimary) },
                                 onClick = { showTopMoreMenu = false; showNewLabelDialog = true },
                             )
                             if (state.section == LibrarySection.TRASH && (state.folders.isNotEmpty() || state.notes.isNotEmpty() || state.trashedPages.isNotEmpty())) {
                                 DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color(0xFFFF6B6B)) },
+                                    leadingIcon = { Icon(LucideIcons.Trash2, null, tint = Color(0xFFFF6B6B), modifier = Modifier.size(18.dp)) },
                                     text = { Text(tr("Empty Trash"), color = Color(0xFFFF6B6B)) },
                                     onClick = { showTopMoreMenu = false; showEmptyTrashDialog = true },
                                 )
                             }
                             HorizontalDivider(color = colors.popoverDivider)
                             DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Default.AccountCircle, null, tint = colors.iconPrimary) },
+                                leadingIcon = { Icon(LucideIcons.LayoutDashboard, null, tint = colors.iconPrimary, modifier = Modifier.size(18.dp)) },
                                 text = { Text(tr("Dashboard & Stats"), color = colors.textPrimary) },
                                 onClick = { showTopMoreMenu = false; onOpenDashboard() },
                             )
@@ -1439,6 +1452,7 @@ private fun FolderCard(
 ) {
     val colors = NoteinTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
+    val folderTint = Color(folder.coverColorArgb)
     val dateLabel = remember(folder.modifiedAt) {
         SimpleDateFormat("yy/MM/dd", Locale.getDefault()).format(Date(folder.modifiedAt.takeIf { it > 0L } ?: System.currentTimeMillis()))
     }
@@ -1448,106 +1462,74 @@ private fun FolderCard(
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
         color = colors.surfaceCard,
+        border = BorderStroke(0.75.dp, colors.divider.copy(alpha = 0.65f)),
     ) {
-        Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 8.dp, end = 8.dp, top = 8.dp)
-                    .aspectRatio(0.74f)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (colors.isDark) Color(0xFF1F1F22) else Color(0xFFF2F3F7)),
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(folderTint.copy(alpha = if (colors.isDark) 0.18f else 0.12f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(modifier = Modifier.fillMaxSize().padding(14.dp)) {
-                    val folderColor = Color(folder.coverColorArgb)
-                    val w = size.width
-                    val h = size.height
-                    val tabH = h * 0.14f
-                    val bodyTop = h * 0.22f
-                    val bodyBottom = h * 0.84f
-                    val path = Path().apply {
-                        moveTo(0f, bodyTop + 6f)
-                        lineTo(0f, bodyTop - tabH + 8f)
-                        quadraticTo(0f, bodyTop - tabH, 10f, bodyTop - tabH)
-                        lineTo(w * 0.36f, bodyTop - tabH)
-                        lineTo(w * 0.46f, bodyTop)
-                        lineTo(w - 10f, bodyTop)
-                        quadraticTo(w, bodyTop, w, bodyTop + 10f)
-                        lineTo(w, bodyBottom - 10f)
-                        quadraticTo(w, bodyBottom, w - 10f, bodyBottom)
-                        lineTo(10f, bodyBottom)
-                        quadraticTo(0f, bodyBottom, 0f, bodyBottom - 10f)
-                        close()
-                    }
-                    drawPath(path, color = folderColor.copy(alpha = 0.82f))
-                    drawRoundRect(
-                        color = Color.White.copy(alpha = 0.14f),
-                        topLeft = Offset(0f, bodyTop + h * 0.06f),
-                        size = Size(w, bodyBottom - bodyTop - h * 0.06f),
-                        cornerRadius = CornerRadius(10f, 10f),
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(2.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .clickable { menuExpanded = true },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.MoreVert,
-                            contentDescription = "Options",
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        containerColor = colors.surfacePopover,
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        if (!inTrash) {
-                            DropdownMenuItem(text = { Text(tr("Rename"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
-                            DropdownMenuItem(text = { Text(tr("Move to Trash"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
-                        } else {
-                            DropdownMenuItem(text = { Text(tr("Restore"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
-                            DropdownMenuItem(text = { Text(tr("Delete Forever"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
-                        }
-                    }
-                }
+                Icon(
+                    imageVector = LucideIcons.Folder,
+                    contentDescription = "Folder",
+                    tint = folderTint,
+                    modifier = Modifier.size(18.dp),
+                )
             }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = folder.title,
-                    fontSize = 14.sp,
-                    lineHeight = 18.sp,
-                    maxLines = 2,
-                    minLines = 2,
-                    textAlign = TextAlign.Center,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     color = colors.textPrimary,
                 )
-                Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "$dateLabel · Folder",
-                    fontSize = 12.sp,
+                    text = dateLabel,
+                    fontSize = 11.sp,
                     maxLines = 1,
-                    textAlign = TextAlign.Center,
                     color = colors.textSecondary,
                 )
+            }
+            Box {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable { menuExpanded = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = LucideIcons.EllipsisVertical,
+                        contentDescription = "Options",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = colors.surfacePopover,
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    if (!inTrash) {
+                        DropdownMenuItem(text = { Text(tr("Rename"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
+                        DropdownMenuItem(text = { Text(tr("Move to Trash"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
+                    } else {
+                        DropdownMenuItem(text = { Text(tr("Restore"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
+                        DropdownMenuItem(text = { Text(tr("Delete Forever"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
+                    }
+                }
             }
         }
     }
@@ -1913,18 +1895,27 @@ private fun FolderListRow(
         color = colors.surfaceCard,
     ) {
         Row(
-            modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+            modifier = Modifier.padding(start = 12.dp, top = 9.dp, bottom = 9.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Default.Folder, contentDescription = null, tint = Color(folder.coverColorArgb), modifier = Modifier.size(26.dp))
+            val folderTint = Color(folder.coverColorArgb)
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(folderTint.copy(alpha = if (colors.isDark) 0.18f else 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(LucideIcons.Folder, contentDescription = null, tint = folderTint, modifier = Modifier.size(18.dp))
+            }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(folder.title, fontSize = 15.sp, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("$dateLabel · Folder", fontSize = 12.sp, color = colors.textSecondary)
+                Text(folder.title, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("$dateLabel · ${tr("Folder")}", fontSize = 11.5.sp, color = colors.textSecondary)
             }
             Box {
                 IconButton(onClick = { menuExpanded = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = colors.textSecondary)
+                    Icon(LucideIcons.EllipsisVertical, contentDescription = "Options", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
                 }
                 DropdownMenu(
                     expanded = menuExpanded,
