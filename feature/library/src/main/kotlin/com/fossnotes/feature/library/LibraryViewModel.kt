@@ -374,6 +374,16 @@ class LibraryViewModel @Inject constructor(
         )
     }
 
+    fun createVerticalScrollNote(onCreated: (String) -> Unit) {
+        createNote(
+            title = "Vertical Scroll",
+            paperSpec = PaperSpec.VERTICAL_SCROLL,
+            orientation = PaperOrientation.PORTRAIT,
+            paperTheme = PaperTheme.WHITE.copy(style = PaperStyle.RULED),
+            onCreated = onCreated,
+        )
+    }
+
     fun createNote(
         title: String,
         paperSpec: PaperSpec,

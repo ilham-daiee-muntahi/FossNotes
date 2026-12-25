@@ -63,7 +63,11 @@ data class EditorSettings(
     // Laser Pointer settings
     val laserMode: LaserMode = LaserMode.TRAIL,
     val laserColorArgb: Int = 0xFFFF1744.toInt(),
-    val laserFadeSeconds: Float = 2.0f,
+    val laserFadeSeconds: Float = 1.5f,
+    // Movable Pen Toolbox dock state (4-edge docking: LEFT, RIGHT, TOP, BOTTOM)
+    val penDockEdge: String = "LEFT",
+    val penDockOffsetFraction: Float = 0.85f,
+    val penDockExpanded: Boolean = false,
     // Audio & Ink-Sync settings
     val audioPlaybackSpeed: Float = 1.0f,
     val audioInkSyncEnabled: Boolean = true,
@@ -224,6 +228,9 @@ class EditorPreferences @Inject constructor(
 
         val LAST_BACKUP_MS = longPreferencesKey("last_backup_ms")
         val FIRST_LAUNCH_MS = longPreferencesKey("first_launch_ms")
+        val PEN_DOCK_EDGE = stringPreferencesKey("pen_dock_edge")
+        val PEN_DOCK_OFFSET_FRACTION = floatPreferencesKey("pen_dock_offset_fraction")
+        val PEN_DOCK_EXPANDED = booleanPreferencesKey("pen_dock_expanded")
     }
 
     val settingsFlow: Flow<EditorSettings> = context.editorDataStore.data.map { prefs ->
@@ -281,7 +288,10 @@ class EditorPreferences @Inject constructor(
             laserMode = prefs[Keys.LASER_MODE]?.let { runCatching { LaserMode.valueOf(it) }.getOrNull() }
                 ?: LaserMode.TRAIL,
             laserColorArgb = prefs[Keys.LASER_COLOR_ARGB] ?: 0xFFFF1744.toInt(),
-            laserFadeSeconds = prefs[Keys.LASER_FADE_SECONDS] ?: 2.0f,
+            laserFadeSeconds = prefs[Keys.LASER_FADE_SECONDS] ?: 1.5f,
+            penDockEdge = prefs[Keys.PEN_DOCK_EDGE] ?: "LEFT",
+            penDockOffsetFraction = (prefs[Keys.PEN_DOCK_OFFSET_FRACTION] ?: 0.85f).coerceIn(0.05f, 0.95f),
+            penDockExpanded = prefs[Keys.PEN_DOCK_EXPANDED] ?: false,
             audioPlaybackSpeed = prefs[Keys.AUDIO_PLAYBACK_SPEED] ?: 1.0f,
             audioInkSyncEnabled = prefs[Keys.AUDIO_INK_SYNC_ENABLED] ?: true,
             customPaletteColors = customColors,
@@ -702,5 +712,16 @@ class EditorPreferences @Inject constructor(
 
     suspend fun recordBackupTimestamp(ts: Long = System.currentTimeMillis()) {
         context.editorDataStore.edit { it[Keys.LAST_BACKUP_MS] = ts }
+    }
+
+    suspend fun setPenDockPosition(edge: String, offsetFraction: Float) {
+        context.editorDataStore.edit {
+            it[Keys.PEN_DOCK_EDGE] = edge
+            it[Keys.PEN_DOCK_OFFSET_FRACTION] = offsetFraction.coerceIn(0.05f, 0.95f)
+        }
+    }
+
+    suspend fun setPenDockExpanded(expanded: Boolean) {
+        context.editorDataStore.edit { it[Keys.PEN_DOCK_EXPANDED] = expanded }
     }
 }

@@ -144,7 +144,27 @@ object InkStrokeAdapter {
         if (batch.isEmpty()) return null
         return runCatching { Stroke(brush = brush, inputs = batch) }.getOrNull()
             ?: runCatching {
-                // Fallback without tilt/orientation if mixed attributes caused validation failure
+                // Retry preserving stylus tool type & pressure, dropping only tilt/orientation
+                val pressureSafe = MutableStrokeInputBatch()
+                var t = 0L
+                for (pt in poly) {
+                    if (!pt.x.isFinite() || !pt.y.isFinite()) continue
+                    val p = if (pt.pressure < 0f || !pt.pressure.isFinite()) 0.5f else pt.pressure.coerceIn(0.01f, 1f)
+                    runCatching {
+                        pressureSafe.add(
+                            type = inkTool,
+                            x = pt.x,
+                            y = pt.y,
+                            elapsedTimeMillis = t,
+                            pressure = p,
+                        )
+                    }
+                    t += 4L
+                }
+                if (pressureSafe.isEmpty()) null else Stroke(brush = brush, inputs = pressureSafe)
+            }.getOrNull()
+            ?: runCatching {
+                // Ultimate fallback without stylus metadata
                 val fallback = MutableStrokeInputBatch()
                 var t = 0L
                 for (pt in poly) {

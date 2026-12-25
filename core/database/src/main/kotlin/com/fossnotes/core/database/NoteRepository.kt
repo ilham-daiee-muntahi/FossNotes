@@ -301,7 +301,7 @@ class NoteRepository @Inject constructor(
         val noteId = UUID.randomUUID().toString()
         val pageId = UUID.randomUUID().toString()
         val layerId = UUID.randomUUID().toString()
-        val isUnbounded = paperSpec.isUnbounded
+        val isUnbounded = paperSpec.isInfinite
 
         val meta = NoteMetaEntity(
             id = noteId,

@@ -1,4 +1,5 @@
 package com.fossnotes.feature.editor
+import com.fossnotes.core.designsystem.tr
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -180,7 +181,7 @@ fun TextBoxEditorDialog(
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
-                    label = { Text("Text content") },
+                    label = { Text(tr("Text content")) },
                     minLines = 3,
                     maxLines = 6,
                     modifier = Modifier.fillMaxWidth(),
@@ -192,7 +193,7 @@ fun TextBoxEditorDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Handwriting Input", style = MaterialTheme.typography.labelLarge)
+                    Text(tr("Handwriting Input"), style = MaterialTheme.typography.labelLarge)
                     Switch(checked = showHandwritingPad, onCheckedChange = { showHandwritingPad = it })
                 }
 
@@ -234,7 +235,7 @@ fun TextBoxEditorDialog(
                         }
                         if (hwStrokes.isEmpty() && currentStroke.isEmpty()) {
                             Text(
-                                "Write here with stylus or finger…",
+                                tr("Write here with stylus or finger…"),
                                 color = Color.Gray,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.align(Alignment.Center),
@@ -242,7 +243,7 @@ fun TextBoxEditorDialog(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { hwStrokes.clear() }) { Text("Clear Pad") }
+                        OutlinedButton(onClick = { hwStrokes.clear() }) { Text(tr("Clear Pad")) }
                         Button(
                             enabled = !recognizing && hwStrokes.isNotEmpty(),
                             onClick = {
@@ -267,10 +268,10 @@ fun TextBoxEditorDialog(
                 // Font family
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("sans-serif" to "Sans", "serif" to "Serif", "monospace" to "Mono").forEach { (fam, label) ->
-                        FilterChip(selected = fontFamily == fam, onClick = { fontFamily = fam }, label = { Text(label) })
+                        FilterChip(selected = fontFamily == fam, onClick = { fontFamily = fam }, label = { Text(tr(label)) })
                     }
                     com.fossnotes.engine.canvas.BundledFontRegistry.bundledFamilies.forEach { (fam, label) ->
-                        FilterChip(selected = fontFamily == fam, onClick = { fontFamily = fam }, label = { Text(label) })
+                        FilterChip(selected = fontFamily == fam, onClick = { fontFamily = fam }, label = { Text(tr(label)) })
                     }
                 }
 
@@ -327,14 +328,14 @@ fun TextBoxEditorDialog(
                         modifiedAt = System.currentTimeMillis(),
                     ),
                 )
-            }) { Text("Save") }
+            }) { Text(tr("Save")) }
         },
         dismissButton = {
             Row {
                 if (onDelete != null) {
-                    TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = onDelete) { Text(tr("Delete"), color = MaterialTheme.colorScheme.error) }
                 }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+                TextButton(onClick = onDismiss) { Text(tr("Cancel")) }
             }
         },
     )
@@ -385,7 +386,7 @@ fun TableGridPickerDialog(
         title = { Text("Insert Table ($selectedRows × $selectedCols)") },
         text = {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Tap a cell to choose rows and columns:", style = MaterialTheme.typography.bodySmall)
+                Text(tr("Tap a cell to choose rows and columns:"), style = MaterialTheme.typography.bodySmall)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     for (r in 1..6) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -415,7 +416,7 @@ fun TableGridPickerDialog(
         confirmButton = {
             Button(onClick = { onInsert(selectedRows, selectedCols) }) { Text("Insert $selectedRows×$selectedCols Table") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel")) } },
     )
 }
 
@@ -463,10 +464,10 @@ fun TableCellEditorDialog(
                     OutlinedButton(onClick = {
                         val cols = cells.firstOrNull()?.size ?: 2
                         cells = cells + listOf(List(cols) { "" })
-                    }) { Text("+ Row") }
+                    }) { Text(tr("+ Row")) }
                     OutlinedButton(onClick = {
                         cells = cells.map { it + "" }
-                    }) { Text("+ Col") }
+                    }) { Text(tr("+ Col")) }
                 }
             }
         },
@@ -475,12 +476,12 @@ fun TableCellEditorDialog(
                 val rCount = cells.size
                 val cCount = cells.firstOrNull()?.size ?: 1
                 onSave(table.copy(rows = rCount, cols = cCount, cells = cells, height = (rCount * 76f).coerceAtLeast(180f)))
-            }) { Text("Save") }
+            }) { Text(tr("Save")) }
         },
         dismissButton = {
             Row {
-                TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+                TextButton(onClick = onDelete) { Text(tr("Delete"), color = MaterialTheme.colorScheme.error) }
+                TextButton(onClick = onDismiss) { Text(tr("Cancel")) }
             }
         },
     )
@@ -506,12 +507,12 @@ fun StickerPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Sticker Library") },
+        title = { Text(tr("Sticker Library")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 TabRow(selectedTabIndex = selectedTab) {
                     Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("My Stickers (${customStickers.size})") })
-                    Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Emoji") })
+                    Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text(tr("Emoji")) })
                 }
                 if (selectedTab == 0) {
                     if (customStickers.isEmpty()) {
@@ -529,7 +530,7 @@ fun StickerPickerDialog(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                "Tap to insert · Long-press to rename or delete",
+                                tr("Tap to insert · Long-press to rename or delete"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -608,19 +609,19 @@ fun StickerPickerDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(tr("Close")) } },
     )
 
     managingSticker?.let { sticker ->
         var newName by remember(sticker.id) { mutableStateOf(sticker.name) }
         AlertDialog(
             onDismissRequest = { managingSticker = null },
-            title = { Text("Manage Sticker") },
+            title = { Text(tr("Manage Sticker")) },
             text = {
                 OutlinedTextField(
                     value = newName,
                     onValueChange = { newName = it },
-                    label = { Text("Sticker name") },
+                    label = { Text(tr("Sticker name")) },
                     singleLine = true,
                 )
             },
@@ -628,15 +629,15 @@ fun StickerPickerDialog(
                 TextButton(onClick = {
                     onRenameCustomSticker(sticker, newName)
                     managingSticker = null
-                }) { Text("Save") }
+                }) { Text(tr("Save")) }
             },
             dismissButton = {
                 Row {
                     TextButton(onClick = {
                         onDeleteCustomSticker(sticker)
                         managingSticker = null
-                    }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-                    TextButton(onClick = { managingSticker = null }) { Text("Cancel") }
+                    }) { Text(tr("Delete"), color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = { managingSticker = null }) { Text(tr("Cancel")) }
                 }
             },
         )
@@ -666,16 +667,16 @@ fun ExportDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Export & Share") },
+        title = { Text(tr("Export & Share")) },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("Page Scope", style = MaterialTheme.typography.labelLarge)
+                Text(tr("Page Scope"), style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ExportScope.entries.forEach { s ->
-                        FilterChip(selected = scope == s, onClick = { scope = s }, label = { Text(s.displayName) })
+                        FilterChip(selected = scope == s, onClick = { scope = s }, label = { Text(tr(s.displayName)) })
                     }
                 }
                 if (scope == ExportScope.SELECTED_PAGES) {
@@ -693,10 +694,10 @@ fun ExportDialog(
                     }
                 }
 
-                Text("File Format", style = MaterialTheme.typography.labelLarge)
+                Text(tr("File Format"), style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     ExportFormat.entries.forEach { f ->
-                        FilterChip(selected = format == f, onClick = { format = f }, label = { Text(f.displayName) })
+                        FilterChip(selected = format == f, onClick = { format = f }, label = { Text(tr(f.displayName)) })
                     }
                 }
 
@@ -711,7 +712,7 @@ fun ExportDialog(
                     OutlinedTextField(
                         value = watermarkText,
                         onValueChange = { watermarkText = it },
-                        label = { Text("Watermark text") },
+                        label = { Text(tr("Watermark text")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -733,9 +734,9 @@ fun ExportDialog(
                         watermark = WatermarkConfig(enabled = watermarkEnabled, text = watermarkText, tiled = watermarkTiled),
                     ),
                 )
-            }) { Text("Export") }
+            }) { Text(tr("Export")) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel")) } },
     )
 }
 
@@ -746,7 +747,7 @@ private fun ExportSwitchRow(label: String, checked: Boolean, onChecked: (Boolean
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Text(tr(label), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onChecked)
     }
 }
@@ -763,16 +764,16 @@ fun ChangeTemplateDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Change Page Template") },
+        title = { Text(tr("Change Page Template")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Template Style", style = MaterialTheme.typography.labelLarge)
+                Text(tr("Template Style"), style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     PaperStyle.entries.forEach { st ->
-                        FilterChip(selected = style == st, onClick = { style = st }, label = { Text(st.displayName) })
+                        FilterChip(selected = style == st, onClick = { style = st }, label = { Text(tr(st.displayName)) })
                     }
                 }
-                Text("Paper Color", style = MaterialTheme.typography.labelLarge)
+                Text(tr("Paper Color"), style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PaperTheme.PRESETS.forEach { p ->
                         Box(
@@ -787,8 +788,8 @@ fun ChangeTemplateDialog(
                 }
             }
         },
-        confirmButton = { Button(onClick = { onApply(preset.copy(style = style)) }) { Text("Apply") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { Button(onClick = { onApply(preset.copy(style = style)) }) { Text(tr("Apply")) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel")) } },
     )
 }
 
@@ -805,7 +806,7 @@ fun AdjustMarginsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Adjust Extended Margins") },
+        title = { Text(tr("Adjust Extended Margins")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Left: ${left.toInt()} px")
@@ -818,11 +819,11 @@ fun AdjustMarginsDialog(
                 Slider(value = bottom, onValueChange = { bottom = it }, valueRange = 0f..400f)
             }
         },
-        confirmButton = { Button(onClick = { onApply(left, top, right, bottom) }) { Text("Apply") } },
+        confirmButton = { Button(onClick = { onApply(left, top, right, bottom) }) { Text(tr("Apply")) } },
         dismissButton = {
             Row {
-                TextButton(onClick = { onApply(0f, 0f, 0f, 0f) }) { Text("Reset") }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+                TextButton(onClick = { onApply(0f, 0f, 0f, 0f) }) { Text(tr("Reset")) }
+                TextButton(onClick = onDismiss) { Text(tr("Cancel")) }
             }
         },
     )
@@ -868,7 +869,7 @@ fun WordStudyPopupDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Study, Dictionary & Translate") },
+        title = { Text(tr("Study, Dictionary & Translate")) },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -877,7 +878,7 @@ fun WordStudyPopupDialog(
                 OutlinedTextField(
                     value = selectedText,
                     onValueChange = { selectedText = it },
-                    label = { Text("Selected word or passage") },
+                    label = { Text(tr("Selected word or passage")) },
                     maxLines = 3,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -910,16 +911,16 @@ fun WordStudyPopupDialog(
                 OutlinedTextField(
                     value = noteComment,
                     onValueChange = { noteComment = it },
-                    label = { Text("Annotation comment (optional)") },
+                    label = { Text(tr("Annotation comment (optional)")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     OutlinedButton(onClick = { onMarkupText(QuoteMarkupKind.HIGHLIGHT, markupColor, selectedText, noteComment) }) {
-                        Text("Highlight")
+                        Text(tr("Highlight"))
                     }
                     OutlinedButton(onClick = { onMarkupText(QuoteMarkupKind.UNDERLINE, markupColor, selectedText, noteComment) }) {
-                        Text("Underline")
+                        Text(tr("Underline"))
                     }
                     OutlinedButton(onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -927,7 +928,7 @@ fun WordStudyPopupDialog(
                     }) {
                         Icon(Icons.Default.ContentCopy, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Copy")
+                        Text(tr("Copy"))
                     }
                     OutlinedButton(onClick = {
                         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -936,7 +937,7 @@ fun WordStudyPopupDialog(
                         }
                         runCatching { context.startActivity(Intent.createChooser(intent, "Follow App")) }
                     }) {
-                        Text("Follow App")
+                        Text(tr("Follow App"))
                     }
                 }
 
@@ -957,7 +958,7 @@ fun WordStudyPopupDialog(
                 }
 
                 HorizontalDivider()
-                Text("Built-in Translation (Auto-Detect)", style = MaterialTheme.typography.labelLarge)
+                Text(tr("Built-in Translation (Auto-Detect)"), style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     SupportedTranslationLanguages.ALL.forEach { lang ->
                         FilterChip(
@@ -982,7 +983,7 @@ fun WordStudyPopupDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(tr("Done")) } },
     )
 }
 
@@ -1009,11 +1010,11 @@ fun AiAssistantSheet(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Default.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary)
-                Text("AI Assistant (BYOK)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(tr("AI Assistant (BYOK)"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
             TabRow(selectedTabIndex = tabIndex) {
-                Tab(selected = tabIndex == 0, onClick = { tabIndex = 0 }, text = { Text("Circle to Ask") })
-                Tab(selected = tabIndex == 1, onClick = { tabIndex = 1 }, text = { Text("Document Summary") })
+                Tab(selected = tabIndex == 0, onClick = { tabIndex = 0 }, text = { Text(tr("Circle to Ask")) })
+                Tab(selected = tabIndex == 1, onClick = { tabIndex = 1 }, text = { Text(tr("Document Summary")) })
             }
 
             if (tabIndex == 0) {
@@ -1032,21 +1033,21 @@ fun AiAssistantSheet(
                         Text("OCR Text: ${state.aiExtractedText}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onRunCircleAction("Extract Text", "") }) { Text("Extract Text") }
-                        Button(onClick = { onRunCircleAction("Explain", "") }) { Text("Explain") }
-                        Button(onClick = { onRunCircleAction("Solve", "") }) { Text("Solve") }
+                        Button(onClick = { onRunCircleAction("Extract Text", "") }) { Text(tr("Extract Text")) }
+                        Button(onClick = { onRunCircleAction("Explain", "") }) { Text(tr("Explain")) }
+                        Button(onClick = { onRunCircleAction("Solve", "") }) { Text(tr("Solve")) }
                     }
                     OutlinedTextField(
                         value = customQuestion,
                         onValueChange = { customQuestion = it },
-                        label = { Text("Ask a follow-up question…") },
+                        label = { Text(tr("Ask a follow-up question…")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedButton(
                         enabled = customQuestion.isNotBlank() && !state.aiLoading,
                         onClick = { onRunCircleAction("Answer", customQuestion) },
-                    ) { Text("Ask AI") }
+                    ) { Text(tr("Ask AI")) }
 
                     if (state.aiLoading) {
                         CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
@@ -1055,7 +1056,7 @@ fun AiAssistantSheet(
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(state.aiAnswer, style = MaterialTheme.typography.bodyMedium)
                                 TextButton(onClick = { onInsertAnswerAsTextBox(state.aiAnswer) }) {
-                                    Text("Insert into Page")
+                                    Text(tr("Insert into Page"))
                                 }
                             }
                         }
@@ -1073,18 +1074,18 @@ fun AiAssistantSheet(
                         CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
                     }
                     state.documentSummary?.let { sum ->
-                        Text("Overview", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(tr("Overview"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         Text(sum.overview, style = MaterialTheme.typography.bodyMedium)
                         if (sum.keyPoints.isNotEmpty()) {
-                            Text("Key Points", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(tr("Key Points"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             sum.keyPoints.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
                         }
                         if (sum.highlights.isNotEmpty()) {
-                            Text("Highlights", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(tr("Highlights"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             sum.highlights.forEach { Text("★ $it", style = MaterialTheme.typography.bodySmall) }
                         }
                         if (sum.keyTerms.isNotEmpty()) {
-                            Text("Key Terms", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(tr("Key Terms"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 sum.keyTerms.forEach { term ->
                                     Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
@@ -1286,7 +1287,7 @@ fun PageOverviewSheet(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                     modifier = Modifier.height(34.dp),
                 ) {
-                    Text("Done", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text(tr("Done"), fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
 
@@ -1304,14 +1305,14 @@ fun PageOverviewSheet(
                     )
                     if (state.trashedPages.isNotEmpty()) {
                         TextButton(onClick = onEmptyTrashedPages) {
-                            Text("Empty Trash", color = Color(0xFFFF6B63), fontSize = 12.sp)
+                            Text(tr("Empty Trash"), color = Color(0xFFFF6B63), fontSize = 12.sp)
                         }
                     }
                 }
                 Box(modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 420.dp)) {
                     if (state.trashedPages.isEmpty()) {
                         Text(
-                            "No deleted pages in Trash.",
+                            tr("No deleted pages in Trash."),
                             color = colors.textSecondary,
                             fontSize = 13.sp,
                             modifier = Modifier.align(Alignment.Center),
@@ -1356,7 +1357,7 @@ fun PageOverviewSheet(
                                         ) {
                                             Icon(Icons.Default.RestoreFromTrash, null, modifier = Modifier.size(15.dp))
                                             Spacer(Modifier.width(4.dp))
-                                            Text("Restore", fontSize = 12.sp)
+                                            Text(tr("Restore"), fontSize = 12.sp)
                                         }
                                         IconButton(onClick = { onDeleteTrashedPageForever(trashedPage.id) }) {
                                             Icon(Icons.Default.Delete, contentDescription = "Delete Forever", tint = Color(0xFFFF6B63), modifier = Modifier.size(19.dp))
@@ -1434,7 +1435,7 @@ fun PageOverviewSheet(
                             ) {
                                 Icon(Icons.Default.ContentPaste, null, tint = colors.accentBlue, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Paste Here", color = colors.accentBlue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text(tr("Paste Here"), color = colors.accentBlue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -1447,7 +1448,7 @@ fun PageOverviewSheet(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (state.searchHits.isEmpty()) {
-                            Text("No matches found.", color = colors.textSecondary, fontSize = 13.sp)
+                            Text(tr("No matches found."), color = colors.textSecondary, fontSize = 13.sp)
                         } else {
                             state.searchHits.forEach { hit ->
                                 Surface(
@@ -1475,7 +1476,7 @@ fun PageOverviewSheet(
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (!selectMode && workingPages.size > 1) {
                                     Text(
-                                        "Drag ≡ handle to reorder · Hold & slide across pages to multi-select",
+                                        tr("Drag ≡ handle to reorder · Hold & slide across pages to multi-select"),
                                         fontSize = 11.sp,
                                         color = colors.textMuted,
                                     )
@@ -1695,27 +1696,27 @@ fun PageOverviewSheet(
                                                         containerColor = colors.surfacePopover,
                                                     ) {
                                                         androidx.compose.material3.DropdownMenuItem(
-                                                            text = { Text("Add to Outline", color = colors.textPrimary) },
+                                                            text = { Text(tr("Add to Outline"), color = colors.textPrimary) },
                                                             leadingIcon = { Icon(Icons.Default.FormatListBulleted, null, tint = colors.iconPrimary) },
                                                             onClick = { menuOpen = false; outlineTargetPage = page to idx },
                                                         )
                                                         androidx.compose.material3.DropdownMenuItem(
-                                                            text = { Text("Add Annotation", color = colors.textPrimary) },
+                                                            text = { Text(tr("Add Annotation"), color = colors.textPrimary) },
                                                             leadingIcon = { Icon(Icons.Default.ChatBubbleOutline, null, tint = colors.iconPrimary) },
                                                             onClick = { menuOpen = false; annotationTargetPage = page to idx },
                                                         )
                                                         androidx.compose.material3.DropdownMenuItem(
-                                                            text = { Text("Duplicate", color = colors.textPrimary) },
+                                                            text = { Text(tr("Duplicate"), color = colors.textPrimary) },
                                                             leadingIcon = { Icon(Icons.Default.ContentCopy, null, tint = colors.iconPrimary) },
                                                             onClick = { menuOpen = false; onDuplicatePage(page.id) },
                                                         )
                                                         androidx.compose.material3.DropdownMenuItem(
-                                                            text = { Text("Rotate 90°", color = colors.textPrimary) },
+                                                            text = { Text(tr("Rotate 90°"), color = colors.textPrimary) },
                                                             leadingIcon = { Icon(Icons.Default.RotateRight, null, tint = colors.iconPrimary) },
                                                             onClick = { menuOpen = false; onRotatePage(page.id) },
                                                         )
                                                         androidx.compose.material3.DropdownMenuItem(
-                                                            text = { Text("Export | Share", color = colors.textPrimary) },
+                                                            text = { Text(tr("Export | Share"), color = colors.textPrimary) },
                                                             leadingIcon = { Icon(Icons.Default.Share, null, tint = colors.iconPrimary) },
                                                             onClick = {
                                                                 menuOpen = false
@@ -1725,7 +1726,7 @@ fun PageOverviewSheet(
                                                         )
                                                         if (workingPages.size > 1) {
                                                             androidx.compose.material3.DropdownMenuItem(
-                                                                text = { Text("Move to Trash", color = Color(0xFFFF6B63)) },
+                                                                text = { Text(tr("Move to Trash"), color = Color(0xFFFF6B63)) },
                                                                 leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color(0xFFFF6B63)) },
                                                                 onClick = { menuOpen = false; onMovePagesToTrash(setOf(page.id)) },
                                                             )
@@ -1773,7 +1774,7 @@ fun PageOverviewSheet(
                                                 )
                                             }
                                             Spacer(Modifier.height(4.dp))
-                                            Text("Add", fontSize = 12.sp, color = colors.textSecondary)
+                                            Text(tr("Add"), fontSize = 12.sp, color = colors.textSecondary)
                                         }
                                     }
                                 }
@@ -1798,9 +1799,9 @@ fun PageOverviewSheet(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text("Smart / AI Outline", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                            Text(tr("Smart / AI Outline"), color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                             Text(
-                                                "Auto-extract headings & TOC from PDF or notes",
+                                                tr("Auto-extract headings & TOC from PDF or notes"),
                                                 color = colors.textSecondary,
                                                 fontSize = 11.sp,
                                             )
@@ -1836,10 +1837,10 @@ fun PageOverviewSheet(
                                             onAddOutlineForPage(page.id, newOutlineTitle.trim())
                                             newOutlineTitle = ""
                                         }
-                                    }) { Text("Add") }
+                                    }) { Text(tr("Add")) }
                                 }
                                 if (state.outlines.isEmpty()) {
-                                    Text("No outlines yet. Add one manually or tap AI Outline.", color = colors.textSecondary, fontSize = 13.sp)
+                                    Text(tr("No outlines yet. Add one manually or tap AI Outline."), color = colors.textSecondary, fontSize = 13.sp)
                                 } else {
                                     state.outlines.forEach { o ->
                                         val pIdx = state.pages.indexOfFirst { it.id == o.pageId }.coerceAtLeast(0)
@@ -1904,7 +1905,7 @@ fun PageOverviewSheet(
                                 val showQuotes = annotationFilter == 0 || annotationFilter == 1
                                 val showTexts = annotationFilter == 0 || annotationFilter == 2
                                 if ((!showQuotes || allQuotes.isEmpty()) && (!showTexts || allTextBoxes.isEmpty())) {
-                                    Text("No annotations, highlights, or text notes yet.", color = colors.textSecondary, fontSize = 13.sp)
+                                    Text(tr("No annotations, highlights, or text notes yet."), color = colors.textSecondary, fontSize = 13.sp)
                                 } else {
                                     if (showQuotes) {
                                         allQuotes.forEach { (idx, q) ->
@@ -1974,12 +1975,12 @@ fun PageOverviewSheet(
                                     OutlinedButton(onClick = onAttachAudio) {
                                         Icon(Icons.Default.AudioFile, null, Modifier.size(17.dp))
                                         Spacer(Modifier.width(5.dp))
-                                        Text("Add Audio", fontSize = 12.sp)
+                                        Text(tr("Add Audio"), fontSize = 12.sp)
                                     }
                                 }
                                 if (state.audioAttachments.isEmpty()) {
                                     Text(
-                                        "No audio clips in this note yet. Record voice notes while writing to sync strokes automatically, or tap Add Audio.",
+                                        tr("No audio clips in this note yet. Record voice notes while writing to sync strokes automatically, or tap Add Audio."),
                                         color = colors.textSecondary,
                                         fontSize = 13.sp,
                                     )
@@ -2050,7 +2051,7 @@ fun PageOverviewSheet(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 if (bookmarked.isEmpty()) {
-                                    Text("No bookmarked pages yet. Tap the bookmark icon on any page.", color = colors.textSecondary, fontSize = 13.sp)
+                                    Text(tr("No bookmarked pages yet. Tap the bookmark icon on any page."), color = colors.textSecondary, fontSize = 13.sp)
                                 } else {
                                     bookmarked.forEach { (idx, page) ->
                                         Surface(
@@ -2202,7 +2203,7 @@ fun PageOverviewSheet(
                     value = state.searchQuery,
                     onValueChange = onSearchQueryChange,
                     leadingIcon = { Icon(Icons.Default.Search, null, tint = colors.textSecondary) },
-                    placeholder = { Text("Search document…", fontSize = 13.sp) },
+                    placeholder = { Text(tr("Search document…"), fontSize = 13.sp) },
                     singleLine = true,
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier.fillMaxWidth(),
@@ -2221,7 +2222,7 @@ fun PageOverviewSheet(
                 OutlinedTextField(
                     value = heading,
                     onValueChange = { heading = it },
-                    label = { Text("Outline heading") },
+                    label = { Text(tr("Outline heading")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -2230,9 +2231,9 @@ fun PageOverviewSheet(
                 TextButton(onClick = {
                     if (heading.isNotBlank()) onAddOutlineForPage(page.id, heading.trim())
                     outlineTargetPage = null
-                }) { Text("Add") }
+                }) { Text(tr("Add")) }
             },
-            dismissButton = { TextButton(onClick = { outlineTargetPage = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { outlineTargetPage = null }) { Text(tr("Cancel")) } },
         )
     }
 
@@ -2246,7 +2247,7 @@ fun PageOverviewSheet(
                 OutlinedTextField(
                     value = noteText,
                     onValueChange = { noteText = it },
-                    label = { Text("Annotation comment or quote") },
+                    label = { Text(tr("Annotation comment or quote")) },
                     minLines = 2,
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth(),
@@ -2259,9 +2260,9 @@ fun PageOverviewSheet(
                         onAddAnnotationForPage(page.id, noteText.trim())
                         annotationTargetPage = null
                     },
-                ) { Text("Save") }
+                ) { Text(tr("Save")) }
             },
-            dismissButton = { TextButton(onClick = { annotationTargetPage = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { annotationTargetPage = null }) { Text(tr("Cancel")) } },
         )
     }
 
@@ -2270,12 +2271,12 @@ fun PageOverviewSheet(
         var newName by remember(audio.id) { mutableStateOf(audio.title) }
         AlertDialog(
             onDismissRequest = { renamingAudio = null },
-            title = { Text("Rename Audio Clip") },
+            title = { Text(tr("Rename Audio Clip")) },
             text = {
                 OutlinedTextField(
                     value = newName,
                     onValueChange = { newName = it },
-                    label = { Text("Clip title") },
+                    label = { Text(tr("Clip title")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -2284,9 +2285,9 @@ fun PageOverviewSheet(
                 TextButton(onClick = {
                     onRenameAudio(audio, newName)
                     renamingAudio = null
-                }) { Text("Save") }
+                }) { Text(tr("Save")) }
             },
-            dismissButton = { TextButton(onClick = { renamingAudio = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { renamingAudio = null }) { Text(tr("Cancel")) } },
         )
     }
 }
@@ -2319,7 +2320,7 @@ private fun OverviewBatchActionChip(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Icon(icon, contentDescription = label, tint = contentTint, modifier = Modifier.size(16.dp))
-            Text(label, fontSize = 10.sp, color = contentTint, maxLines = 1)
+            Text(tr(label), fontSize = 10.sp, color = contentTint, maxLines = 1)
         }
     }
 }

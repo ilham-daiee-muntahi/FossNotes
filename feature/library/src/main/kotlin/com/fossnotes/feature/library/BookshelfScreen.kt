@@ -1,4 +1,6 @@
 package com.fossnotes.feature.library
+import com.fossnotes.core.designsystem.AppStrings
+import com.fossnotes.core.designsystem.tr
 
 import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -61,6 +63,7 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.ViewStream
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -173,7 +176,7 @@ fun BookshelfScreen(
 
     LaunchedEffect(state.statusMessage) {
         val msg = state.statusMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(msg)
+        snackbarHostState.showSnackbar(AppStrings.translate(msg))
         viewModel.clearStatusMessage()
     }
 
@@ -408,7 +411,7 @@ fun BookshelfScreen(
                                     modifier = Modifier.size(20.dp),
                                 )
                                 Spacer(Modifier.width(14.dp))
-                                Text("All Labeled", fontSize = 15.sp, color = colors.textPrimary)
+                                Text(tr("All Labeled"), fontSize = 15.sp, color = colors.textPrimary)
                             }
                             LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
                                 items(state.labels, key = { it.id }) { label ->
@@ -562,7 +565,7 @@ fun BookshelfScreen(
                                 decorationBox = { inner ->
                                     if (state.searchQuery.isEmpty()) {
                                         Text(
-                                            "Search notes & PDFs…",
+                                            tr("Search notes & PDFs…"),
                                             color = colors.textSecondary,
                                             fontSize = 14.sp,
                                         )
@@ -704,25 +707,25 @@ fun BookshelfScreen(
                             )
                             DropdownMenuItem(
                                 leadingIcon = { Icon(Icons.Default.CreateNewFolder, null, tint = colors.iconPrimary) },
-                                text = { Text("New Folder", color = colors.textPrimary) },
+                                text = { Text(tr("New Folder"), color = colors.textPrimary) },
                                 onClick = { showTopMoreMenu = false; showNewFolderDialog = true },
                             )
                             DropdownMenuItem(
                                 leadingIcon = { Icon(Icons.Default.Label, null, tint = colors.iconPrimary) },
-                                text = { Text("New Label", color = colors.textPrimary) },
+                                text = { Text(tr("New Label"), color = colors.textPrimary) },
                                 onClick = { showTopMoreMenu = false; showNewLabelDialog = true },
                             )
                             if (state.section == LibrarySection.TRASH && (state.folders.isNotEmpty() || state.notes.isNotEmpty() || state.trashedPages.isNotEmpty())) {
                                 DropdownMenuItem(
                                     leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color(0xFFFF6B6B)) },
-                                    text = { Text("Empty Trash", color = Color(0xFFFF6B6B)) },
+                                    text = { Text(tr("Empty Trash"), color = Color(0xFFFF6B6B)) },
                                     onClick = { showTopMoreMenu = false; showEmptyTrashDialog = true },
                                 )
                             }
                             HorizontalDivider(color = colors.popoverDivider)
                             DropdownMenuItem(
                                 leadingIcon = { Icon(Icons.Default.AccountCircle, null, tint = colors.iconPrimary) },
-                                text = { Text("Dashboard & Stats", color = colors.textPrimary) },
+                                text = { Text(tr("Dashboard & Stats"), color = colors.textPrimary) },
                                 onClick = { showTopMoreMenu = false; onOpenDashboard() },
                             )
                         }
@@ -803,7 +806,7 @@ fun BookshelfScreen(
                             selectionMode = false
                             selectedNoteIds = emptySet()
                         }) {
-                            Text("Done", color = colors.accentBlue, fontSize = 13.sp)
+                            Text(tr("Done"), color = colors.accentBlue, fontSize = 13.sp)
                         }
                     }
                 }
@@ -869,7 +872,7 @@ fun BookshelfScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = filter.displayName,
+                                    text = tr(filter.displayName),
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = if (selected) colors.textPrimary else colors.textPrimary.copy(alpha = 0.88f),
@@ -891,7 +894,7 @@ fun BookshelfScreen(
                             FilterChip(
                                 selected = state.selectedLabelId == null,
                                 onClick = { viewModel.selectLabel(null) },
-                                label = { Text("All Labeled") },
+                                label = { Text(tr("All Labeled")) },
                             )
                         }
                         items(state.labels, key = { it.id }) { label ->
@@ -911,7 +914,7 @@ fun BookshelfScreen(
                         }
                         item {
                             TextButton(onClick = { showNewLabelDialog = true }) {
-                                Text("+ Label", color = colors.accentBlue)
+                                Text(tr("+ Label"), color = colors.accentBlue)
                             }
                         }
                     }
@@ -926,7 +929,7 @@ fun BookshelfScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Home",
+                            text = tr("Home"),
                             fontSize = 13.sp,
                             color = colors.accentBlue,
                             modifier = Modifier
@@ -957,7 +960,7 @@ fun BookshelfScreen(
                             modifier = Modifier.fillMaxWidth().weight(1f),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("No deleted pages in Trash", style = MaterialTheme.typography.titleMedium, color = colors.textSecondary)
+                            Text(tr("No deleted pages in Trash"), style = MaterialTheme.typography.titleMedium, color = colors.textSecondary)
                         }
                     } else {
                         LazyColumn(
@@ -1155,7 +1158,7 @@ fun BookshelfScreen(
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
                 Text(
-                    "Create & Import",
+                    tr("Create & Import"),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = colors.textPrimary,
@@ -1169,9 +1172,13 @@ fun BookshelfScreen(
                     showCreateMenuSheet = false
                     showStandardNoteDialog = true
                 }
-                CreateMenuRow(Icons.Default.AllInclusive, "Infinite Canvas", "Unbounded whiteboard with Mini Map") {
+                CreateMenuRow(Icons.Default.AllInclusive, "Infinite Canvas (2D)", "Unbounded 2D whiteboard with Mini Map") {
                     showCreateMenuSheet = false
                     viewModel.createInfiniteCanvas(onFossNotes)
+                }
+                CreateMenuRow(Icons.Default.ViewStream, "Vertical Scroll", "Endless downward page with no breaks") {
+                    showCreateMenuSheet = false
+                    viewModel.createVerticalScrollNote(onFossNotes)
                 }
                 CreateMenuRow(Icons.Default.CreateNewFolder, "New Folder", "Organize courses & projects") {
                     showCreateMenuSheet = false
@@ -1237,15 +1244,15 @@ fun BookshelfScreen(
     if (showEmptyTrashDialog) {
         AlertDialog(
             onDismissRequest = { showEmptyTrashDialog = false },
-            title = { Text("Empty Trash") },
-            text = { Text("Permanently delete all notes and folders in Trash? This cannot be undone.") },
+            title = { Text(tr("Empty Trash")) },
+            text = { Text(tr("Permanently delete all notes and folders in Trash? This cannot be undone.")) },
             confirmButton = {
                 TextButton(onClick = {
                     showEmptyTrashDialog = false
                     viewModel.emptyTrash()
-                }) { Text("Empty Trash", color = MaterialTheme.colorScheme.error) }
+                }) { Text(tr("Empty Trash"), color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { showEmptyTrashDialog = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { showEmptyTrashDialog = false }) { Text(tr("Cancel")) } },
         )
     }
 
@@ -1260,7 +1267,7 @@ fun BookshelfScreen(
                         showBatchMoveDialog = false
                         selectedNoteIds = emptySet()
                         selectionMode = false
-                    }) { Text("Home (Root)") }
+                    }) { Text(tr("Home (Root)")) }
                     state.allFolders.forEach { folder ->
                         TextButton(onClick = {
                             viewModel.batchMoveNotesToFolder(selectedNoteIds, folder.id)
@@ -1271,7 +1278,7 @@ fun BookshelfScreen(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showBatchMoveDialog = false }) { Text("Cancel") } },
+            confirmButton = { TextButton(onClick = { showBatchMoveDialog = false }) { Text(tr("Cancel")) } },
         )
     }
 
@@ -1310,7 +1317,7 @@ fun BookshelfScreen(
                     TextButton(onClick = {
                         viewModel.moveNoteToFolder(target.id, null)
                         moveTargetNote = null
-                    }) { Text("Home (Root)") }
+                    }) { Text(tr("Home (Root)")) }
                     state.allFolders.forEach { folder ->
                         TextButton(onClick = {
                             viewModel.moveNoteToFolder(target.id, folder.id)
@@ -1319,7 +1326,7 @@ fun BookshelfScreen(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { moveTargetNote = null }) { Text("Cancel") } },
+            confirmButton = { TextButton(onClick = { moveTargetNote = null }) { Text(tr("Cancel")) } },
         )
     }
 
@@ -1330,7 +1337,7 @@ fun BookshelfScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (state.labels.isEmpty()) {
-                        Text("No labels created yet.")
+                        Text(tr("No labels created yet."))
                     }
                     state.labels.forEach { label ->
                         val attached = label.id in target.labelIds
@@ -1359,10 +1366,10 @@ fun BookshelfScreen(
                             Text(label.name)
                         }
                     }
-                    TextButton(onClick = { showNewLabelDialog = true }) { Text("+ Create New Label") }
+                    TextButton(onClick = { showNewLabelDialog = true }) { Text(tr("+ Create New Label")) }
                 }
             },
-            confirmButton = { TextButton(onClick = { labelTargetNote = null }) { Text("Done") } },
+            confirmButton = { TextButton(onClick = { labelTargetNote = null }) { Text(tr("Done")) } },
         )
     }
 }
@@ -1414,8 +1421,8 @@ private fun CreateMenuRow(
     val colors = NoteinTheme.colors
     ListItem(
         leadingContent = { Icon(icon, contentDescription = null, tint = colors.accentBlue) },
-        headlineContent = { Text(title, fontWeight = FontWeight.Medium, color = colors.textPrimary) },
-        supportingContent = { Text(subtitle, color = colors.textSecondary) },
+        headlineContent = { Text(tr(title), fontWeight = FontWeight.Medium, color = colors.textPrimary) },
+        supportingContent = { Text(tr(subtitle), color = colors.textSecondary) },
         modifier = Modifier.clickable(onClick = onClick),
     )
 }
@@ -1508,11 +1515,11 @@ private fun FolderCard(
                         shape = RoundedCornerShape(12.dp),
                     ) {
                         if (!inTrash) {
-                            DropdownMenuItem(text = { Text("Rename", color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
-                            DropdownMenuItem(text = { Text("Move to Trash", color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
+                            DropdownMenuItem(text = { Text(tr("Rename"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
+                            DropdownMenuItem(text = { Text(tr("Move to Trash"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
                         } else {
-                            DropdownMenuItem(text = { Text("Restore", color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
-                            DropdownMenuItem(text = { Text("Delete Forever", color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
+                            DropdownMenuItem(text = { Text(tr("Restore"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
+                            DropdownMenuItem(text = { Text(tr("Delete Forever"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
                         }
                     }
                 }
@@ -1837,17 +1844,17 @@ private fun NoteCard(
                             shape = RoundedCornerShape(12.dp),
                         ) {
                             if (!inTrash) {
-                                DropdownMenuItem(text = { Text("Rename", color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
-                                DropdownMenuItem(text = { Text("Labels", color = colors.textPrimary) }, onClick = { menuExpanded = false; onAssignLabels() })
-                                DropdownMenuItem(text = { Text("Move to Folder", color = colors.textPrimary) }, onClick = { menuExpanded = false; onMove() })
+                                DropdownMenuItem(text = { Text(tr("Rename"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
+                                DropdownMenuItem(text = { Text(tr("Labels"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onAssignLabels() })
+                                DropdownMenuItem(text = { Text(tr("Move to Folder"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onMove() })
                                 DropdownMenuItem(
                                     text = { Text(if (note.isLocked) "Unlock Note" else "Lock Note", color = colors.textPrimary) },
                                     onClick = { menuExpanded = false; onToggleLock() },
                                 )
-                                DropdownMenuItem(text = { Text("Move to Trash", color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
+                                DropdownMenuItem(text = { Text(tr("Move to Trash"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
                             } else {
-                                DropdownMenuItem(text = { Text("Restore", color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
-                                DropdownMenuItem(text = { Text("Delete Forever", color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
+                                DropdownMenuItem(text = { Text(tr("Restore"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
+                                DropdownMenuItem(text = { Text(tr("Delete Forever"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
                             }
                         }
                     }
@@ -1925,11 +1932,11 @@ private fun FolderListRow(
                     containerColor = colors.surfacePopover,
                 ) {
                     if (!inTrash) {
-                        DropdownMenuItem(text = { Text("Rename", color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
-                        DropdownMenuItem(text = { Text("Move to Trash", color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
+                        DropdownMenuItem(text = { Text(tr("Rename"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
+                        DropdownMenuItem(text = { Text(tr("Move to Trash"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
                     } else {
-                        DropdownMenuItem(text = { Text("Restore", color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
-                        DropdownMenuItem(text = { Text("Delete Forever", color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
+                        DropdownMenuItem(text = { Text(tr("Restore"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
+                        DropdownMenuItem(text = { Text(tr("Delete Forever"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
                     }
                 }
             }
@@ -2020,17 +2027,17 @@ private fun NoteListRow(
                         containerColor = colors.surfacePopover,
                     ) {
                         if (!inTrash) {
-                            DropdownMenuItem(text = { Text("Rename", color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
-                            DropdownMenuItem(text = { Text("Labels", color = colors.textPrimary) }, onClick = { menuExpanded = false; onAssignLabels() })
-                            DropdownMenuItem(text = { Text("Move to Folder", color = colors.textPrimary) }, onClick = { menuExpanded = false; onMove() })
+                            DropdownMenuItem(text = { Text(tr("Rename"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
+                            DropdownMenuItem(text = { Text(tr("Labels"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onAssignLabels() })
+                            DropdownMenuItem(text = { Text(tr("Move to Folder"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onMove() })
                             DropdownMenuItem(
                                 text = { Text(if (note.isLocked) "Unlock Note" else "Lock Note", color = colors.textPrimary) },
                                 onClick = { menuExpanded = false; onToggleLock() },
                             )
-                            DropdownMenuItem(text = { Text("Move to Trash", color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
+                            DropdownMenuItem(text = { Text(tr("Move to Trash"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
                         } else {
-                            DropdownMenuItem(text = { Text("Restore", color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
-                            DropdownMenuItem(text = { Text("Delete Forever", color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
+                            DropdownMenuItem(text = { Text(tr("Restore"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
+                            DropdownMenuItem(text = { Text(tr("Delete Forever"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
                         }
                     }
                 }
@@ -2047,13 +2054,13 @@ private fun NewFolderDialog(onDismiss: () -> Unit, onConfirm: (String, Int) -> U
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New Folder") },
+        title = { Text(tr("New Folder")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("Folder name (e.g. Anatomy, Journal)") },
+                    label = { Text(tr("Folder name (e.g. Anatomy, Journal)")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -2075,8 +2082,8 @@ private fun NewFolderDialog(onDismiss: () -> Unit, onConfirm: (String, Int) -> U
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(title, selectedColor) }) { Text("Create") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = { onConfirm(title, selectedColor) }) { Text(tr("Create")) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel")) } },
     )
 }
 
@@ -2088,13 +2095,13 @@ private fun NewLabelDialog(onDismiss: () -> Unit, onConfirm: (String, Int) -> Un
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Create Label") },
+        title = { Text(tr("Create Label")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Label name") },
+                    label = { Text(tr("Label name")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -2116,8 +2123,8 @@ private fun NewLabelDialog(onDismiss: () -> Unit, onConfirm: (String, Int) -> Un
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(name, selectedColor) }) { Text("Add") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = { onConfirm(name, selectedColor) }) { Text(tr("Add")) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel")) } },
     )
 }
 
@@ -2132,7 +2139,7 @@ private fun SingleInputDialog(
     var value by remember { mutableStateOf(initialValue) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        title = { Text(tr(title)) },
         text = {
             OutlinedTextField(
                 value = value,
@@ -2142,7 +2149,7 @@ private fun SingleInputDialog(
             )
         },
         confirmButton = { TextButton(onClick = { onConfirm(value) }) { Text(confirmLabel) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel")) } },
     )
 }
 
@@ -2160,23 +2167,23 @@ private fun PaperConfigDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New Standard Note") },
+        title = { Text(tr("New Standard Note")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("Title") },
+                    label = { Text(tr("Title")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text("Paper Size", style = MaterialTheme.typography.labelLarge)
+                Text(tr("Paper Size"), style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     PaperSpec.ALL.forEach { spec ->
                         FilterChip(
                             selected = spec == selectedSpec,
                             onClick = { selectedSpec = spec },
-                            label = { Text(spec.displayName) },
+                            label = { Text(tr(spec.displayName)) },
                         )
                     }
                 }
@@ -2191,17 +2198,17 @@ private fun PaperConfigDialog(
                         }
                     }
                 }
-                Text("Template", style = MaterialTheme.typography.labelLarge)
+                Text(tr("Template"), style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     PaperStyle.entries.forEach { style ->
                         FilterChip(
                             selected = style == selectedStyle,
                             onClick = { selectedStyle = style },
-                            label = { Text(style.displayName) },
+                            label = { Text(tr(style.displayName)) },
                         )
                     }
                 }
-                Text("Paper Color", style = MaterialTheme.typography.labelLarge)
+                Text(tr("Paper Color"), style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PaperTheme.PRESETS.forEach { theme ->
                         Box(
@@ -2222,9 +2229,9 @@ private fun PaperConfigDialog(
         },
         confirmButton = {
             TextButton(onClick = { onCreate(title, selectedSpec, selectedOrientation, selectedTheme.copy(style = selectedStyle)) }) {
-                Text("Create")
+                Text(tr("Create"))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel")) } },
     )
 }

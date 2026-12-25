@@ -141,23 +141,32 @@ object NoteExporter {
             val pdfPagesById = LinkedHashMap<String, PDPage>()
             for (page in selectedPages) {
                 val (baseW, baseH) = page.resolvedSize()
-                val ml = if (options.includeExtendedMargins) page.marginLeftPx else 0f
-                val mt = if (options.includeExtendedMargins) page.marginTopPx else 0f
-                val mr = if (options.includeExtendedMargins) page.marginRightPx else 0f
-                val mb = if (options.includeExtendedMargins) page.marginBottomPx else 0f
-                val totalW = baseW + ml + mr
-                val totalH = baseH + mt + mb
+                val rich = payload.richElementsByPage[page.id] ?: PageRichElements()
+                val visibleStrokes = payload.strokesByPage[page.id].orEmpty()
+                    .filter { isLayerVisible(it.layerId, visibleLayers) }
+
+                val isInfinitePage = page.paperSpec.isInfinite
+                val (contentOriginX, contentOriginY, totalW, totalH, ml, mt) = if (isInfinitePage) {
+                    val b = computeInfiniteContentBounds(visibleStrokes, rich, visibleLayers, baseW, baseH, page.paperSpec.isVerticalScroll)
+                    InfiniteExportLayout(b.left, b.top, b.width, b.height, 0f, 0f)
+                } else {
+                    val mLeft = if (options.includeExtendedMargins) page.marginLeftPx else 0f
+                    val mTop = if (options.includeExtendedMargins) page.marginTopPx else 0f
+                    val mRight = if (options.includeExtendedMargins) page.marginRightPx else 0f
+                    val mBottom = if (options.includeExtendedMargins) page.marginBottomPx else 0f
+                    InfiniteExportLayout(0f, 0f, baseW + mLeft + mRight, baseH + mTop + mBottom, mLeft, mTop)
+                }
 
                 val scale = 0.48f
-                val pdfW = totalW * scale
-                val pdfH = totalH * scale
+                val pdfW = (totalW * scale).coerceAtLeast(100f)
+                val pdfH = (totalH * scale).coerceAtLeast(100f)
                 val pdPage = PDPage(PDRectangle(pdfW, pdfH))
                 doc.addPage(pdPage)
                 pdfPagesById[page.id] = pdPage
 
                 PDPageContentStream(doc, pdPage).use { cs ->
                     if (options.withBackground) {
-                        drawPaperBackgroundPdf(cs, page, pdfW, pdfH, ml * scale, mt * scale, baseW * scale, baseH * scale, scale)
+                        drawPaperBackgroundPdf(cs, page, pdfW, pdfH, ml * scale, mt * scale, totalW * scale, totalH * scale, scale)
                         val pdfPath = page.resolvedPdfPath(payload.meta.pdfFilePath)
                         val sourcePdfFile = pdfPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
                         if (sourcePdfFile != null && page.pdfPageIndex >= 0) {
@@ -174,14 +183,10 @@ object NoteExporter {
                     }
 
                     if (options.withElements) {
-                        val elOffsetX = if (options.includeExtendedMargins) 0f else -page.marginLeftPx
-                        val elOffsetY = if (options.includeExtendedMargins) 0f else -page.marginTopPx
-                        val rich = payload.richElementsByPage[page.id] ?: PageRichElements()
+                        val elOffsetX = if (isInfinitePage) -contentOriginX else if (options.includeExtendedMargins) 0f else -page.marginLeftPx
+                        val elOffsetY = if (isInfinitePage) -contentOriginY else if (options.includeExtendedMargins) 0f else -page.marginTopPx
                         drawRichElementsPdf(doc, cs, rich, visibleLayers, pdfH, elOffsetX, elOffsetY, scale)
-
-                        val strokes = payload.strokesByPage[page.id].orEmpty()
-                            .filter { isLayerVisible(it.layerId, visibleLayers) }
-                        drawStrokesVectorPdf(cs, strokes, pdfH, elOffsetX, elOffsetY, scale)
+                        drawStrokesVectorPdf(cs, visibleStrokes, pdfH, elOffsetX, elOffsetY, scale)
                     }
 
                     if (options.watermark.enabled && options.watermark.text.isNotBlank()) {
@@ -192,6 +197,63 @@ object NoteExporter {
 
             attachPdfOutlines(doc, payload, pdfPagesById, options.withOutline)
             doc.save(outputFile)
+        }
+    }
+
+    private data class InfiniteExportLayout(
+        val originX: Float,
+        val originY: Float,
+        val width: Float,
+        val height: Float,
+        val ml: Float,
+        val mt: Float,
+    )
+
+    fun computeInfiniteContentBounds(
+        strokes: List<RawStrokeData>,
+        rich: PageRichElements,
+        visibleLayers: Set<String>,
+        fallbackW: Float,
+        fallbackH: Float,
+        isVerticalScroll: Boolean,
+        paddingPx: Float = 80f,
+    ): com.fossnotes.core.model.Rect2D {
+        var bounds: com.fossnotes.core.model.Rect2D? = null
+        fun expand(r: com.fossnotes.core.model.Rect2D) {
+            bounds = bounds?.union(r) ?: r
+        }
+        for (s in strokes) {
+            if (!isLayerVisible(s.layerId, visibleLayers)) continue
+            if (s.points.isEmpty()) continue
+            expand(s.computeWorldBounds())
+        }
+        for (tb in rich.textBoxes) {
+            if (isLayerVisible(tb.layerId, visibleLayers)) expand(com.fossnotes.core.model.Rect2D(tb.x, tb.y, tb.x + tb.width, tb.y + tb.height))
+        }
+        for (img in rich.images) {
+            if (isLayerVisible(img.layerId, visibleLayers)) expand(com.fossnotes.core.model.Rect2D(img.x, img.y, img.x + img.width, img.y + img.height))
+        }
+        for (sh in rich.shapes) {
+            if (isLayerVisible(sh.layerId, visibleLayers)) {
+                expand(com.fossnotes.core.model.Rect2D(minOf(sh.startX, sh.endX), minOf(sh.startY, sh.endY), maxOf(sh.startX, sh.endX), maxOf(sh.startY, sh.endY)))
+            }
+        }
+        for (tbl in rich.tables) {
+            if (isLayerVisible(tbl.layerId, visibleLayers)) expand(com.fossnotes.core.model.Rect2D(tbl.x, tbl.y, tbl.x + tbl.width, tbl.y + tbl.height))
+        }
+        for (q in rich.quotes) {
+            for (r in q.rects) expand(r)
+        }
+        val b = bounds ?: return com.fossnotes.core.model.Rect2D(0f, 0f, fallbackW, fallbackH)
+        return if (isVerticalScroll) {
+            com.fossnotes.core.model.Rect2D(
+                left = 0f,
+                top = 0f,
+                right = fallbackW,
+                bottom = maxOf(fallbackH * 0.5f, b.bottom + paddingPx),
+            )
+        } else {
+            b.expanded(paddingPx)
         }
     }
 
@@ -213,7 +275,13 @@ object NoteExporter {
                     options.withElements,
                     options.includeExtendedMargins,
                 )
-                val (w, h) = if (options.includeExtendedMargins) page.resolvedSizeWithMargins() else page.resolvedSize()
+                val (w, h) = if (page.paperSpec.isInfinite && bmp != null && bmp.width > 0 && bmp.height > 0) {
+                    bmp.width.toFloat() to bmp.height.toFloat()
+                } else if (options.includeExtendedMargins) {
+                    page.resolvedSizeWithMargins()
+                } else {
+                    page.resolvedSize()
+                }
                 val pdfW = w * 0.48f
                 val pdfH = h * 0.48f
                 val pdPage = PDPage(PDRectangle(pdfW, pdfH))

@@ -1,4 +1,6 @@
 package com.fossnotes.feature.editor
+import com.fossnotes.core.designsystem.AppStrings
+import com.fossnotes.core.designsystem.tr
 
 import android.Manifest
 import android.content.ClipData
@@ -6,6 +8,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.RectF
@@ -53,6 +56,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BorderColor
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
@@ -202,12 +206,14 @@ fun EditorScreen(
 
     LaunchedEffect(state.statusMessage) {
         val msg = state.statusMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(msg)
+        snackbarHostState.showSnackbar(AppStrings.translate(msg))
         viewModel.clearStatusMessage()
     }
 
     var canvasRef by remember { mutableStateOf<FossNotesCanvasView?>(null) }
-    var penDockExpanded by remember { mutableStateOf(false) }
+    var infinitePannedAway by remember { mutableStateOf(false) }
+    val penDockExpanded = state.settings.penDockExpanded
+    val setPenDockExpanded: (Boolean) -> Unit = { viewModel.setPenDockExpanded(it) }
     var showPenBoxSheet by remember { mutableStateOf(false) }
     var showShapePickerSheet by remember { mutableStateOf(false) }
     var showAnnotationSheet by remember { mutableStateOf(false) }
@@ -449,8 +455,82 @@ fun EditorScreen(
             .fillMaxSize()
             .background(colors.canvasBg),
     ) {
+        val isLandscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val handleToolbarItemClick: (ToolbarItemId) -> Unit = { item ->
+            showMoreMenu = false
+            showQuickAddMenu = false
+            showToolbarMoreMenu = false
+            when (item) {
+                ToolbarItemId.PEN_BOX -> {
+                    if (!state.activeTool.isInkTool) viewModel.selectTool(ToolKind.FOUNTAIN)
+                    setPenDockExpanded(!penDockExpanded)
+                }
+                ToolbarItemId.ERASER -> {
+                    if (state.activeTool == ToolKind.ERASER) setPenDockExpanded(true)
+                    else viewModel.selectTool(ToolKind.ERASER)
+                }
+                ToolbarItemId.LASSO -> viewModel.selectTool(ToolKind.LASSO)
+                ToolbarItemId.TEXT_BOX -> viewModel.selectTool(ToolKind.TEXT_BOX)
+                ToolbarItemId.SHAPE -> {
+                    viewModel.selectTool(ToolKind.SHAPE)
+                    showShapePickerSheet = true
+                }
+                ToolbarItemId.STUDY_TAPE -> viewModel.selectTool(ToolKind.STUDY_TAPE)
+                ToolbarItemId.INSERT_IMAGE -> {
+                    hasMediaPermission = checkMediaImagesPermission(context)
+                    if (hasMediaPermission) {
+                        showImageInsertSheet = true
+                    } else {
+                        showStorageRationale = true
+                    }
+                }
+                ToolbarItemId.INSERT_FILE -> filePickerLauncher.launch(arrayOf("*/*"))
+                ToolbarItemId.INSERT_STICKER -> showStickerPicker = true
+                ToolbarItemId.INSERT_AUDIO -> {
+                    if (state.isRecordingAudio) viewModel.toggleAudioRecording()
+                    else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+                ToolbarItemId.AUDIO_PLAYBACK -> {
+                    if (state.audioAttachments.size == 1 && state.playingAudioId == null) {
+                        viewModel.playOrStopAudio(state.audioAttachments.first())
+                    } else {
+                        overviewInitialTab = OverviewTab.AUDIO
+                        showOverviewSheet = true
+                    }
+                }
+                ToolbarItemId.TABLE -> showTableGridPicker = true
+                ToolbarItemId.RULER -> viewModel.toggleRuler()
+                ToolbarItemId.SNIP_BIDI_LINK -> viewModel.selectTool(ToolKind.SNIP_LINK)
+                ToolbarItemId.SCREENSHOT -> {
+                    showScreenCropOverlay = true
+                }
+                ToolbarItemId.RECOGNIZE_PAGE -> {
+                    val page = state.currentPage
+                    if (page != null) {
+                        canvasRef?.renderPageBitmap(page, maxSidePx = 1400)?.let { bmp ->
+                            viewModel.recognizePageBitmap(bmp)
+                        }
+                    }
+                }
+                ToolbarItemId.ANNOTATION -> {
+                    viewModel.selectTool(ToolKind.ANNOTATION)
+                    showAnnotationSheet = true
+                }
+                ToolbarItemId.CIRCLE_TO_ASK -> {
+                    if (state.activeTool == ToolKind.CIRCLE_ASK) {
+                        aiSheetInitialTab = 0
+                        showAiSheet = true
+                    } else {
+                        viewModel.selectTool(ToolKind.CIRCLE_ASK)
+                    }
+                }
+                ToolbarItemId.LASER_POINTER -> viewModel.selectTool(ToolKind.LASER)
+                ToolbarItemId.HAND -> viewModel.selectTool(ToolKind.HAND)
+            }
+        }
+
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Header Bar (matches Screenshots 3-6: #2C2C2E bar, 3 left icons, empty center, 3 right icons)
+            // Top Header Bar (Portrait: 2-row header + floating pill; Landscape: unified single row!)
             if (!state.focusMode) {
                 Column(
                     modifier = Modifier
@@ -462,23 +542,23 @@ fun EditorScreen(
                             .fillMaxWidth()
                             .statusBarsPadding()
                             .height(46.dp)
-                            .padding(horizontal = 14.dp),
+                            .padding(horizontal = if (isLandscape) 8.dp else 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        // Left group: BackArrow, PageGrid, StylusSquiggle
+                        // Left group: BackArrow, PageGrid (Overview), StylusSquiggle (Pen mode)
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 2.dp else 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             IconButton(
                                 onClick = onBack,
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
                                     imageVector = NoteinIcons.BackArrow,
                                     contentDescription = "Back",
                                     tint = colors.iconPrimary,
-                                    modifier = Modifier.size(21.dp),
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                             IconButton(
@@ -486,33 +566,111 @@ fun EditorScreen(
                                     overviewInitialTab = OverviewTab.PAGES
                                     showOverviewSheet = true
                                 },
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
                                     imageVector = NoteinIcons.PageGrid,
                                     contentDescription = "Page Overview",
                                     tint = colors.iconPrimary,
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(19.dp),
                                 )
                             }
                             IconButton(
                                 onClick = viewModel::toggleStylusOnly,
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
                                     imageVector = NoteinIcons.StylusSquiggle,
                                     contentDescription = "Stylus-Only Mode",
                                     tint = if (state.settings.stylusOnlyMode) colors.accentBlue else colors.iconPrimary,
-                                    modifier = Modifier.size(21.dp),
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                         }
 
-                        Spacer(Modifier.weight(1f))
+                        if (isLandscape && !state.readingMode) {
+                            // Unified landscape order: [Back, Overview, Pen Mode] | [Undo, Redo] | [Scrollable Tools + More] | [Add, Share, More]
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .width(1.dp)
+                                    .height(20.dp)
+                                    .background(if (colors.isDark) Color(0xFF444448) else colors.divider),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = state.canUndo) { canvasRef?.undo() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = NoteinIcons.Undo,
+                                    contentDescription = "Undo",
+                                    tint = if (state.canUndo) colors.iconPrimary else colors.iconDisabled,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = state.canRedo) { canvasRef?.redo() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = NoteinIcons.Redo,
+                                    contentDescription = "Redo",
+                                    tint = if (state.canRedo) colors.iconPrimary else colors.iconDisabled,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .width(1.dp)
+                                    .height(20.dp)
+                                    .background(if (colors.isDark) Color(0xFF444448) else colors.divider),
+                            )
+                            ScrollableToolbarStrip(
+                                items = state.settings.toolbarItems,
+                                state = state,
+                                penDockExpanded = penDockExpanded,
+                                onClickItem = handleToolbarItemClick,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        showMoreMenu = false
+                                        showQuickAddMenu = false
+                                        showToolbarMoreMenu = !showToolbarMoreMenu
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = NoteinIcons.MoreCircle,
+                                    contentDescription = "More Tools",
+                                    tint = if (showToolbarMoreMenu) colors.accentBlue else colors.iconPrimary,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .width(1.dp)
+                                    .height(20.dp)
+                                    .background(if (colors.isDark) Color(0xFF444448) else colors.divider),
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
 
-                        // Right group: Plus, ShareExport, MoreHorizontal
+                        // Right group: Plus (Add), ShareExport, MoreHorizontal
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 2.dp else 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             IconButton(
@@ -521,13 +679,13 @@ fun EditorScreen(
                                     showToolbarMoreMenu = false
                                     showQuickAddMenu = !showQuickAddMenu
                                 },
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
                                     imageVector = NoteinIcons.Plus,
                                     contentDescription = "Quick Add",
                                     tint = if (showQuickAddMenu) colors.accentBlue else colors.iconPrimary,
-                                    modifier = Modifier.size(21.dp),
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                             IconButton(
@@ -535,13 +693,13 @@ fun EditorScreen(
                                     exportSinglePageIndex = null
                                     showExportDialog = true
                                 },
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
                                     imageVector = NoteinIcons.ShareExport,
                                     contentDescription = "Export",
                                     tint = colors.iconPrimary,
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(19.dp),
                                 )
                             }
                             IconButton(
@@ -550,13 +708,13 @@ fun EditorScreen(
                                     showToolbarMoreMenu = false
                                     showMoreMenu = !showMoreMenu
                                 },
-                                modifier = Modifier.size(38.dp),
+                                modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
                                     imageVector = NoteinIcons.MoreHorizontal,
                                     contentDescription = "Document Actions",
                                     tint = if (showMoreMenu) colors.accentBlue else colors.iconPrimary,
-                                    modifier = Modifier.size(21.dp),
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                         }
@@ -575,7 +733,7 @@ fun EditorScreen(
                             .fillMaxWidth()
                             .background(if (colors.isDark) Color(0xFF232325) else Color(0xFFE9ECF2))
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         state.openTabs.forEach { tab ->
@@ -599,7 +757,7 @@ fun EditorScreen(
                                     fontSize = 12.sp,
                                     fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
                                     color = if (active) colors.textPrimary else colors.textSecondary,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                                 )
                             }
                         }
@@ -607,7 +765,7 @@ fun EditorScreen(
                 }
             }
 
-            // Workspace Box hosting Floating Pill Toolbar, Canvas, Pen Box Dock, and Popovers
+            // Workspace Box hosting Floating Pill Toolbar (Portrait only), Canvas, Movable Pen Box Dock, and Popovers
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -615,94 +773,24 @@ fun EditorScreen(
                     .background(colors.canvasBg),
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Floating Rounded-Pill Core Toolbar (matches Screenshots 3-6)
+                    // Floating Rounded-Pill Core Toolbar (Portrait mode only; unified into Top Bar in Landscape!)
                     if (!state.focusMode && !state.readingMode) {
-                        FloatingPillCoreToolbar(
-                            items = state.settings.toolbarItems,
-                            state = state,
-                            penDockExpanded = penDockExpanded,
-                            toolbarMoreOpen = showToolbarMoreMenu,
-                            onUndo = { canvasRef?.undo() },
-                            onRedo = { canvasRef?.redo() },
-                            onClickItem = { item ->
-                                showMoreMenu = false
-                                showQuickAddMenu = false
-                                showToolbarMoreMenu = false
-                                when (item) {
-                                    ToolbarItemId.PEN_BOX -> {
-                                        if (!state.activeTool.isInkTool) viewModel.selectTool(ToolKind.FOUNTAIN)
-                                        penDockExpanded = !penDockExpanded
-                                    }
-                                    ToolbarItemId.ERASER -> {
-                                        if (state.activeTool == ToolKind.ERASER) penDockExpanded = true
-                                        else viewModel.selectTool(ToolKind.ERASER)
-                                    }
-                                    ToolbarItemId.LASSO -> viewModel.selectTool(ToolKind.LASSO)
-                                    ToolbarItemId.TEXT_BOX -> viewModel.selectTool(ToolKind.TEXT_BOX)
-                                    ToolbarItemId.SHAPE -> {
-                                        viewModel.selectTool(ToolKind.SHAPE)
-                                        showShapePickerSheet = true
-                                    }
-                                    ToolbarItemId.STUDY_TAPE -> viewModel.selectTool(ToolKind.STUDY_TAPE)
-                                    ToolbarItemId.INSERT_IMAGE -> {
-                                        hasMediaPermission = checkMediaImagesPermission(context)
-                                        if (hasMediaPermission) {
-                                            showImageInsertSheet = true
-                                        } else {
-                                            showStorageRationale = true
-                                        }
-                                    }
-                                    ToolbarItemId.INSERT_FILE -> filePickerLauncher.launch(arrayOf("*/*"))
-                                    ToolbarItemId.INSERT_STICKER -> showStickerPicker = true
-                                    ToolbarItemId.INSERT_AUDIO -> {
-                                        if (state.isRecordingAudio) viewModel.toggleAudioRecording()
-                                        else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                    }
-                                    ToolbarItemId.AUDIO_PLAYBACK -> {
-                                        if (state.audioAttachments.size == 1 && state.playingAudioId == null) {
-                                            viewModel.playOrStopAudio(state.audioAttachments.first())
-                                        } else {
-                                            overviewInitialTab = OverviewTab.AUDIO
-                                            showOverviewSheet = true
-                                        }
-                                    }
-                                    ToolbarItemId.TABLE -> showTableGridPicker = true
-                                    ToolbarItemId.RULER -> viewModel.toggleRuler()
-                                    ToolbarItemId.SNIP_BIDI_LINK -> viewModel.selectTool(ToolKind.SNIP_LINK)
-                                    ToolbarItemId.SCREENSHOT -> {
-                                        // Launch in-canvas region capture immediately (Rect + Freehand Lasso, no overlay blocker)
-                                        showScreenCropOverlay = true
-                                    }
-                                    ToolbarItemId.RECOGNIZE_PAGE -> {
-                                        val page = state.currentPage
-                                        if (page != null) {
-                                            canvasRef?.renderPageBitmap(page, maxSidePx = 1400)?.let { bmp ->
-                                                viewModel.recognizePageBitmap(bmp)
-                                            }
-                                        }
-                                    }
-                                    ToolbarItemId.ANNOTATION -> {
-                                        viewModel.selectTool(ToolKind.ANNOTATION)
-                                        showAnnotationSheet = true
-                                    }
-                                    ToolbarItemId.CIRCLE_TO_ASK -> {
-                                        if (state.activeTool == ToolKind.CIRCLE_ASK) {
-                                            aiSheetInitialTab = 0
-                                            showAiSheet = true
-                                        } else {
-                                            viewModel.selectTool(ToolKind.CIRCLE_ASK)
-                                        }
-                                    }
-                                    ToolbarItemId.LASER_POINTER -> viewModel.selectTool(ToolKind.LASER)
-                                    ToolbarItemId.HAND -> viewModel.selectTool(ToolKind.HAND)
-                                }
-                            },
-                            onClickMore = {
-                                showMoreMenu = false
-                                showQuickAddMenu = false
-                                showToolbarMoreMenu = !showToolbarMoreMenu
-                            },
-                        )
+                        if (!isLandscape) {
+                            FloatingPillCoreToolbar(
+                                items = state.settings.toolbarItems,
+                                state = state,
+                                penDockExpanded = penDockExpanded,
+                                toolbarMoreOpen = showToolbarMoreMenu,
+                                onUndo = { canvasRef?.undo() },
+                                onRedo = { canvasRef?.redo() },
+                                onClickItem = handleToolbarItemClick,
+                                onClickMore = {
+                                    showMoreMenu = false
+                                    showQuickAddMenu = false
+                                    showToolbarMoreMenu = !showToolbarMoreMenu
+                                },
+                            )
+                        }
 
                         // Quick Pen Favorites Strip (pinned brush + color + opacity + width presets)
                         if (state.favoritePresets.isNotEmpty()) {
@@ -715,7 +803,7 @@ fun EditorScreen(
                                 onUnpin = viewModel::deleteFavoriteBrushPreset,
                                 modifier = Modifier
                                     .padding(horizontal = 16.dp)
-                                    .padding(bottom = 4.dp),
+                                    .padding(top = if (isLandscape) 4.dp else 0.dp, bottom = 4.dp),
                             )
                         }
                     }
@@ -749,6 +837,10 @@ fun EditorScreen(
                                                     override fun onSelectionChanged(selectedCount: Int) = viewModel.onSelectionChanged(selectedCount)
                                                     override fun onViewportChanged(pageIndex: Int, zoom: Float, offsetX: Float, offsetY: Float) =
                                                         viewModel.onViewportChanged(pageIndex, zoom, offsetX, offsetY)
+
+                                                    override fun onInfinitePannedAwayChanged(pannedAway: Boolean) {
+                                                        infinitePannedAway = pannedAway
+                                                    }
 
                                                     override fun onSwipeUpAddPage() {
                                                         viewModel.addPage { idx -> view.jumpToPage(idx) }
@@ -947,7 +1039,11 @@ fun EditorScreen(
                                                 newHoldToEraseSensitivity = state.settings.holdToEraseSensitivity,
                                                 newScribbleToErase = state.settings.scribbleToErase,
                                                 newStrokeLineStyle = state.settings.strokeLineStyle,
+                                                newPressureSensitivity = state.settings.fountainPressureSensitivity,
+                                                newInkFlow = state.settings.fountainInkFlow,
                                                 newStrokeStability = state.settings.strokeStability,
+                                                newCalligraphyNibAngleDeg = state.settings.calligraphyNibAngleDeg,
+                                                newCalligraphyNibWidthRatio = state.settings.calligraphyNibWidthRatio,
                                                 newPencilMode = state.settings.pencilMode,
                                                 newHighlighterTipStyle = state.settings.highlighterTipStyle,
                                                 newHighlighterStraightLine = state.settings.highlighterStraightLine,
@@ -1055,13 +1151,14 @@ fun EditorScreen(
                                                     }
                                                     sysText != null -> {
                                                         val now = System.currentTimeMillis()
+                                                        val isInfinite2D = state.pages.firstOrNull()?.paperSpec?.isUnbounded == true
                                                         val tb = TextBoxItem(
                                                             id = UUID.randomUUID().toString(),
                                                             pageId = anchor.pageId,
                                                             layerId = state.activeLayerId,
                                                             text = sysText,
-                                                            x = (anchor.pageX - 160f).coerceAtLeast(20f),
-                                                            y = (anchor.pageY - 50f).coerceAtLeast(20f),
+                                                            x = if (isInfinite2D) anchor.pageX - 160f else (anchor.pageX - 160f).coerceAtLeast(20f),
+                                                            y = if (isInfinite2D) anchor.pageY - 50f else (anchor.pageY - 50f).coerceAtLeast(20f),
                                                             width = 420f,
                                                             height = 140f,
                                                             createdAt = now,
@@ -1194,14 +1291,52 @@ fun EditorScreen(
                     CollapsiblePenBoxDock(
                         state = state,
                         expanded = penDockExpanded,
-                        onExpandedChange = { penDockExpanded = it },
+                        onExpandedChange = { setPenDockExpanded(it) },
                         onSelectTool = viewModel::selectTool,
                         popoverCallbacks = popoverCallbacks,
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(start = 12.dp, bottom = 18.dp)
-                            .navigationBarsPadding(),
+                        dockEdge = PenDockEdge.fromName(state.settings.penDockEdge),
+                        dockOffsetFraction = state.settings.penDockOffsetFraction,
+                        onDockPositionChanged = { edge, fraction ->
+                            viewModel.setPenDockPosition(edge.name, fraction)
+                        },
+                        modifier = Modifier.fillMaxSize(),
                     )
+                }
+
+                // Floating Recenter / Fit Content pill for 2D Infinite & Vertical Scroll notes
+                val firstPageSpec = state.pages.firstOrNull()?.paperSpec
+                if (infinitePannedAway && firstPageSpec?.isInfinite == true && !state.isLoading) {
+                    val recenterBottomPad = if (firstPageSpec.isUnbounded && state.settings.showMiniMap) 168.dp else 24.dp
+                    Surface(
+                        onClick = { canvasRef?.recenterInfiniteCanvas() },
+                        shape = RoundedCornerShape(20.dp),
+                        color = colors.surfacePopover.copy(alpha = 0.96f),
+                        border = BorderStroke(1.dp, colors.accentBlue.copy(alpha = 0.65f)),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 14.dp, bottom = recenterBottomPad)
+                            .navigationBarsPadding(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.CenterFocusStrong,
+                                contentDescription = "Recenter",
+                                tint = colors.accentBlue,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = tr(if (firstPageSpec.isVerticalScroll) "Back to Top" else "Fit Content"),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary,
+                            )
+                        }
+                    }
                 }
 
                 // Floating Focus / Reading Mode exit pill
@@ -1222,10 +1357,10 @@ fun EditorScreen(
                         ) {
                             if (state.readingMode) {
                                 TextButton(onClick = { showWordStudyDialog = true }) {
-                                    Text("Study / Translate", color = colors.accentBlue)
+                                    Text(tr("Study / Translate"), color = colors.accentBlue)
                                 }
                                 TextButton(onClick = viewModel::toggleReadingMode) {
-                                    Text("Exit Reading", color = colors.textPrimary)
+                                    Text(tr("Exit Reading"), color = colors.textPrimary)
                                 }
                             }
                             if (state.focusMode) {
@@ -1251,13 +1386,13 @@ fun EditorScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("Snip ready", fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                            Text(tr("Snip ready"), fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
                             TextButton(onClick = { viewModel.dropPendingSnipAsBidiLink(intoSecondarySplit = false) }) {
-                                Text("Insert Bidi-Link Here", color = colors.accentBlue)
+                                Text(tr("Insert Bidi-Link Here"), color = colors.accentBlue)
                             }
                             if (state.splitScreenEnabled) {
                                 Button(onClick = { viewModel.dropPendingSnipAsBidiLink(intoSecondarySplit = true) }) {
-                                    Text("Drop to Split Pane")
+                                    Text(tr("Drop to Split Pane"))
                                 }
                             }
                             IconButton(onClick = viewModel::clearPendingSnip) {
@@ -1560,7 +1695,7 @@ fun EditorScreen(
 
                             // Page section
                             Text(
-                                text = "Page",
+                                text = tr("Page"),
                                 fontSize = 13.sp,
                                 color = colors.textMuted,
                                 modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 6.dp),
@@ -1594,7 +1729,7 @@ fun EditorScreen(
 
                             // Document section
                             Text(
-                                text = "Document",
+                                text = tr("Document"),
                                 fontSize = 13.sp,
                                 color = colors.textMuted,
                                 modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 6.dp),
@@ -1769,13 +1904,13 @@ fun EditorScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("Pen Box & Eraser", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                Text(tr("Pen Box & Eraser"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(ToolKind.FOUNTAIN, ToolKind.BALLPOINT, ToolKind.PENCIL, ToolKind.HIGHLIGHTER, ToolKind.DASHED, ToolKind.ERASER, ToolKind.LASER).forEach { tk ->
                         FilterChip(
                             selected = state.activeTool == tk,
                             onClick = { viewModel.selectTool(tk) },
-                            label = { Text(tk.displayName) },
+                            label = { Text(tr(tk.displayName)) },
                         )
                     }
                 }
@@ -1785,12 +1920,12 @@ fun EditorScreen(
                             FilterChip(
                                 selected = state.settings.eraserMode == mode,
                                 onClick = { viewModel.setEraserMode(mode) },
-                                label = { Text(mode.displayName) },
+                                label = { Text(tr(mode.displayName)) },
                             )
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Erase Highlighter Only", color = colors.textPrimary)
+                        Text(tr("Erase Highlighter Only"), color = colors.textPrimary)
                         Switch(checked = state.settings.eraseHighlighterOnly, onCheckedChange = { viewModel.toggleEraseHighlighterOnly() })
                     }
                     StrokeWidthSlider(
@@ -1829,13 +1964,13 @@ fun EditorScreen(
             containerColor = colors.surfacePopover,
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Select Shape", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                Text(tr("Select Shape"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ShapeKind.entries.forEach { kind ->
                         FilterChip(
                             selected = state.activeShapeKind == kind,
                             onClick = { viewModel.selectShapeKind(kind); showShapePickerSheet = false },
-                            label = { Text(kind.displayName) },
+                            label = { Text(tr(kind.displayName)) },
                         )
                     }
                 }
@@ -1850,13 +1985,13 @@ fun EditorScreen(
             containerColor = colors.surfacePopover,
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("PDF & Page Annotation Style", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                Text(tr("PDF & Page Annotation Style"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     QuoteMarkupKind.entries.forEach { kind ->
                         FilterChip(
                             selected = state.activeAnnotationKind == kind,
                             onClick = { viewModel.selectAnnotationStyle(kind, state.activeAnnotationColorArgb) },
-                            label = { Text(kind.displayName) },
+                            label = { Text(tr(kind.displayName)) },
                         )
                     }
                 }
@@ -1869,7 +2004,7 @@ fun EditorScreen(
                     onRemoveCustomColor = viewModel::removeCustomPaletteColor,
                 )
                 Button(onClick = { showAnnotationSheet = false; showWordStudyDialog = true }) {
-                    Text("Open Word Lookup & Translate")
+                    Text(tr("Open Word Lookup & Translate"))
                 }
             }
         }
@@ -1883,9 +2018,9 @@ fun EditorScreen(
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Layers", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                    Text(tr("Layers"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                     TextButton(onClick = { viewModel.addLayer("Layer ${state.layers.size + 1}") }) {
-                        Text("+ Add Layer", color = colors.accentBlue)
+                        Text(tr("+ Add Layer"), color = colors.accentBlue)
                     }
                 }
                 state.layers.forEach { layer ->
@@ -2382,12 +2517,12 @@ fun EditorScreen(
         var title by remember(state.noteMeta?.title) { mutableStateOf(state.noteMeta?.title.orEmpty()) }
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
-            title = { Text("Rename Note") },
+            title = { Text(tr("Rename Note")) },
             text = { OutlinedTextField(value = title, onValueChange = { title = it }, singleLine = true) },
             confirmButton = {
-                TextButton(onClick = { viewModel.renameNote(title); showRenameDialog = false }) { Text("Save") }
+                TextButton(onClick = { viewModel.renameNote(title); showRenameDialog = false }) { Text(tr("Save")) }
             },
-            dismissButton = { TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { showRenameDialog = false }) { Text(tr("Cancel")) } },
         )
     }
 }
@@ -2464,73 +2599,13 @@ private fun FloatingPillCoreToolbar(
                 )
 
                 // Scrollable icon-only tool strip
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    items.forEach { item ->
-                        val selected = when (item) {
-                            ToolbarItemId.PEN_BOX -> state.activeTool.isInkTool || penDockExpanded
-                            ToolbarItemId.ERASER -> state.activeTool == ToolKind.ERASER
-                            ToolbarItemId.LASSO -> state.activeTool == ToolKind.LASSO
-                            ToolbarItemId.TEXT_BOX -> state.activeTool == ToolKind.TEXT_BOX
-                            ToolbarItemId.SHAPE -> state.activeTool == ToolKind.SHAPE
-                            ToolbarItemId.STUDY_TAPE -> state.activeTool == ToolKind.STUDY_TAPE
-                            ToolbarItemId.RULER -> state.rulerVisible
-                            ToolbarItemId.SNIP_BIDI_LINK -> state.activeTool == ToolKind.SNIP_LINK
-                            ToolbarItemId.ANNOTATION -> state.activeTool == ToolKind.ANNOTATION
-                            ToolbarItemId.CIRCLE_TO_ASK -> state.activeTool == ToolKind.CIRCLE_ASK
-                            ToolbarItemId.LASER_POINTER -> state.activeTool == ToolKind.LASER
-                            ToolbarItemId.HAND -> state.activeTool == ToolKind.HAND
-                            ToolbarItemId.INSERT_AUDIO -> state.isRecordingAudio
-                            else -> false
-                        }
-                        val icon: ImageVector = when (item) {
-                            ToolbarItemId.PEN_BOX -> NoteinIcons.CalligraphyPen
-                            ToolbarItemId.ERASER -> Icons.Default.BorderColor
-                            ToolbarItemId.LASSO -> Icons.Default.SelectAll
-                            ToolbarItemId.TEXT_BOX -> NoteinIcons.TextBoxA
-                            ToolbarItemId.SHAPE -> Icons.Default.Edit
-                            ToolbarItemId.STUDY_TAPE -> Icons.Default.Highlight
-                            ToolbarItemId.INSERT_IMAGE -> NoteinIcons.ImageFrame
-                            ToolbarItemId.INSERT_FILE -> Icons.Default.AttachFile
-                            ToolbarItemId.INSERT_STICKER -> NoteinIcons.StickerCard
-                            ToolbarItemId.INSERT_AUDIO -> NoteinIcons.Mic
-                            ToolbarItemId.AUDIO_PLAYBACK -> NoteinIcons.PlayCircle
-                            ToolbarItemId.TABLE -> NoteinIcons.TableGrid
-                            ToolbarItemId.RULER -> NoteinIcons.Ruler
-                            ToolbarItemId.SNIP_BIDI_LINK -> NoteinIcons.CropSnip
-                            ToolbarItemId.SCREENSHOT -> Icons.Default.Screenshot
-                            ToolbarItemId.RECOGNIZE_PAGE -> NoteinIcons.ScanPage
-                            ToolbarItemId.ANNOTATION -> Icons.Default.Highlight
-                            ToolbarItemId.CIRCLE_TO_ASK -> NoteinIcons.AiSparkles
-                            ToolbarItemId.LASER_POINTER -> Icons.Default.Highlight
-                            ToolbarItemId.HAND -> Icons.Default.PanTool
-                        }
-                        val tint = when {
-                            item == ToolbarItemId.INSERT_AUDIO && state.isRecordingAudio -> Color(0xFFFF5C77)
-                            selected -> colors.accentBlue
-                            else -> colors.iconPrimary
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .clickable { onClickItem(item) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = item.displayName,
-                                tint = tint,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                }
+                ScrollableToolbarStrip(
+                    items = items,
+                    state = state,
+                    penDockExpanded = penDockExpanded,
+                    onClickItem = onClickItem,
+                    modifier = Modifier.weight(1f),
+                )
 
                 // Right divider + MoreCircle button
                 Box(
@@ -2554,6 +2629,82 @@ private fun FloatingPillCoreToolbar(
                         modifier = Modifier.size(20.dp),
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScrollableToolbarStrip(
+    items: List<ToolbarItemId>,
+    state: EditorUiState,
+    penDockExpanded: Boolean,
+    onClickItem: (ToolbarItemId) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = NoteinTheme.colors
+    Row(
+        modifier = modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        items.forEach { item ->
+            val selected = when (item) {
+                ToolbarItemId.PEN_BOX -> state.activeTool.isInkTool || penDockExpanded
+                ToolbarItemId.ERASER -> state.activeTool == ToolKind.ERASER
+                ToolbarItemId.LASSO -> state.activeTool == ToolKind.LASSO
+                ToolbarItemId.TEXT_BOX -> state.activeTool == ToolKind.TEXT_BOX
+                ToolbarItemId.SHAPE -> state.activeTool == ToolKind.SHAPE
+                ToolbarItemId.STUDY_TAPE -> state.activeTool == ToolKind.STUDY_TAPE
+                ToolbarItemId.RULER -> state.rulerVisible
+                ToolbarItemId.SNIP_BIDI_LINK -> state.activeTool == ToolKind.SNIP_LINK
+                ToolbarItemId.ANNOTATION -> state.activeTool == ToolKind.ANNOTATION
+                ToolbarItemId.CIRCLE_TO_ASK -> state.activeTool == ToolKind.CIRCLE_ASK
+                ToolbarItemId.LASER_POINTER -> state.activeTool == ToolKind.LASER
+                ToolbarItemId.HAND -> state.activeTool == ToolKind.HAND
+                ToolbarItemId.INSERT_AUDIO -> state.isRecordingAudio
+                else -> false
+            }
+            val icon: ImageVector = when (item) {
+                ToolbarItemId.PEN_BOX -> NoteinIcons.CalligraphyPen
+                ToolbarItemId.ERASER -> Icons.Default.BorderColor
+                ToolbarItemId.LASSO -> Icons.Default.SelectAll
+                ToolbarItemId.TEXT_BOX -> NoteinIcons.TextBoxA
+                ToolbarItemId.SHAPE -> Icons.Default.Edit
+                ToolbarItemId.STUDY_TAPE -> Icons.Default.Highlight
+                ToolbarItemId.INSERT_IMAGE -> NoteinIcons.ImageFrame
+                ToolbarItemId.INSERT_FILE -> Icons.Default.AttachFile
+                ToolbarItemId.INSERT_STICKER -> NoteinIcons.StickerCard
+                ToolbarItemId.INSERT_AUDIO -> NoteinIcons.Mic
+                ToolbarItemId.AUDIO_PLAYBACK -> NoteinIcons.PlayCircle
+                ToolbarItemId.TABLE -> NoteinIcons.TableGrid
+                ToolbarItemId.RULER -> NoteinIcons.Ruler
+                ToolbarItemId.SNIP_BIDI_LINK -> NoteinIcons.CropSnip
+                ToolbarItemId.SCREENSHOT -> Icons.Default.Screenshot
+                ToolbarItemId.RECOGNIZE_PAGE -> NoteinIcons.ScanPage
+                ToolbarItemId.ANNOTATION -> Icons.Default.Highlight
+                ToolbarItemId.CIRCLE_TO_ASK -> NoteinIcons.AiSparkles
+                ToolbarItemId.LASER_POINTER -> Icons.Default.Highlight
+                ToolbarItemId.HAND -> Icons.Default.PanTool
+            }
+            val tint = when {
+                item == ToolbarItemId.INSERT_AUDIO && state.isRecordingAudio -> Color(0xFFFF5C77)
+                selected -> colors.accentBlue
+                else -> colors.iconPrimary
+            }
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .clickable { onClickItem(item) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = item.displayName,
+                    tint = tint,
+                    modifier = Modifier.size(19.dp),
+                )
             }
         }
     }
@@ -2674,7 +2825,7 @@ private fun SplitScreenSecondaryPane(
 
         if (state.pendingSnip != null) {
             Button(onClick = onDropSnipLink, modifier = Modifier.fillMaxWidth()) {
-                Text("Drop Snip Here (Bidi-Link)")
+                Text(tr("Drop Snip Here (Bidi-Link)"))
             }
         }
 
@@ -2687,12 +2838,12 @@ private fun SplitScreenSecondaryPane(
                 OutlinedButton(
                     enabled = state.splitSecondaryPageIndex > 0,
                     onClick = { onChangePage(state.splitSecondaryPageIndex - 1) },
-                ) { Text("Prev", color = colors.textPrimary) }
+                ) { Text(tr("Prev"), color = colors.textPrimary) }
                 Text("P${state.splitSecondaryPageIndex + 1}/${state.splitSecondaryPages.size}", color = colors.textPrimary)
                 OutlinedButton(
                     enabled = state.splitSecondaryPageIndex < state.splitSecondaryPages.lastIndex,
                     onClick = { onChangePage(state.splitSecondaryPageIndex + 1) },
-                ) { Text("Next", color = colors.textPrimary) }
+                ) { Text(tr("Next"), color = colors.textPrimary) }
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2724,7 +2875,7 @@ private fun SplitScreenSecondaryPane(
                 }
                 if (secRich == null || (secRich.dualLinks.isEmpty() && secRich.textBoxes.isEmpty())) {
                     Text(
-                        "Use Snip & Bidi-Link in the left pane to drop linked study excerpts here.",
+                        tr("Use Snip & Bidi-Link in the left pane to drop linked study excerpts here."),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )

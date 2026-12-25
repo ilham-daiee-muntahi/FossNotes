@@ -194,9 +194,12 @@ object InkColorPalette {
 fun FossNotesTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
+    languageTag: String = "system",
     content: @Composable () -> Unit,
 ) {
     val noteinColors = if (darkTheme) DarkNoteinColors else LightNoteinColors
+    val resolvedLang = resolveAppLanguage(languageTag)
+    AppStrings.currentLanguage = resolvedLang
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val ctx = LocalContext.current
@@ -205,7 +208,10 @@ fun FossNotesTheme(
         darkTheme -> DarkColors
         else -> LightColors
     }
-    CompositionLocalProvider(LocalNoteinColors provides noteinColors) {
+    CompositionLocalProvider(
+        LocalNoteinColors provides noteinColors,
+        LocalAppLanguage provides resolvedLang,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             content = content,

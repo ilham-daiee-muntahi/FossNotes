@@ -1,4 +1,5 @@
 package com.fossnotes.feature.editor
+import com.fossnotes.core.designsystem.tr
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -117,7 +118,7 @@ fun StorageAccessRationaleDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surfacePopover,
-        title = { Text("About storage access", color = colors.textPrimary, fontWeight = FontWeight.SemiBold) },
+        title = { Text(tr("About storage access"), color = colors.textPrimary, fontWeight = FontWeight.SemiBold) },
         text = {
             Text(
                 text = "FossNotes uses photo library access to display your recent images for quick insertion into notes and PDFs. You can also choose individual photos using the system picker.",
@@ -129,10 +130,10 @@ fun StorageAccessRationaleDialog(
             Button(
                 onClick = onContinue,
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
-            ) { Text("Allow") }
+            ) { Text(tr("Allow")) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Not now", color = colors.textSecondary) }
+            TextButton(onClick = onDismiss) { Text(tr("Not now"), color = colors.textSecondary) }
         },
     )
 }
@@ -183,7 +184,7 @@ fun InsertImagePopoverSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Insert Image", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+            Text(tr("Insert Image"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -196,7 +197,7 @@ fun InsertImagePopoverSheet(
                 ) {
                     Icon(Icons.Default.PhotoLibrary, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("Library", fontSize = 12.sp, maxLines = 1)
+                    Text(tr("Library"), fontSize = 12.sp, maxLines = 1)
                 }
                 Button(
                     onClick = { onDismiss(); onTakePhoto() },
@@ -206,7 +207,7 @@ fun InsertImagePopoverSheet(
                 ) {
                     Icon(Icons.Default.CameraAlt, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("Camera", fontSize = 12.sp, maxLines = 1)
+                    Text(tr("Camera"), fontSize = 12.sp, maxLines = 1)
                 }
                 if (hasClipboardImage) {
                     OutlinedButton(
@@ -216,18 +217,18 @@ fun InsertImagePopoverSheet(
                     ) {
                         Icon(Icons.Default.ContentPaste, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("Paste", fontSize = 12.sp, maxLines = 1)
+                        Text(tr("Paste"), fontSize = 12.sp, maxLines = 1)
                     }
                 }
             }
 
             HorizontalDivider(color = colors.popoverDivider)
-            Text("Recent Images", fontSize = 12.sp, color = colors.textSecondary)
+            Text(tr("Recent Images"), fontSize = 12.sp, color = colors.textSecondary)
 
             if (!hasMediaPermission) {
                 Box(modifier = Modifier.fillMaxWidth().height(84.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        "Photo access wasn't granted. Tap Library or Camera above to insert images.",
+                        tr("Photo access wasn't granted. Tap Library or Camera above to insert images."),
                         fontSize = 12.sp,
                         color = colors.textSecondary,
                     )
@@ -239,7 +240,7 @@ fun InsertImagePopoverSheet(
             } else if (recentImages.isEmpty()) {
                 Box(modifier = Modifier.fillMaxWidth().height(90.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        "No recent images found. Tap Library or Camera above.",
+                        tr("No recent images found. Tap Library or Camera above."),
                         fontSize = 12.sp,
                         color = colors.textSecondary,
                     )
@@ -319,7 +320,7 @@ fun RecognizePageModal(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surfacePopover,
-        title = { Text("Recognize Page", color = colors.textPrimary, fontWeight = FontWeight.SemiBold) },
+        title = { Text(tr("Recognize Page"), color = colors.textPrimary, fontWeight = FontWeight.SemiBold) },
         text = {
             if (loading) {
                 Column(
@@ -328,14 +329,14 @@ fun RecognizePageModal(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     CircularProgressIndicator(color = colors.accentBlue)
-                    Text("Recognizing handwriting & page text…", fontSize = 13.sp, color = colors.textSecondary)
+                    Text(tr("Recognizing handwriting & page text…"), fontSize = 13.sp, color = colors.textSecondary)
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = editableText,
                         onValueChange = { editableText = it },
-                        placeholder = { Text("No text detected — you can type or edit here", fontSize = 12.sp) },
+                        placeholder = { Text(tr("No text detected — you can type or edit here"), fontSize = 12.sp) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 120.dp, max = 280.dp),
@@ -356,7 +357,7 @@ fun RecognizePageModal(
                         ) {
                             Icon(Icons.Default.ContentCopy, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Copy")
+                            Text(tr("Copy"))
                         }
                         OutlinedButton(
                             onClick = {
@@ -371,7 +372,7 @@ fun RecognizePageModal(
                         ) {
                             Icon(Icons.Default.Share, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Share")
+                            Text(tr("Share"))
                         }
                     }
                     TextButton(
@@ -382,13 +383,13 @@ fun RecognizePageModal(
                         enabled = editableText.isNotBlank(),
                         modifier = Modifier.align(Alignment.End),
                     ) {
-                        Text("Insert as Text Box", color = colors.accentBlue)
+                        Text(tr("Insert as Text Box"), color = colors.accentBlue)
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Done", color = colors.textPrimary) }
+            TextButton(onClick = onDismiss) { Text(tr("Done"), color = colors.textPrimary) }
         },
     )
 }
@@ -485,19 +486,19 @@ fun ImageCropModal(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Crop Image", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                Text(tr("Crop Image"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = !isLassoMode,
                         onClick = { isLassoMode = false },
                         leadingIcon = { Icon(Icons.Default.Crop, null, Modifier.size(16.dp)) },
-                        label = { Text("Rectangle", fontSize = 12.sp) },
+                        label = { Text(tr("Rectangle"), fontSize = 12.sp) },
                     )
                     FilterChip(
                         selected = isLassoMode,
                         onClick = { isLassoMode = true },
                         leadingIcon = { Icon(Icons.Default.Gesture, null, Modifier.size(16.dp)) },
-                        label = { Text("Freehand", fontSize = 12.sp) },
+                        label = { Text(tr("Freehand"), fontSize = 12.sp) },
                     )
                 }
             }
@@ -533,7 +534,7 @@ fun ImageCropModal(
                 }
             } else {
                 Text(
-                    text = "Draw a closed loop around the subject to cut it out cleanly",
+                    text = tr("Draw a closed loop around the subject to cut it out cleanly"),
                     fontSize = 12.sp,
                     color = Color(0xFFB0B5C0),
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -703,7 +704,7 @@ fun ImageCropModal(
                 TextButton(onClick = onCancel) {
                     Icon(Icons.Default.Close, null, tint = Color.White, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Cancel", color = Color.White)
+                    Text(tr("Cancel"), color = Color.White)
                 }
                 TextButton(
                     onClick = {
@@ -713,7 +714,7 @@ fun ImageCropModal(
                 ) {
                     Icon(Icons.Default.Refresh, null, tint = Color(0xFFB0B5C0), modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Reset", color = Color(0xFFB0B5C0))
+                    Text(tr("Reset"), color = Color(0xFFB0B5C0))
                 }
                 Button(
                     onClick = {
@@ -731,7 +732,7 @@ fun ImageCropModal(
                 ) {
                     Icon(Icons.Default.Check, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Confirm")
+                    Text(tr("Confirm"))
                 }
             }
         }
@@ -902,7 +903,7 @@ fun InCanvasRegionCaptureOverlay(
                 ) {
                     TextButton(onClick = { isLassoMode = false }) {
                         Text(
-                            "Rect",
+                            tr("Rect"),
                             fontSize = 12.sp,
                             fontWeight = if (!isLassoMode) FontWeight.Bold else FontWeight.Normal,
                             color = if (!isLassoMode) colors.accentBlue else colors.textSecondary,
@@ -910,14 +911,14 @@ fun InCanvasRegionCaptureOverlay(
                     }
                     TextButton(onClick = { isLassoMode = true }) {
                         Text(
-                            "Freehand",
+                            tr("Freehand"),
                             fontSize = 12.sp,
                             fontWeight = if (isLassoMode) FontWeight.Bold else FontWeight.Normal,
                             color = if (isLassoMode) colors.accentBlue else colors.textSecondary,
                         )
                     }
                     TextButton(onClick = onRequestOverOtherApps) {
-                        Text("Other Apps", fontSize = 11.sp, color = colors.textMuted)
+                        Text(tr("Other Apps"), fontSize = 11.sp, color = colors.textMuted)
                     }
                 }
             }
@@ -941,7 +942,7 @@ fun InCanvasRegionCaptureOverlay(
                     TextButton(onClick = onCancel) {
                         Icon(Icons.Default.Close, null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Cancel", color = colors.textPrimary)
+                        Text(tr("Cancel"), color = colors.textPrimary)
                     }
                     Button(
                         onClick = {
@@ -958,7 +959,7 @@ fun InCanvasRegionCaptureOverlay(
                     ) {
                         Icon(Icons.Default.Check, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Capture")
+                        Text(tr("Capture"))
                     }
                 }
             }
@@ -1005,24 +1006,24 @@ fun InCanvasRegionCaptureOverlay(
                                 Button(
                                     onClick = { onInsertOntoPage(preview); onCancel() },
                                     colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
-                                ) { Text("Insert onto Page", fontSize = 12.sp) }
+                                ) { Text(tr("Insert onto Page"), fontSize = 12.sp) }
                                 OutlinedButton(onClick = { onCopyToClipboard(preview); onCancel() }) {
-                                    Text("Copy", fontSize = 12.sp, color = colors.textPrimary)
+                                    Text(tr("Copy"), fontSize = 12.sp, color = colors.textPrimary)
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = { onSaveAsSticker(preview); onCancel() }) {
-                                    Text("Save as Sticker", fontSize = 12.sp, color = colors.accentBlue)
+                                    Text(tr("Save as Sticker"), fontSize = 12.sp, color = colors.accentBlue)
                                 }
                                 OutlinedButton(onClick = { onSaveToAlbum(preview); onCancel() }) {
-                                    Text("Save to Album", fontSize = 12.sp, color = colors.textPrimary)
+                                    Text(tr("Save to Album"), fontSize = 12.sp, color = colors.textPrimary)
                                 }
                                 TextButton(onClick = {
                                     if (!preview.isRecycled) preview.recycle()
                                     capturedPreview = null
                                     onCancel()
                                 }) {
-                                    Text("Cancel", fontSize = 12.sp, color = colors.textSecondary)
+                                    Text(tr("Cancel"), fontSize = 12.sp, color = colors.textSecondary)
                                 }
                             }
                         }
@@ -1046,10 +1047,10 @@ fun OverlayPermissionRationaleDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surfacePopover,
-        title = { Text("Capture over other apps", color = colors.textPrimary, fontWeight = FontWeight.SemiBold) },
+        title = { Text(tr("Capture over other apps"), color = colors.textPrimary, fontWeight = FontWeight.SemiBold) },
         text = {
             Text(
-                text = "Allow FossNotes to display over other apps to snip from outside the document, or continue snipping right on this page.",
+                text = tr("Allow FossNotes to display over other apps to snip from outside the document, or continue snipping right on this page."),
                 color = colors.textSecondary,
                 fontSize = 13.sp,
             )
@@ -1058,12 +1059,12 @@ fun OverlayPermissionRationaleDialog(
             Button(
                 onClick = onOpenOverlaySettings,
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
-            ) { Text("Open Settings") }
+            ) { Text(tr("Open Settings")) }
         },
         dismissButton = {
             Row {
-                TextButton(onClick = onSnipInAppNow) { Text("Snip In-App", color = colors.accentBlue) }
-                TextButton(onClick = onDismiss) { Text("Cancel", color = colors.textSecondary) }
+                TextButton(onClick = onSnipInAppNow) { Text(tr("Snip In-App"), color = colors.accentBlue) }
+                TextButton(onClick = onDismiss) { Text(tr("Cancel"), color = colors.textSecondary) }
             }
         },
     )
@@ -1104,26 +1105,26 @@ fun FileImportChoiceDialog(
                         colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Import PDF Pages into This Note")
+                        Text(tr("Import PDF Pages into This Note"))
                     }
                     OutlinedButton(
                         onClick = onOpenAsNewNote,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Open as a New Note", color = colors.textPrimary)
+                        Text(tr("Open as a New Note"), color = colors.textPrimary)
                     }
                 }
                 OutlinedButton(
                     onClick = onInsertFileCard,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Insert as Clickable File Card", color = colors.textPrimary)
+                    Text(tr("Insert as Clickable File Card"), color = colors.textPrimary)
                 }
             }
         },
         confirmButton = {},
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = colors.textSecondary) }
+            TextButton(onClick = onDismiss) { Text(tr("Cancel"), color = colors.textSecondary) }
         },
     )
 }

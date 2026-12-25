@@ -20,6 +20,7 @@
         android:largeHeap="true"
         android:resizeableActivity="true"
         android:roundIcon="@drawable/ic_launcher_foreground"
+        android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"
         android:theme="@style/Theme.FossNotes">
         <activity

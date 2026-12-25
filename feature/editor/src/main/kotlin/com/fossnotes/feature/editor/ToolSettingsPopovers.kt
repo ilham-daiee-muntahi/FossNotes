@@ -1,5 +1,11 @@
 package com.fossnotes.feature.editor
+import com.fossnotes.core.designsystem.tr
 
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Canvas as AndroidCanvas
+import android.view.MotionEvent
+import android.view.View
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -13,6 +19,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -24,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Button
@@ -38,6 +46,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -56,8 +69,16 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.fossnotes.core.designsystem.InkColorPalette
 import com.fossnotes.core.designsystem.NoteinTheme
+import com.fossnotes.core.model.StrokeSamplePoint
+import com.fossnotes.core.model.StrokeToolType
+import com.fossnotes.engine.canvas.DynamicStrokeRenderer
+import com.fossnotes.engine.ink.BrushDynamics
+import com.fossnotes.engine.ink.BrushDynamicsParams
+import com.fossnotes.engine.ink.BrushRegistry
+import com.fossnotes.engine.ink.RealTimeStrokeStabilizer
 import com.fossnotes.core.model.EraserMode
 import com.fossnotes.core.model.HighlighterTipStyle
 import com.fossnotes.core.model.LaserMode
@@ -160,7 +181,7 @@ fun ToolSettingsPopover(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = tool.displayName,
+                    text = tr(tool.displayName),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary,
@@ -188,6 +209,17 @@ fun ToolSettingsPopover(
                 ToolKind.FOUNTAIN -> {
                     val widthVal = (preset?.activeWidth ?: 4f)
                     val displayMm = (widthVal / 8f).coerceIn(0.1f, 10f)
+                    LiveStylusTestStrip(
+                        toolKind = ToolKind.FOUNTAIN,
+                        colorArgb = preset?.activeColorArgb ?: InkColorPalette.PEN_COLORS.first(),
+                        brushSize = widthVal,
+                        pressureSensitivity = settings.fountainPressureSensitivity,
+                        inkFlow = settings.fountainInkFlow,
+                        stability = settings.strokeStability,
+                        nibAngleDeg = settings.calligraphyNibAngleDeg,
+                        nibWidthRatio = settings.calligraphyNibWidthRatio,
+                        lineStyle = settings.strokeLineStyle,
+                    )
                     PopoverSliderRow(
                         label = "Brush Thickness",
                         valueText = String.format(Locale.US, "%.1f", displayMm),
@@ -239,10 +271,14 @@ fun ToolSettingsPopover(
                 ToolKind.CALLIGRAPHY -> {
                     val widthVal = (preset?.activeWidth ?: 8f)
                     val displayMm = (widthVal / 5.3f).coerceIn(0.2f, 10f)
-                    // Live Calligraphy Stroke Preview at top of panel
-                    CalligraphyLivePreview(
-                        color = activeColor,
-                        thickness = widthVal,
+                    // Interactive Live Calligraphy Stylus Test Pad
+                    LiveStylusTestStrip(
+                        toolKind = ToolKind.CALLIGRAPHY,
+                        colorArgb = preset?.activeColorArgb ?: InkColorPalette.PEN_COLORS.first(),
+                        brushSize = widthVal,
+                        pressureSensitivity = settings.fountainPressureSensitivity,
+                        inkFlow = settings.fountainInkFlow,
+                        stability = settings.strokeStability,
                         nibAngleDeg = settings.calligraphyNibAngleDeg,
                         nibWidthRatio = settings.calligraphyNibWidthRatio,
                         lineStyle = settings.strokeLineStyle,
@@ -253,6 +289,20 @@ fun ToolSettingsPopover(
                         value = widthVal.coerceIn(1.2f, 36f),
                         range = 1.2f..36f,
                         onValueChange = callbacks.onSelectWidth,
+                    )
+                    PopoverSliderRow(
+                        label = "Pressure Sensitivity",
+                        valueText = "${(settings.fountainPressureSensitivity * 100).roundToInt()}%",
+                        value = settings.fountainPressureSensitivity,
+                        range = 0f..1f,
+                        onValueChange = callbacks.onSetFountainPressure,
+                    )
+                    PopoverSliderRow(
+                        label = "Ink Flow",
+                        valueText = "${(settings.fountainInkFlow * 100).roundToInt()}%",
+                        value = settings.fountainInkFlow,
+                        range = 0f..1f,
+                        onValueChange = callbacks.onSetFountainInkFlow,
                     )
                     PopoverSliderRow(
                         label = "Nib Angle",
@@ -298,12 +348,30 @@ fun ToolSettingsPopover(
                 ToolKind.BALLPOINT -> {
                     val widthVal = (preset?.activeWidth ?: 2.4f)
                     val displayMm = (widthVal / 12f).coerceIn(0.1f, 6f)
+                    LiveStylusTestStrip(
+                        toolKind = ToolKind.BALLPOINT,
+                        colorArgb = preset?.activeColorArgb ?: InkColorPalette.PEN_COLORS.first(),
+                        brushSize = widthVal,
+                        pressureSensitivity = settings.fountainPressureSensitivity,
+                        inkFlow = settings.fountainInkFlow,
+                        stability = settings.strokeStability,
+                        nibAngleDeg = settings.calligraphyNibAngleDeg,
+                        nibWidthRatio = settings.calligraphyNibWidthRatio,
+                        lineStyle = settings.strokeLineStyle,
+                    )
                     PopoverSliderRow(
                         label = "Brush Thickness",
                         valueText = String.format(Locale.US, "%.1f", displayMm),
                         value = widthVal.coerceIn(1f, 24f),
                         range = 1f..24f,
                         onValueChange = callbacks.onSelectWidth,
+                    )
+                    PopoverSliderRow(
+                        label = "Pressure Sensitivity",
+                        valueText = "${(settings.fountainPressureSensitivity * 100).roundToInt()}%",
+                        value = settings.fountainPressureSensitivity,
+                        range = 0f..1f,
+                        onValueChange = callbacks.onSetFountainPressure,
                     )
                     PopoverSliderRow(
                         label = "Stability",
@@ -335,6 +403,17 @@ fun ToolSettingsPopover(
                 ToolKind.PENCIL -> {
                     val widthVal = (preset?.activeWidth ?: 2.4f)
                     val displayMm = (widthVal / 12f).coerceIn(0.1f, 6f)
+                    LiveStylusTestStrip(
+                        toolKind = ToolKind.PENCIL,
+                        colorArgb = preset?.activeColorArgb ?: InkColorPalette.PEN_COLORS.first(),
+                        brushSize = widthVal,
+                        pressureSensitivity = settings.fountainPressureSensitivity,
+                        inkFlow = settings.fountainInkFlow,
+                        stability = settings.strokeStability,
+                        nibAngleDeg = settings.calligraphyNibAngleDeg,
+                        nibWidthRatio = settings.calligraphyNibWidthRatio,
+                        lineStyle = settings.strokeLineStyle,
+                    )
                     PopoverSegmentedTabs(
                         options = PencilMode.entries.map { it.displayName },
                         selectedIndex = PencilMode.entries.indexOf(settings.pencilMode).coerceAtLeast(0),
@@ -346,6 +425,13 @@ fun ToolSettingsPopover(
                         value = widthVal.coerceIn(1f, 24f),
                         range = 1f..24f,
                         onValueChange = callbacks.onSelectWidth,
+                    )
+                    PopoverSliderRow(
+                        label = "Pressure Sensitivity",
+                        valueText = "${(settings.fountainPressureSensitivity * 100).roundToInt()}%",
+                        value = settings.fountainPressureSensitivity,
+                        range = 0f..1f,
+                        onValueChange = callbacks.onSetFountainPressure,
                     )
                     PopoverSliderRow(
                         label = "Stability",
@@ -485,7 +571,7 @@ fun ToolSettingsPopover(
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth().height(40.dp),
                     ) {
-                        Text("Clear Current Page", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text(tr("Clear Current Page"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
 
@@ -573,7 +659,7 @@ fun ToolSettingsPopover(
                         range = 1f..4f,
                         onValueChange = callbacks.onSetLaserFadeSeconds,
                     )
-                    Text("Beam Color", fontSize = 12.sp, color = colors.textSecondary)
+                    Text(tr("Beam Color"), fontSize = 12.sp, color = colors.textSecondary)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -596,7 +682,7 @@ fun ToolSettingsPopover(
                         }
                     }
                     Text(
-                        text = "Temporary presentation beam — never modifies your notes.",
+                        text = tr("Temporary presentation beam — never modifies your notes."),
                         fontSize = 11.sp,
                         color = colors.textMuted,
                     )
@@ -645,7 +731,7 @@ private fun PopoverSegmentedTabs(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = label,
+                    text = tr(label),
                     fontSize = 12.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (selected) colors.textPrimary else colors.textSecondary,
@@ -676,7 +762,7 @@ private fun PopoverSliderRow(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(label, fontSize = 12.sp, color = colors.textSecondary)
+            Text(tr(label), fontSize = 12.sp, color = colors.textSecondary)
             Text(valueText, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary)
         }
         Slider(
@@ -709,7 +795,7 @@ private fun PopoverToggleRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(label, fontSize = 13.sp, color = colors.textPrimary, modifier = Modifier.weight(1f))
+        Text(tr(label), fontSize = 13.sp, color = colors.textPrimary, modifier = Modifier.weight(1f))
         Switch(
             checked = checked,
             enabled = enabled,
@@ -729,7 +815,7 @@ private fun LineStyleWaveSelector(
 ) {
     val colors = NoteinTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Line Style", fontSize = 12.sp, color = colors.textSecondary)
+        Text(tr("Line Style"), fontSize = 12.sp, color = colors.textSecondary)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -839,7 +925,7 @@ private fun ShapeCategoryGrid(
 ) {
     val colors = NoteinTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, fontSize = 11.sp, color = colors.textSecondary, fontWeight = FontWeight.Medium)
+        Text(tr(title), fontSize = 11.sp, color = colors.textSecondary, fontWeight = FontWeight.Medium)
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1008,3 +1094,260 @@ private fun DrawScope.drawShapeThumbnail(kind: ShapeKind, tint: Color) {
         }
     }
 }
+
+/**
+ * Interactive mini stylus test strip embedded in pen settings popovers.
+ * Captures real Android stylus MotionEvents (pressure, 240Hz history) and renders with
+ * the exact same DynamicStrokeRenderer + RealTimeStrokeStabilizer used on the main canvas.
+ */
+@Composable
+private fun LiveStylusTestStrip(
+    toolKind: ToolKind,
+    colorArgb: Int,
+    brushSize: Float,
+    pressureSensitivity: Float,
+    inkFlow: Float,
+    stability: Float,
+    nibAngleDeg: Float,
+    nibWidthRatio: Float,
+    lineStyle: StrokeLineStyle,
+) {
+    val colors = NoteinTheme.colors
+    var livePressurePct by remember { mutableIntStateOf(-1) }
+    var hasUserStrokes by remember { mutableStateOf(false) }
+    var testViewRef by remember { mutableStateOf<StylusTestPadView?>(null) }
+
+    val params = BrushDynamicsParams(
+        pressureSensitivity = pressureSensitivity,
+        inkFlow = inkFlow,
+        stability = stability,
+        nibAngleDeg = nibAngleDeg,
+        nibWidthRatio = nibWidthRatio,
+        lineStyle = lineStyle,
+    )
+    val familyId = BrushRegistry.brushFamilyIdFor(toolKind = toolKind, lineStyle = lineStyle)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(64.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.surfaceCard)
+            .border(1.dp, colors.pillBorder, RoundedCornerShape(10.dp)),
+    ) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                StylusTestPadView(ctx).also { v ->
+                    testViewRef = v
+                    v.onLivePressureChanged = { pct -> livePressurePct = pct }
+                    v.onHasStrokesChanged = { has -> hasUserStrokes = has }
+                }
+            },
+            update = { v ->
+                v.updateBrush(familyId, colorArgb, brushSize, params)
+            },
+        )
+        if (!hasUserStrokes) {
+            Text(
+                text = tr("Test pen here"),
+                fontSize = 10.sp,
+                color = colors.textMuted,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+        if (livePressurePct >= 0) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = colors.surfacePopover.copy(alpha = 0.85f),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp),
+            ) {
+                Text(
+                    text = "P: $livePressurePct%",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.accentBlue,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
+        }
+        if (hasUserStrokes) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(colors.surfacePopover.copy(alpha = 0.85f))
+                    .clickable { testViewRef?.clearStrokes() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Default.Refresh,
+                    contentDescription = "Clear test pad",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
+    }
+}
+
+@SuppressLint("ClickableViewAccessibility")
+private class StylusTestPadView(context: Context) : View(context) {
+    private data class PadStroke(
+        val familyId: String,
+        val colorArgb: Int,
+        val size: Float,
+        val params: BrushDynamicsParams,
+        val points: MutableList<StrokeSamplePoint>,
+    )
+
+    private var currentFamilyId: String = com.fossnotes.core.model.RawStrokeData.BRUSH_FOUNTAIN
+    private var currentColorArgb: Int = 0xFFFFFFFF.toInt()
+    private var currentSize: Float = 4f
+    private var currentParams: BrushDynamicsParams = BrushDynamicsParams()
+
+    private val strokes = ArrayList<PadStroke>()
+    private var activeStroke: PadStroke? = null
+    private var stabilizer: RealTimeStrokeStabilizer? = null
+    private var activeToolType: StrokeToolType = StrokeToolType.STYLUS
+
+    var onLivePressureChanged: ((Int) -> Unit)? = null
+    var onHasStrokesChanged: ((Boolean) -> Unit)? = null
+
+    fun updateBrush(familyId: String, colorArgb: Int, size: Float, params: BrushDynamicsParams) {
+        currentFamilyId = familyId
+        // Ensure dark strokes remain visible on the dark test strip card
+        val r = android.graphics.Color.red(colorArgb)
+        val g = android.graphics.Color.green(colorArgb)
+        val b = android.graphics.Color.blue(colorArgb)
+        val lum = (0.299f * r + 0.587f * g + 0.114f * b)
+        currentColorArgb = if (lum < 48f) {
+            android.graphics.Color.argb(android.graphics.Color.alpha(colorArgb), 235, 238, 245)
+        } else {
+            colorArgb
+        }
+        currentSize = size
+        currentParams = params
+        invalidate()
+    }
+
+    fun clearStrokes() {
+        strokes.clear()
+        activeStroke = null
+        onHasStrokesChanged?.invoke(false)
+        onLivePressureChanged?.invoke(-1)
+        invalidate()
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        parent?.requestDisallowInterceptTouchEvent(true)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                activeToolType = when (event.getToolType(0)) {
+                    MotionEvent.TOOL_TYPE_STYLUS, MotionEvent.TOOL_TYPE_ERASER -> StrokeToolType.STYLUS
+                    MotionEvent.TOOL_TYPE_FINGER -> StrokeToolType.TOUCH
+                    MotionEvent.TOOL_TYPE_MOUSE -> StrokeToolType.MOUSE
+                    else -> StrokeToolType.UNKNOWN
+                }
+                val rawP = event.pressure
+                val remapped = BrushDynamics.remapStylusPressure(rawP, currentParams.pressureSensitivity, activeToolType, isFirstSample = true)
+                val stab = RealTimeStrokeStabilizer(currentParams.stability)
+                stabilizer = stab
+                val (fx, fy, fp) = stab.filter(event.x, event.y, remapped)
+                val padStroke = PadStroke(
+                    familyId = currentFamilyId,
+                    colorArgb = currentColorArgb,
+                    size = currentSize,
+                    params = currentParams,
+                    points = mutableListOf(StrokeSamplePoint(fx, fy, 0L, fp)),
+                )
+                activeStroke = padStroke
+                strokes.add(padStroke)
+                if (strokes.size > 8) strokes.removeAt(0)
+                onHasStrokesChanged?.invoke(true)
+                onLivePressureChanged?.invoke((rawP.coerceIn(0f, 1f) * 100f).toInt())
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val s = activeStroke ?: return true
+                val stab = stabilizer ?: return true
+                val hist = event.historySize
+                for (h in 0..hist) {
+                    val hx = if (h < hist) event.getHistoricalX(0, h) else event.x
+                    val hy = if (h < hist) event.getHistoricalY(0, h) else event.y
+                    val hp = if (h < hist) event.getHistoricalPressure(0, h) else event.pressure
+                    val remapped = BrushDynamics.remapStylusPressure(hp, s.params.pressureSensitivity, activeToolType, isFirstSample = false)
+                    val (fx, fy, fp) = stab.filter(hx, hy, remapped)
+                    s.points.add(StrokeSamplePoint(fx, fy, h * 4L, fp))
+                }
+                onLivePressureChanged?.invoke((event.pressure.coerceIn(0f, 1f) * 100f).toInt())
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val s = activeStroke
+                val stab = stabilizer
+                if (s != null && stab != null) {
+                    val lastP = s.points.lastOrNull()?.pressure ?: 0.5f
+                    for ((fx, fy, fp) in stab.finishToward(event.x, event.y, lastP)) {
+                        s.points.add(StrokeSamplePoint(fx, fy, 0L, fp))
+                    }
+                }
+                activeStroke = null
+                stabilizer = null
+                onLivePressureChanged?.invoke(-1)
+                invalidate()
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun onDraw(canvas: AndroidCanvas) {
+        super.onDraw(canvas)
+        if (strokes.isEmpty()) {
+            // Draw live synthetic pressure wave preview reflecting current Thickness / Pressure / Ink Flow / Nib Angle
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 20f || h <= 10f) return
+            val samplePts = ArrayList<StrokeSamplePoint>(32)
+            val padX = w * 0.14f
+            for (i in 0..31) {
+                val t = i / 31f
+                val px = padX + (w - padX * 2f) * t
+                val py = h * 0.52f + kotlin.math.sin(t * Math.PI * 2.0).toFloat() * (h * 0.24f)
+                // Simulate soft->firm->soft stylus pressure curve
+                val simRawP = (0.12f + 0.80f * kotlin.math.sin(t * Math.PI).toFloat()).coerceIn(0.05f, 1f)
+                val p = BrushDynamics.remapStylusPressure(simRawP, currentParams.pressureSensitivity, StrokeToolType.STYLUS)
+                samplePts.add(StrokeSamplePoint(px, py, i * 8L, p))
+            }
+            DynamicStrokeRenderer.drawPolyline(
+                canvas = canvas,
+                points = samplePts,
+                brushFamilyId = currentFamilyId,
+                baseSize = currentSize,
+                colorArgb = currentColorArgb,
+                params = currentParams,
+            )
+            return
+        }
+        for (s in strokes) {
+            DynamicStrokeRenderer.drawPolyline(
+                canvas = canvas,
+                points = s.points,
+                brushFamilyId = s.familyId,
+                baseSize = s.size,
+                colorArgb = s.colorArgb,
+                params = s.params,
+            )
+        }
+    }
+}
+

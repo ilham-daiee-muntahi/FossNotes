@@ -1,4 +1,5 @@
 package com.fossnotes.feature.editor
+import com.fossnotes.core.designsystem.tr
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -202,22 +203,22 @@ fun FloatingAudioPlayerBar(
                     ) {
                         DropdownMenuItem(
                             leadingIcon = { Icon(Icons.Default.Edit, null, tint = colors.iconPrimary) },
-                            text = { Text("Rename Clip", color = colors.textPrimary) },
+                            text = { Text(tr("Rename Clip"), color = colors.textPrimary) },
                             onClick = { moreMenuOpen = false; showRenameDialog = true },
                         )
                         DropdownMenuItem(
                             leadingIcon = { Icon(Icons.Default.Pages, null, tint = colors.iconPrimary) },
-                            text = { Text("Jump to Page", color = colors.textPrimary) },
+                            text = { Text(tr("Jump to Page"), color = colors.textPrimary) },
                             onClick = { moreMenuOpen = false; onJumpToPage() },
                         )
                         DropdownMenuItem(
                             leadingIcon = { Icon(Icons.Default.Share, null, tint = colors.iconPrimary) },
-                            text = { Text("Share / Export Audio", color = colors.textPrimary) },
+                            text = { Text(tr("Share / Export Audio"), color = colors.textPrimary) },
                             onClick = { moreMenuOpen = false; onShare() },
                         )
                         DropdownMenuItem(
                             leadingIcon = { Icon(Icons.Default.Delete, null, tint = Color(0xFFFF6B63)) },
-                            text = { Text("Delete Recording", color = Color(0xFFFF6B63)) },
+                            text = { Text(tr("Delete Recording"), color = Color(0xFFFF6B63)) },
                             onClick = { moreMenuOpen = false; onDelete() },
                         )
                     }
@@ -352,12 +353,12 @@ fun FloatingAudioPlayerBar(
         var newTitle by remember(audio.id) { mutableStateOf(audio.title) }
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
-            title = { Text("Rename Audio Clip") },
+            title = { Text(tr("Rename Audio Clip")) },
             text = {
                 OutlinedTextField(
                     value = newTitle,
                     onValueChange = { newTitle = it },
-                    label = { Text("Clip title") },
+                    label = { Text(tr("Clip title")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -366,10 +367,10 @@ fun FloatingAudioPlayerBar(
                 TextButton(onClick = {
                     showRenameDialog = false
                     onRename(newTitle)
-                }) { Text("Save") }
+                }) { Text(tr("Save")) }
             },
             dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showRenameDialog = false }) { Text(tr("Cancel")) }
             },
         )
     }
@@ -414,7 +415,7 @@ fun FloatingAudioRecordingBar(
             )
             Column {
                 Text(
-                    text = "Recording · Syncing Ink",
+                    text = tr("Recording · Syncing Ink"),
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,

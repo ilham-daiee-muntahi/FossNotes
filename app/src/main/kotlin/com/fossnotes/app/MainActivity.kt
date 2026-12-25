@@ -69,7 +69,7 @@ class MainActivity : FragmentActivity() {
                 }
                 enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
             }
-            FossNotesTheme(darkTheme = darkTheme) {
+            FossNotesTheme(darkTheme = darkTheme, languageTag = settings.appLanguageTag) {
                 val navController = rememberNavController()
                 NavHost(navController = navController, startDestination = "library") {
                     composable("library") {

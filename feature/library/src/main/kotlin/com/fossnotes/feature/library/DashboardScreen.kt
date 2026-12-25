@@ -1,4 +1,5 @@
 package com.fossnotes.feature.library
+import com.fossnotes.core.designsystem.tr
 
 import android.content.Intent
 import android.net.Uri
@@ -88,7 +89,7 @@ fun DashboardScreen(
         containerColor = colors.canvasBg,
         topBar = {
             TopAppBar(
-                title = { Text("Dashboard", color = colors.textPrimary) },
+                title = { Text(tr("Dashboard"), color = colors.textPrimary) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.iconPrimary)
@@ -126,7 +127,7 @@ fun DashboardScreen(
                         )
                     }
                     Text(
-                        "All Features Unlocked · Free Forever (Apache-2.0)",
+                        tr("All Features Unlocked · Free Forever (Apache-2.0)"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
@@ -236,14 +237,14 @@ fun DashboardScreen(
                         "• Standard PDF, Flattened PDF, JPEG & Native .fossnote Export with Watermarks",
                 )
             },
-            confirmButton = { TextButton(onClick = { showWhatsNew = false }) { Text("Close") } },
+            confirmButton = { TextButton(onClick = { showWhatsNew = false }) { Text(tr("Close")) } },
         )
     }
 
     if (showHelp) {
         AlertDialog(
             onDismissRequest = { showHelp = false },
-            title = { Text("Gestures & Tips") },
+            title = { Text(tr("Gestures & Tips")) },
             text = {
                 Text(
                     "• 2-finger tap: Undo · 3-finger tap: Redo\n" +
@@ -254,40 +255,40 @@ fun DashboardScreen(
                         "• Snip & Bidi-Link: Drag box to copy or link across Split-Screen panes",
                 )
             },
-            confirmButton = { TextButton(onClick = { showHelp = false }) { Text("Got it") } },
+            confirmButton = { TextButton(onClick = { showHelp = false }) { Text(tr("Got it")) } },
         )
     }
 
     if (showAbout) {
         AlertDialog(
             onDismissRequest = { showAbout = false },
-            title = { Text("About FossNotes") },
+            title = { Text(tr("About FossNotes")) },
             text = {
                 Text(
                     "FossNotes is a clean-room, local-first open-source note-taking and PDF annotation app built with Jetpack Ink, Compose Material 3, Room, and Apache PDFBox.\n\nLicense: Apache License 2.0",
                 )
             },
-            confirmButton = { TextButton(onClick = { showAbout = false }) { Text("Close") } },
+            confirmButton = { TextButton(onClick = { showAbout = false }) { Text(tr("Close")) } },
         )
     }
 
     if (showSignOutDialog) {
         AlertDialog(
             onDismissRequest = { showSignOutDialog = false },
-            title = { Text("Log Out") },
+            title = { Text(tr("Log Out")) },
             text = {
                 Text(
-                    "Sign out of cloud sync & backup? This clears the configured cloud account on this device. Local notes are kept.",
+                    tr("Sign out of cloud sync & backup? This clears the configured cloud account on this device. Local notes are kept."),
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     viewModel.signOutCloudAccount()
                     showSignOutDialog = false
-                }) { Text("Log Out") }
+                }) { Text(tr("Log Out")) }
             },
             dismissButton = {
-                TextButton(onClick = { showSignOutDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showSignOutDialog = false }) { Text(tr("Cancel")) }
             },
         )
     }
@@ -305,7 +306,7 @@ private fun StatCard(label: String, value: String, modifier: Modifier = Modifier
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(tr(label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -319,7 +320,7 @@ private fun DashboardRow(
 ) {
     ListItem(
         leadingContent = { Icon(icon, contentDescription = null) },
-        headlineContent = { Text(title, fontWeight = FontWeight.Medium) },
+        headlineContent = { Text(tr(title), fontWeight = FontWeight.Medium) },
         supportingContent = { Text(subtitle) },
         modifier = Modifier.clickable(onClick = onClick),
     )

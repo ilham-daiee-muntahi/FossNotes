@@ -1,4 +1,5 @@
 package com.fossnotes.feature.editor
+import com.fossnotes.core.designsystem.tr
 
 import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.BorderStroke
@@ -263,7 +264,7 @@ fun UnifiedColorOpacityPicker(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text("Custom", fontSize = 11.sp, color = colors.textMuted)
+                    Text(tr("Custom"), fontSize = 11.sp, color = colors.textMuted)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -317,7 +318,7 @@ fun UnifiedColorOpacityPicker(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("Shade", fontSize = 11.sp, color = colors.textSecondary, modifier = Modifier.width(44.dp))
+                Text(tr("Shade"), fontSize = 11.sp, color = colors.textSecondary, modifier = Modifier.width(44.dp))
                 Slider(
                     value = brightness,
                     onValueChange = { v ->
@@ -353,7 +354,7 @@ fun UnifiedColorOpacityPicker(
                         }
                     },
                     singleLine = true,
-                    label = { Text("Hex", fontSize = 10.sp) },
+                    label = { Text(tr("Hex"), fontSize = 10.sp) },
                     modifier = Modifier.weight(1f),
                 )
                 if (onSaveCustomColor != null) {
@@ -364,7 +365,7 @@ fun UnifiedColorOpacityPicker(
                         border = BorderStroke(1.dp, colors.accentBlue.copy(alpha = 0.5f)),
                     ) {
                         Text(
-                            text = "+ Save",
+                            text = tr("+ Save"),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.accentBlue,
@@ -383,7 +384,7 @@ fun UnifiedColorOpacityPicker(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Opacity", fontSize = 12.sp, color = colors.textSecondary)
+                Text(tr("Opacity"), fontSize = 12.sp, color = colors.textSecondary)
                 Surface(
                     shape = RoundedCornerShape(6.dp),
                     color = if (colors.isDark) Color(0xFF202024) else Color(0xFFE9ECF2),

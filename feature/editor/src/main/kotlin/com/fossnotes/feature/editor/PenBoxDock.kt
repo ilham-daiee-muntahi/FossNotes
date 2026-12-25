@@ -2,32 +2,40 @@ package com.fossnotes.feature.editor
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.DragIndicator
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -52,7 +60,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.graphics.Color as AndroidColor
@@ -66,6 +79,20 @@ import com.fossnotes.core.model.PenPreset
 import com.fossnotes.core.model.ToolKind
 import java.util.Locale
 import kotlin.math.roundToInt
+
+enum class PenDockEdge {
+    LEFT,
+    RIGHT,
+    TOP,
+    BOTTOM;
+
+    val isHorizontal: Boolean get() = this == TOP || this == BOTTOM
+
+    companion object {
+        fun fromName(name: String): PenDockEdge =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: LEFT
+    }
+}
 
 private val DockTools: List<ToolKind> = listOf(
     ToolKind.FOUNTAIN,
@@ -86,10 +113,18 @@ fun CollapsiblePenBoxDock(
     onExpandedChange: (Boolean) -> Unit,
     onSelectTool: (ToolKind) -> Unit,
     popoverCallbacks: ToolPopoverCallbacks,
+    dockEdge: PenDockEdge = PenDockEdge.fromName(state.settings.penDockEdge),
+    dockOffsetFraction: Float = state.settings.penDockOffsetFraction,
+    onDockPositionChanged: (edge: PenDockEdge, offsetFraction: Float) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val colors = NoteinTheme.colors
+    val density = LocalDensity.current
     var showToolPopover by remember { mutableStateOf(false) }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragDelta by remember { mutableStateOf(Offset.Zero) }
+    var dockSize by remember { mutableStateOf(IntSize.Zero) }
+    var popoverSize by remember { mutableStateOf(IntSize.Zero) }
 
     val activePreset: PenPreset? = state.activePreset
     fun presetColorFor(tool: ToolKind, fallback: Int): Color {
@@ -127,64 +162,330 @@ fun CollapsiblePenBoxDock(
             ToolKind.ERASER -> "${(((state.settings.eraserRadiusPx - 10f) / 10f + 1f).toInt()).coerceIn(1, 6)}"
             ToolKind.SHAPE -> String.format(Locale.US, "%.1f", (state.settings.shapeStrokeWidth / 12f).coerceIn(0.1f, 5f))
             ToolKind.LASSO -> state.settings.lassoMode.displayName.take(4)
-            ToolKind.LASER -> String.format(Locale.US, "%.0fs", state.settings.laserFadeSeconds)
+            ToolKind.LASER -> String.format(Locale.US, "%.1fs", state.settings.laserFadeSeconds)
             else -> String.format(Locale.US, "%.1f", ((activePreset?.activeWidth ?: 4f) / 8f).coerceIn(0.1f, 10f))
         }
     }
 
-    Box(modifier = modifier) {
-        if (!expanded) {
-            // Minimized floating circular pen button at bottom-left
-            Surface(
-                onClick = { onExpandedChange(true) },
-                shape = CircleShape,
-                color = colors.surfaceBar,
-                border = BorderStroke(1.dp, colors.pillBorder),
-                shadowElevation = 8.dp,
-                modifier = Modifier.size(48.dp),
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .navigationBarsPadding(),
+    ) {
+        val boxMaxW = maxWidth
+        val boxMaxH = maxHeight
+        val containerW = with(density) { boxMaxW.toPx() }.coerceAtLeast(1f)
+        val containerH = with(density) { boxMaxH.toPx() }.coerceAtLeast(1f)
+        val edgePadPx = with(density) { 10.dp.toPx() }
+        val bottomPadPx = with(density) { 14.dp.toPx() }
+        val gapPx = with(density) { 10.dp.toPx() }
+
+        val effDockW = dockSize.width.toFloat().coerceAtLeast(with(density) { 48.dp.toPx() })
+        val effDockH = dockSize.height.toFloat().coerceAtLeast(with(density) { 48.dp.toPx() })
+
+        val maxAvailX = (containerW - effDockW - edgePadPx * 2f).coerceAtLeast(0f)
+        val maxAvailY = (containerH - effDockH - edgePadPx - bottomPadPx).coerceAtLeast(0f)
+
+        val baseX = when (dockEdge) {
+            PenDockEdge.LEFT -> edgePadPx
+            PenDockEdge.RIGHT -> (containerW - effDockW - edgePadPx).coerceAtLeast(edgePadPx)
+            PenDockEdge.TOP, PenDockEdge.BOTTOM -> edgePadPx + dockOffsetFraction.coerceIn(0.05f, 0.95f) * maxAvailX
+        }
+        val baseY = when (dockEdge) {
+            PenDockEdge.TOP -> edgePadPx
+            PenDockEdge.BOTTOM -> (containerH - effDockH - bottomPadPx).coerceAtLeast(edgePadPx)
+            PenDockEdge.LEFT, PenDockEdge.RIGHT -> edgePadPx + dockOffsetFraction.coerceIn(0.05f, 0.95f) * maxAvailY
+        }
+
+        val currentX = (baseX + dragDelta.x).coerceIn(edgePadPx * 0.5f, (containerW - effDockW - edgePadPx * 0.5f).coerceAtLeast(0f))
+        val currentY = (baseY + dragDelta.y).coerceIn(edgePadPx * 0.5f, (containerH - effDockH - edgePadPx * 0.5f).coerceAtLeast(0f))
+
+        fun finishDockDrag() {
+            val centerX = currentX + effDockW * 0.5f
+            val centerY = currentY + effDockH * 0.5f
+            val dLeft = centerX
+            val dRight = containerW - centerX
+            val dTop = centerY
+            val dBottom = containerH - centerY
+            val bestEdge = when (minOf(dLeft, dRight, dTop, dBottom)) {
+                dLeft -> PenDockEdge.LEFT
+                dRight -> PenDockEdge.RIGHT
+                dTop -> PenDockEdge.TOP
+                else -> PenDockEdge.BOTTOM
+            }
+            val newFrac = if (bestEdge.isHorizontal) {
+                (centerX / containerW).coerceIn(0.08f, 0.92f)
+            } else {
+                (centerY / containerH).coerceIn(0.08f, 0.92f)
+            }
+            isDragging = false
+            dragDelta = Offset.Zero
+            onDockPositionChanged(bestEdge, newFrac)
+        }
+
+        // Click-outside scrim to close tool settings popover cleanly
+        if (expanded && showToolPopover) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { showToolPopover = false },
+            )
+        }
+
+        // Auto-anchored ToolSettingsPopover positioned cleanly beside whichever edge the toolbox is docked on
+        if (expanded && showToolPopover && !isDragging) {
+            val popW = popoverSize.width.toFloat().coerceAtLeast(with(density) { 268.dp.toPx() })
+            val popH = popoverSize.height.toFloat().coerceAtLeast(with(density) { 260.dp.toPx() })
+            val popX = when (dockEdge) {
+                PenDockEdge.LEFT -> (currentX + effDockW + gapPx).coerceIn(edgePadPx, (containerW - popW - edgePadPx).coerceAtLeast(edgePadPx))
+                PenDockEdge.RIGHT -> (currentX - popW - gapPx).coerceIn(edgePadPx, (containerW - popW - edgePadPx).coerceAtLeast(edgePadPx))
+                PenDockEdge.TOP, PenDockEdge.BOTTOM -> (currentX + effDockW * 0.5f - popW * 0.5f).coerceIn(edgePadPx, (containerW - popW - edgePadPx).coerceAtLeast(edgePadPx))
+            }
+            val popY = when (dockEdge) {
+                PenDockEdge.TOP -> (currentY + effDockH + gapPx).coerceIn(edgePadPx, (containerH - popH - edgePadPx).coerceAtLeast(edgePadPx))
+                PenDockEdge.BOTTOM -> (currentY - popH - gapPx).coerceIn(edgePadPx, (containerH - popH - edgePadPx).coerceAtLeast(edgePadPx))
+                PenDockEdge.LEFT, PenDockEdge.RIGHT -> (currentY + effDockH - popH).coerceIn(edgePadPx, (containerH - popH - edgePadPx).coerceAtLeast(edgePadPx))
+            }
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(popX.roundToInt(), popY.roundToInt()) }
+                    .onSizeChanged { popoverSize = it },
             ) {
-                Box(
-                    modifier = Modifier.fillMaxSize().clip(CircleShape),
-                    contentAlignment = Alignment.BottomCenter,
+                ToolSettingsPopover(
+                    state = state,
+                    callbacks = popoverCallbacks,
+                )
+            }
+        }
+
+        // Main Dock (Collapsed draggable pill OR Expanded 4-edge adaptive vertical/horizontal toolbox)
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(currentX.roundToInt(), currentY.roundToInt()) }
+                .onSizeChanged { dockSize = it },
+        ) {
+            val activeBorderColor = if (isDragging) colors.accentBlue else colors.pillBorder
+
+            if (!expanded) {
+                // Collapsed floating pen pill — tap to expand, drag to dock to any of the 4 edges!
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surfaceBar,
+                    border = BorderStroke(if (isDragging) 2.dp else 1.dp, activeBorderColor),
+                    shadowElevation = if (isDragging) 14.dp else 8.dp,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .pointerInput(dockEdge, dockOffsetFraction) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    isDragging = true
+                                    showToolPopover = false
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    dragDelta += dragAmount
+                                },
+                                onDragEnd = { finishDockDrag() },
+                                onDragCancel = {
+                                    isDragging = false
+                                    dragDelta = Offset.Zero
+                                },
+                            )
+                        }
+                        .clickable { onExpandedChange(true) },
                 ) {
-                    Canvas(
-                        modifier = Modifier
-                            .width(26.dp)
-                            .height(42.dp)
-                            .offset(y = 5.dp),
+                    Box(
+                        modifier = Modifier.fillMaxSize().clip(CircleShape),
+                        contentAlignment = Alignment.BottomCenter,
                     ) {
-                        val toolToShow = if (state.activeTool in DockTools) state.activeTool else ToolKind.FOUNTAIN
-                        drawIllustratedTool(
-                            tool = toolToShow,
-                            accent = when (toolToShow) {
-                                ToolKind.HIGHLIGHTER -> presetColorFor(ToolKind.HIGHLIGHTER, 0xFFF5BE18.toInt())
-                                ToolKind.BALLPOINT -> presetColorFor(ToolKind.BALLPOINT, 0xFF4C6EF5.toInt())
-                                ToolKind.PENCIL -> presetColorFor(ToolKind.PENCIL, 0xFF8D6E63.toInt())
-                                ToolKind.CALLIGRAPHY -> presetColorFor(ToolKind.CALLIGRAPHY, 0xFF3E7BFA.toInt())
-                                ToolKind.LASER -> Color(state.settings.laserColorArgb)
-                                else -> presetColorFor(toolToShow, 0xFFE5E7EB.toInt())
-                            },
-                        )
+                        Canvas(
+                            modifier = Modifier
+                                .width(26.dp)
+                                .height(42.dp)
+                                .offset(y = 5.dp),
+                        ) {
+                            val toolToShow = if (state.activeTool in DockTools) state.activeTool else ToolKind.FOUNTAIN
+                            drawIllustratedTool(
+                                tool = toolToShow,
+                                accent = when (toolToShow) {
+                                    ToolKind.HIGHLIGHTER -> presetColorFor(ToolKind.HIGHLIGHTER, 0xFFF5BE18.toInt())
+                                    ToolKind.BALLPOINT -> presetColorFor(ToolKind.BALLPOINT, 0xFF4C6EF5.toInt())
+                                    ToolKind.PENCIL -> presetColorFor(ToolKind.PENCIL, 0xFF8D6E63.toInt())
+                                    ToolKind.CALLIGRAPHY -> presetColorFor(ToolKind.CALLIGRAPHY, 0xFF3E7BFA.toInt())
+                                    ToolKind.LASER -> Color(state.settings.laserColorArgb)
+                                    else -> presetColorFor(toolToShow, 0xFFE5E7EB.toInt())
+                                },
+                            )
+                        }
                     }
                 }
-            }
-        } else {
-            Row(
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                // Vertical Left Tool Rail (9 visual tools + thickness readout + color/opacity dot + collapse button)
-                AnimatedVisibility(
-                    visible = expanded,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically(),
-                ) {
+            } else {
+                val dragHandleModifier = Modifier.pointerInput(dockEdge, dockOffsetFraction, containerW, containerH) {
+                    detectDragGestures(
+                        onDragStart = {
+                            isDragging = true
+                            showToolPopover = false
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            dragDelta += dragAmount
+                        },
+                        onDragEnd = { finishDockDrag() },
+                        onDragCancel = {
+                            isDragging = false
+                            dragDelta = Offset.Zero
+                        },
+                    )
+                }
+
+                val collapseIcon = when (dockEdge) {
+                    PenDockEdge.LEFT -> Icons.Default.ChevronLeft
+                    PenDockEdge.RIGHT -> Icons.Default.ChevronRight
+                    PenDockEdge.TOP -> Icons.Default.ExpandLess
+                    PenDockEdge.BOTTOM -> Icons.Default.ExpandMore
+                }
+
+                if (dockEdge.isHorizontal) {
+                    // Horizontal Bar mode (docked on TOP or BOTTOM edge)
                     Surface(
                         shape = RoundedCornerShape(26.dp),
                         color = colors.surfaceBar,
-                        border = BorderStroke(1.dp, colors.pillBorder),
-                        shadowElevation = 10.dp,
-                        modifier = Modifier.width(54.dp),
+                        border = BorderStroke(if (isDragging) 2.dp else 1.dp, activeBorderColor),
+                        shadowElevation = if (isDragging) 14.dp else 10.dp,
+                        modifier = Modifier
+                            .height(54.dp)
+                            .widthIn(max = (boxMaxW - 20.dp).coerceAtLeast(240.dp)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            // Drag handle
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 26.dp, height = 38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .then(dragHandleModifier),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Default.DragIndicator,
+                                    contentDescription = "Drag toolbox",
+                                    tint = if (isDragging) colors.accentBlue else colors.textMuted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+
+                            DockTools.forEach { tool ->
+                                val selected = state.activeTool == tool
+                                val slideUp by animateDpAsState(
+                                    targetValue = if (selected) (-4).dp else 0.dp,
+                                    label = "bar_tool_slide",
+                                )
+                                val accent = when (tool) {
+                                    ToolKind.FOUNTAIN -> presetColorFor(ToolKind.FOUNTAIN, 0xFFE5E7EB.toInt())
+                                    ToolKind.CALLIGRAPHY -> presetColorFor(ToolKind.CALLIGRAPHY, 0xFF3E7BFA.toInt())
+                                    ToolKind.BALLPOINT -> presetColorFor(ToolKind.BALLPOINT, 0xFF4C6EF5.toInt())
+                                    ToolKind.PENCIL -> presetColorFor(ToolKind.PENCIL, 0xFF8D6E63.toInt())
+                                    ToolKind.HIGHLIGHTER -> presetColorFor(ToolKind.HIGHLIGHTER, 0xFFF5BE18.toInt())
+                                    ToolKind.ERASER -> Color(0xFFF2918B)
+                                    ToolKind.LASSO -> Color(0xFFD0D4DC)
+                                    ToolKind.SHAPE -> presetColorFor(ToolKind.SHAPE, 0xFF3E7BFA.toInt())
+                                    ToolKind.LASER -> Color(state.settings.laserColorArgb)
+                                    else -> colors.accentBlue
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 36.dp, height = 46.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) colors.drawerSelectedItemBg else Color.Transparent)
+                                        .clickable {
+                                            if (selected) {
+                                                showToolPopover = !showToolPopover
+                                            } else {
+                                                onSelectTool(tool)
+                                                showToolPopover = true
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Canvas(
+                                        modifier = Modifier
+                                            .offset(y = slideUp)
+                                            .width(24.dp)
+                                            .height(36.dp),
+                                    ) {
+                                        drawIllustratedTool(tool = tool, accent = accent)
+                                    }
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .width(1.dp)
+                                    .height(24.dp)
+                                    .background(colors.popoverDivider),
+                            )
+
+                            Text(
+                                text = thicknessReadout,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { showToolPopover = !showToolPopover }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+
+                            CheckeredColorDot(
+                                colorArgb = indicatorColorArgb,
+                                size = 22.dp,
+                                borderColor = Color.White.copy(alpha = 0.85f),
+                                borderWidth = 1.5.dp,
+                                modifier = Modifier.clickable { showToolPopover = !showToolPopover },
+                            )
+
+                            Spacer(Modifier.width(4.dp))
+
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(if (colors.isDark) Color(0xFF333338) else Color(0xFFE5E8EE))
+                                    .clickable {
+                                        showToolPopover = false
+                                        onExpandedChange(false)
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = collapseIcon,
+                                    contentDescription = "Collapse tool dock",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // Vertical Rail mode (docked on LEFT or RIGHT edge)
+                    Surface(
+                        shape = RoundedCornerShape(26.dp),
+                        color = colors.surfaceBar,
+                        border = BorderStroke(if (isDragging) 2.dp else 1.dp, activeBorderColor),
+                        shadowElevation = if (isDragging) 14.dp else 10.dp,
+                        modifier = Modifier
+                            .width(54.dp)
+                            .heightIn(max = (boxMaxH - 28.dp).coerceAtLeast(220.dp)),
                     ) {
                         Column(
                             modifier = Modifier
@@ -193,10 +494,27 @@ fun CollapsiblePenBoxDock(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
+                            // Drag handle at top of vertical rail
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 40.dp, height = 24.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .then(dragHandleModifier),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Default.DragIndicator,
+                                    contentDescription = "Drag toolbox",
+                                    tint = if (isDragging) colors.accentBlue else colors.textMuted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+
                             DockTools.forEach { tool ->
                                 val selected = state.activeTool == tool
-                                val slideRight by animateDpAsState(
-                                    targetValue = if (selected) 5.dp else 0.dp,
+                                val slideDir = if (dockEdge == PenDockEdge.RIGHT) -5.dp else 5.dp
+                                val slideX by animateDpAsState(
+                                    targetValue = if (selected) slideDir else 0.dp,
                                     label = "rail_tool_slide",
                                 )
                                 val accent = when (tool) {
@@ -224,15 +542,16 @@ fun CollapsiblePenBoxDock(
                                                 showToolPopover = true
                                             }
                                         },
-                                    contentAlignment = Alignment.CenterStart,
+                                    contentAlignment = Alignment.Center,
                                 ) {
                                     Canvas(
                                         modifier = Modifier
-                                            .offset(x = slideRight)
+                                            .offset(x = slideX)
                                             .width(40.dp)
                                             .height(26.dp),
                                     ) {
-                                        rotate(degrees = 90f, pivot = Offset(size.width * 0.5f, size.height * 0.5f)) {
+                                        val rotDeg = if (dockEdge == PenDockEdge.RIGHT) -90f else 90f
+                                        rotate(degrees = rotDeg, pivot = Offset(size.width * 0.5f, size.height * 0.5f)) {
                                             drawIllustratedTool(tool = tool, accent = accent)
                                         }
                                     }
@@ -244,7 +563,6 @@ fun CollapsiblePenBoxDock(
                                 color = colors.popoverDivider,
                             )
 
-                            // Active thickness readout (e.g. 0.5, 1.5, 0.2)
                             Text(
                                 text = thicknessReadout,
                                 fontSize = 11.sp,
@@ -257,7 +575,6 @@ fun CollapsiblePenBoxDock(
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                             )
 
-                            // Active checkered color + transparency dot
                             CheckeredColorDot(
                                 colorArgb = indicatorColorArgb,
                                 size = 22.dp,
@@ -276,7 +593,6 @@ fun CollapsiblePenBoxDock(
 
                             Spacer(Modifier.height(2.dp))
 
-                            // Collapse button back to circular pen button
                             Box(
                                 modifier = Modifier
                                     .size(28.dp)
@@ -289,7 +605,7 @@ fun CollapsiblePenBoxDock(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.ChevronLeft,
+                                    imageVector = collapseIcon,
                                     contentDescription = "Collapse tool dock",
                                     tint = colors.textSecondary,
                                     modifier = Modifier.size(18.dp),
@@ -297,18 +613,6 @@ fun CollapsiblePenBoxDock(
                             }
                         }
                     }
-                }
-
-                // Dedicated Tool Settings Popover beside the vertical rail
-                AnimatedVisibility(
-                    visible = showToolPopover,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                ) {
-                    ToolSettingsPopover(
-                        state = state,
-                        callbacks = popoverCallbacks,
-                    )
                 }
             }
         }

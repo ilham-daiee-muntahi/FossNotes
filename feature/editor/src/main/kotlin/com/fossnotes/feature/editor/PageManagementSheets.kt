@@ -1,4 +1,5 @@
 package com.fossnotes.feature.editor
+import com.fossnotes.core.designsystem.tr
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
@@ -235,7 +236,7 @@ fun PaperTemplateStudioDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title, fontWeight = FontWeight.Bold) },
+        title = { Text(tr(title), fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier
@@ -257,7 +258,7 @@ fun PaperTemplateStudioDialog(
                 }
 
                 // Style Selector
-                Text("Paper Layout", style = MaterialTheme.typography.labelLarge)
+                Text(tr("Paper Layout"), style = MaterialTheme.typography.labelLarge)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -266,13 +267,13 @@ fun PaperTemplateStudioDialog(
                         FilterChip(
                             selected = style == st,
                             onClick = { style = st },
-                            label = { Text(st.displayName, fontSize = 12.sp) },
+                            label = { Text(tr(st.displayName), fontSize = 12.sp) },
                         )
                     }
                 }
 
                 // Paper Tint Swatches
-                Text("Paper Tint", style = MaterialTheme.typography.labelLarge)
+                Text(tr("Paper Tint"), style = MaterialTheme.typography.labelLarge)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -299,7 +300,7 @@ fun PaperTemplateStudioDialog(
                                     },
                             )
                             Spacer(Modifier.height(2.dp))
-                            Text(p.displayName, fontSize = 10.sp)
+                            Text(tr(p.displayName), fontSize = 10.sp)
                         }
                     }
                 }
@@ -313,7 +314,7 @@ fun PaperTemplateStudioDialog(
                         valueRange = 32f..96f,
                     )
 
-                    Text("Line Color", style = MaterialTheme.typography.labelLarge)
+                    Text(tr("Line Color"), style = MaterialTheme.typography.labelLarge)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -343,7 +344,7 @@ fun PaperTemplateStudioDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text(tr("Cancel")) }
         },
     )
 }
@@ -382,7 +383,7 @@ fun AddPageMenuSheet(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "Add Page",
+                text = tr("Add Page"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = colors.textPrimary,
@@ -427,7 +428,7 @@ fun AddPageMenuSheet(
                                 .height(74.dp),
                         )
                         Spacer(Modifier.height(4.dp))
-                        Text(label, fontSize = 11.sp, color = colors.textPrimary, maxLines = 1)
+                        Text(tr(label), fontSize = 11.sp, color = colors.textPrimary, maxLines = 1)
                     }
                 }
             }
@@ -436,32 +437,32 @@ fun AddPageMenuSheet(
 
             ListItem(
                 leadingContent = { Icon(Icons.Default.Palette, null, tint = colors.accentBlue) },
-                headlineContent = { Text("Paper Template Studio…", color = colors.textPrimary, fontWeight = FontWeight.Medium) },
-                supportingContent = { Text("Customize layout, line spacing, tint & line color", color = colors.textSecondary, fontSize = 12.sp) },
+                headlineContent = { Text(tr("Paper Template Studio…"), color = colors.textPrimary, fontWeight = FontWeight.Medium) },
+                supportingContent = { Text(tr("Customize layout, line spacing, tint & line color"), color = colors.textSecondary, fontSize = 12.sp) },
                 modifier = Modifier.clickable { onDismiss(); onOpenTemplateStudio() },
             )
             ListItem(
                 leadingContent = { Icon(Icons.Default.AddPhotoAlternate, null, tint = colors.accentBlue) },
-                headlineContent = { Text("Photo Library", color = colors.textPrimary, fontWeight = FontWeight.Medium) },
-                supportingContent = { Text("Insert a photo from your device as a new page", color = colors.textSecondary, fontSize = 12.sp) },
+                headlineContent = { Text(tr("Photo Library"), color = colors.textPrimary, fontWeight = FontWeight.Medium) },
+                supportingContent = { Text(tr("Insert a photo from your device as a new page"), color = colors.textSecondary, fontSize = 12.sp) },
                 modifier = Modifier.clickable { onDismiss(); onAddFromPhotoLibrary() },
             )
             ListItem(
                 leadingContent = { Icon(Icons.Default.CameraAlt, null, tint = colors.accentBlue) },
-                headlineContent = { Text("Camera", color = colors.textPrimary, fontWeight = FontWeight.Medium) },
-                supportingContent = { Text("Take a photo and add it as a new page", color = colors.textSecondary, fontSize = 12.sp) },
+                headlineContent = { Text(tr("Camera"), color = colors.textPrimary, fontWeight = FontWeight.Medium) },
+                supportingContent = { Text(tr("Take a photo and add it as a new page"), color = colors.textSecondary, fontSize = 12.sp) },
                 modifier = Modifier.clickable { onDismiss(); onAddFromCamera() },
             )
             ListItem(
                 leadingContent = { Icon(Icons.Default.Description, null, tint = colors.accentBlue) },
-                headlineContent = { Text("Add Page from PDF", color = colors.textPrimary, fontWeight = FontWeight.Medium) },
-                supportingContent = { Text("Pick specific pages or ranges from a PDF", color = colors.textSecondary, fontSize = 12.sp) },
+                headlineContent = { Text(tr("Add Page from PDF"), color = colors.textPrimary, fontWeight = FontWeight.Medium) },
+                supportingContent = { Text(tr("Pick specific pages or ranges from a PDF"), color = colors.textSecondary, fontSize = 12.sp) },
                 modifier = Modifier.clickable { onDismiss(); onAddPagesFromPdf() },
             )
             ListItem(
                 leadingContent = { Icon(Icons.Default.PictureAsPdf, null, tint = colors.accentBlue) },
-                headlineContent = { Text("Add the Entire PDF", color = colors.textPrimary, fontWeight = FontWeight.Medium) },
-                supportingContent = { Text("Append every page of a PDF into this note", color = colors.textSecondary, fontSize = 12.sp) },
+                headlineContent = { Text(tr("Add the Entire PDF"), color = colors.textPrimary, fontWeight = FontWeight.Medium) },
+                supportingContent = { Text(tr("Append every page of a PDF into this note"), color = colors.textSecondary, fontSize = 12.sp) },
                 modifier = Modifier.clickable { onDismiss(); onAddEntirePdf() },
             )
         }
@@ -535,7 +536,7 @@ fun PdfPageRangePickerDialog(
         onDismissRequest = onDismiss,
         title = {
             Column {
-                Text("Select PDF Pages", fontWeight = FontWeight.Bold)
+                Text(tr("Select PDF Pages"), fontWeight = FontWeight.Bold)
                 Text(
                     "$displayName ($pageCount pages)",
                     fontSize = 12.sp,
@@ -557,12 +558,12 @@ fun PdfPageRangePickerDialog(
                     OutlinedTextField(
                         value = rangeText,
                         onValueChange = { rangeText = it },
-                        label = { Text("Range (e.g. 1, 3-5)", fontSize = 11.sp) },
+                        label = { Text(tr("Range (e.g. 1, 3-5)"), fontSize = 11.sp) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
                     OutlinedButton(onClick = { applyRangeExpression(rangeText) }) {
-                        Text("Apply", fontSize = 12.sp)
+                        Text(tr("Apply"), fontSize = 12.sp)
                     }
                 }
                 Row(
@@ -572,8 +573,8 @@ fun PdfPageRangePickerDialog(
                 ) {
                     Text("${selectedIndices.size} selected", fontSize = 12.sp, color = colors.textSecondary)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextButton(onClick = { selectedIndices = (0 until pageCount).toSet() }) { Text("Select All", fontSize = 12.sp) }
-                        TextButton(onClick = { selectedIndices = emptySet() }) { Text("Clear", fontSize = 12.sp) }
+                        TextButton(onClick = { selectedIndices = (0 until pageCount).toSet() }) { Text(tr("Select All"), fontSize = 12.sp) }
+                        TextButton(onClick = { selectedIndices = emptySet() }) { Text(tr("Clear"), fontSize = 12.sp) }
                     }
                 }
                 Box(
@@ -651,7 +652,7 @@ fun PdfPageRangePickerDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text(tr("Cancel")) }
         },
     )
 }
@@ -678,13 +679,13 @@ fun SplitPagesDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "Extract the selected page(s) with all ink, images, text boxes, and shapes into a new note.",
+                    tr("Extract the selected page(s) with all ink, images, text boxes, and shapes into a new note."),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("New note title") },
+                    label = { Text(tr("New note title")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -694,7 +695,7 @@ fun SplitPagesDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Remove from current note", style = MaterialTheme.typography.bodyMedium)
+                        Text(tr("Remove from current note"), style = MaterialTheme.typography.bodyMedium)
                         Text(
                             if (canRemoveOriginals) "Moved to Page Trash (recoverable)" else "Keep at least 1 page in original note",
                             style = MaterialTheme.typography.bodySmall,
@@ -711,10 +712,10 @@ fun SplitPagesDialog(
         },
         confirmButton = {
             Button(onClick = { onConfirm(title.trim().ifEmpty { "$currentNoteTitle (Split)" }, removeOriginals && canRemoveOriginals) }) {
-                Text("Create Note")
+                Text(tr("Create Note"))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel")) } },
     )
 }
 
@@ -736,7 +737,7 @@ fun MergeNotesDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Merge Notes") },
+        title = { Text(tr("Merge Notes")) },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -746,26 +747,26 @@ fun MergeNotesDialog(
                     FilterChip(
                         selected = !createNewMerged,
                         onClick = { createNewMerged = false },
-                        label = { Text("Append Here") },
+                        label = { Text(tr("Append Here")) },
                     )
                     FilterChip(
                         selected = createNewMerged,
                         onClick = { createNewMerged = true },
-                        label = { Text("New Merged Note") },
+                        label = { Text(tr("New Merged Note")) },
                     )
                 }
                 if (createNewMerged) {
                     OutlinedTextField(
                         value = mergedTitle,
                         onValueChange = { mergedTitle = it },
-                        label = { Text("Merged note title") },
+                        label = { Text(tr("Merged note title")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
                 if (candidateNotes.isEmpty()) {
                     Text(
-                        "No other unlocked notes available to merge.",
+                        tr("No other unlocked notes available to merge."),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -819,6 +820,6 @@ fun MergeNotesDialog(
                 Text(if (createNewMerged) "Combine (${chosenIds.size + 1})" else "Append (${chosenIds.size})")
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel")) } },
     )
 }

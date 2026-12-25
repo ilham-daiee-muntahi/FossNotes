@@ -1,4 +1,6 @@
 package com.fossnotes.feature.library
+import com.fossnotes.core.designsystem.AppStrings
+import com.fossnotes.core.designsystem.tr
 
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -109,7 +111,7 @@ fun SettingsScreen(
 
     LaunchedEffect(state.statusMessage) {
         val msg = state.statusMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(msg)
+        snackbarHostState.showSnackbar(AppStrings.translate(msg))
         viewModel.clearStatusMessage()
     }
 
@@ -134,7 +136,7 @@ fun SettingsScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Settings", color = colors.textPrimary) },
+                title = { Text(tr("Settings"), color = colors.textPrimary) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.iconPrimary)
@@ -226,12 +228,12 @@ fun SettingsScreen(
                         FilterChip(
                             selected = settings.cloudSyncProvider != "SYNC_FOLDER",
                             onClick = { viewModel.setCloudSyncProvider("GOOGLE_DRIVE") },
-                            label = { Text("Google Drive API") },
+                            label = { Text(tr("Google Drive API")) },
                         )
                         FilterChip(
                             selected = settings.cloudSyncProvider == "SYNC_FOLDER",
                             onClick = { viewModel.setCloudSyncProvider("SYNC_FOLDER") },
-                            label = { Text("Sync Folder (Zero-Key)") },
+                            label = { Text(tr("Sync Folder (Zero-Key)")) },
                         )
                     }
 
@@ -260,10 +262,10 @@ fun SettingsScreen(
                                 ) {
                                     Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.size(6.dp))
-                                    Text("Sync Now")
+                                    Text(tr("Sync Now"))
                                 }
                                 TextButton(onClick = viewModel::disconnectCloudSyncFolder) {
-                                    Text("Disconnect", color = Color(0xFFEF5350))
+                                    Text(tr("Disconnect"), color = Color(0xFFEF5350))
                                 }
                             }
                         }
@@ -283,7 +285,7 @@ fun SettingsScreen(
                                     Text(if (syncState.isSyncing) "Syncing..." else "Sync Now")
                                 }
                                 OutlinedButton(onClick = viewModel::signOutCloudAccount) {
-                                    Text("Sign Out")
+                                    Text(tr("Sign Out"))
                                 }
                                 TextButton(onClick = { showOAuthConfigWhileConnected = !showOAuthConfigWhileConnected }) {
                                     Text(if (showOAuthConfigWhileConnected) "Hide OAuth" else "OAuth Config")
@@ -293,7 +295,7 @@ fun SettingsScreen(
 
                         if (!settings.isGoogleDriveConnected || showOAuthConfigWhileConnected) {
                             Text(
-                                text = "OAuth Client Type",
+                                text = tr("OAuth Client Type"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textSecondary,
                             )
@@ -304,19 +306,19 @@ fun SettingsScreen(
                                 FilterChip(
                                     selected = googleRedirectMode == GoogleDriveOAuthManager.REDIRECT_MODE_LOOPBACK,
                                     onClick = { googleRedirectMode = GoogleDriveOAuthManager.REDIRECT_MODE_LOOPBACK },
-                                    label = { Text("Desktop OAuth (Recommended)") },
+                                    label = { Text(tr("Desktop OAuth (Recommended)")) },
                                 )
                                 FilterChip(
                                     selected = googleRedirectMode == GoogleDriveOAuthManager.REDIRECT_MODE_ANDROID_URI,
                                     onClick = { googleRedirectMode = GoogleDriveOAuthManager.REDIRECT_MODE_ANDROID_URI },
-                                    label = { Text("Android OAuth") },
+                                    label = { Text(tr("Android OAuth")) },
                                 )
                             }
 
                             OutlinedTextField(
                                 value = googleClientId,
                                 onValueChange = { googleClientId = it },
-                                label = { Text("Google OAuth Client ID") },
+                                label = { Text(tr("Google OAuth Client ID")) },
                                 placeholder = { Text("xxxx.apps.googleusercontent.com") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
@@ -326,7 +328,7 @@ fun SettingsScreen(
                                 OutlinedTextField(
                                     value = googleClientSecret,
                                     onValueChange = { googleClientSecret = it },
-                                    label = { Text("Google OAuth Client Secret (Desktop Client)") },
+                                    label = { Text(tr("Google OAuth Client Secret (Desktop Client)")) },
                                     visualTransformation = PasswordVisualTransformation(),
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth(),
@@ -346,7 +348,7 @@ fun SettingsScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                     TextButton(onClick = viewModel::cancelGoogleDriveSignIn) {
-                                        Text("Cancel")
+                                        Text(tr("Cancel"))
                                     }
                                 }
                             } else {
@@ -380,7 +382,7 @@ fun SettingsScreen(
                                             )
                                         },
                                     ) {
-                                        Text("Sign in with Google")
+                                        Text(tr("Sign in with Google"))
                                     }
                                     OutlinedButton(
                                         onClick = {
@@ -391,7 +393,7 @@ fun SettingsScreen(
                                             )
                                         },
                                     ) {
-                                        Text("Save Client")
+                                        Text(tr("Save Client"))
                                     }
                                 }
                             }
@@ -403,7 +405,7 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 TextButton(onClick = { showOAuthGuide = !showOAuthGuide }) {
-                                    Text("Setup Guide (Free OAuth ID)", fontSize = 12.sp)
+                                    Text(tr("Setup Guide (Free OAuth ID)"), fontSize = 12.sp)
                                     Icon(
                                         imageVector = if (showOAuthGuide) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                                         contentDescription = null,
@@ -411,7 +413,7 @@ fun SettingsScreen(
                                     )
                                 }
                                 TextButton(onClick = { showDirectTokenPanel = !showDirectTokenPanel }) {
-                                    Text("Paste Token", fontSize = 12.sp)
+                                    Text(tr("Paste Token"), fontSize = 12.sp)
                                 }
                             }
 
@@ -431,7 +433,7 @@ fun SettingsScreen(
                                 OutlinedTextField(
                                     value = directAccessToken,
                                     onValueChange = { directAccessToken = it },
-                                    label = { Text("Google Drive Access Token") },
+                                    label = { Text(tr("Google Drive Access Token")) },
                                     visualTransformation = PasswordVisualTransformation(),
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth(),
@@ -439,7 +441,7 @@ fun SettingsScreen(
                                 OutlinedTextField(
                                     value = directRefreshToken,
                                     onValueChange = { directRefreshToken = it },
-                                    label = { Text("Refresh Token (optional)") },
+                                    label = { Text(tr("Refresh Token (optional)")) },
                                     visualTransformation = PasswordVisualTransformation(),
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth(),
@@ -451,7 +453,7 @@ fun SettingsScreen(
                                         directRefreshToken = ""
                                     },
                                 ) {
-                                    Text("Verify & Connect Token")
+                                    Text(tr("Verify & Connect Token"))
                                 }
                             }
                         }
@@ -540,11 +542,11 @@ fun SettingsScreen(
                         Button(onClick = viewModel::runAutoLocalBackupNow) {
                             Icon(Icons.Default.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.size(6.dp))
-                            Text("Back Up Now")
+                            Text(tr("Back Up Now"))
                         }
                         if (autoBackupInfo.exists || settings.lastAutoBackupTimestampMs > 0L) {
                             OutlinedButton(onClick = viewModel::restoreLatestAutoBackup) {
-                                Text("Restore Auto-Backup")
+                                Text(tr("Restore Auto-Backup"))
                             }
                         }
                         OutlinedButton(onClick = { autoBackupFolderPickerLauncher.launch(null) }) {
@@ -552,7 +554,7 @@ fun SettingsScreen(
                         }
                         if (settings.autoLocalBackupTreeUri.isNotBlank()) {
                             TextButton(onClick = viewModel::clearAutoLocalBackupFolder) {
-                                Text("Use Default Only")
+                                Text(tr("Use Default Only"))
                             }
                         }
                     }
@@ -560,7 +562,7 @@ fun SettingsScreen(
                     HorizontalDivider(color = colors.popoverDivider)
 
                     Text(
-                        text = "Manual Export & Restore",
+                        text = tr("Manual Export & Restore"),
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.textPrimary,
                     )
@@ -579,10 +581,10 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         OutlinedButton(onClick = { exportBackupLauncher.launch("fossnotes_backup.zip") }) {
-                            Text("Export Backup .zip")
+                            Text(tr("Export Backup .zip"))
                         }
                         OutlinedButton(onClick = { restoreBackupLauncher.launch(arrayOf("application/zip", "*/*")) }) {
-                            Text("Restore From File")
+                            Text(tr("Restore From File"))
                         }
                     }
                 }
@@ -676,24 +678,17 @@ fun SettingsScreen(
             )
 
             val languages = listOf(
-                "system" to "Follow System",
+                "system" to tr("System Default"),
                 "en" to "English",
-                "es" to "Spanish",
-                "fr" to "French",
-                "ar" to "Arabic",
-                "hi" to "Hindi",
-                "ru" to "Russian",
-                "vi" to "Vietnamese",
-                "ur" to "Urdu",
-                "ta" to "Tamil",
+                "bn" to "বাংলা (Bangla)",
             )
-            Text("Language", style = MaterialTheme.typography.labelLarge)
+            Text(tr("Language"), style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 languages.forEach { (code, label) ->
                     FilterChip(
-                        selected = settings.appLanguageTag == code,
+                        selected = settings.appLanguageTag == code || (code == "system" && settings.appLanguageTag !in setOf("en", "bn")),
                         onClick = { viewModel.setAppLanguageTag(code) },
-                        label = { Text(label) },
+                        label = { Text(tr(label)) },
                     )
                 }
             }
@@ -739,7 +734,7 @@ fun SettingsScreen(
             HorizontalDivider()
             SectionHeader("Tool Settings (Customize Core Toolbar)")
             Text(
-                "Toggle which tools appear in the editor core toolbar:",
+                tr("Toggle which tools appear in the editor core toolbar:"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -761,7 +756,7 @@ fun SettingsScreen(
                                 viewModel.setToolbarItems(next)
                             },
                         )
-                        Text(item.displayName, style = MaterialTheme.typography.bodyMedium)
+                        Text(tr(item.displayName), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -769,21 +764,21 @@ fun SettingsScreen(
             HorizontalDivider()
             SectionHeader("AI Assistant (Open-Source BYOK)")
             Text(
-                "Connect any OpenAI-compatible endpoint (OpenAI, OpenRouter, Groq, local Ollama) for Circle to Ask and Document Summary.",
+                tr("Connect any OpenAI-compatible endpoint (OpenAI, OpenRouter, Groq, local Ollama) for Circle to Ask and Document Summary."),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedTextField(
                 value = aiBaseUrl,
                 onValueChange = { aiBaseUrl = it },
-                label = { Text("API Base URL") },
+                label = { Text(tr("API Base URL")) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
                 value = aiApiKey,
                 onValueChange = { aiApiKey = it },
-                label = { Text("API Key (stored locally)") },
+                label = { Text(tr("API Key (stored locally)")) },
                 visualTransformation = PasswordVisualTransformation(),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -791,12 +786,12 @@ fun SettingsScreen(
             OutlinedTextField(
                 value = aiModel,
                 onValueChange = { aiModel = it },
-                label = { Text("Model Name (e.g. gpt-4o-mini, llama3.2-vision)") },
+                label = { Text(tr("Model Name (e.g. gpt-4o-mini, llama3.2-vision)")) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             Button(onClick = { viewModel.setAiConfig(aiBaseUrl, aiApiKey, aiModel) }) {
-                Text("Save AI Provider Config")
+                Text(tr("Save AI Provider Config"))
             }
 
             Spacer(Modifier.height(24.dp))
@@ -813,7 +808,7 @@ private fun formatSettingsByteSize(bytes: Long): String = when {
 @Composable
 private fun SectionHeader(title: String) {
     Text(
-        text = title,
+        text = tr(title),
         style = MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.Bold,
         color = MaterialTheme.colorScheme.primary,
@@ -833,8 +828,8 @@ private fun SettingToggleRow(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(tr(title), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(tr(subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
@@ -850,7 +845,7 @@ private fun <T> SettingChipRow(
     onSelect: (T) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(label, style = MaterialTheme.typography.labelLarge)
+        Text(tr(label), style = MaterialTheme.typography.labelLarge)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             options.forEach { option ->
                 FilterChip(

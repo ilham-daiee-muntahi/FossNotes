@@ -553,6 +553,12 @@ class EditorViewModel @Inject constructor(
     fun setLaserMode(mode: LaserMode) = viewModelScope.launch { preferences.setLaserMode(mode) }
     fun setLaserColor(argb: Int) = viewModelScope.launch { preferences.setLaserColor(argb) }
     fun setLaserFadeSeconds(sec: Float) = viewModelScope.launch { preferences.setLaserFadeSeconds(sec) }
+    fun setPenDockPosition(edge: String, offsetFraction: Float) = viewModelScope.launch {
+        preferences.setPenDockPosition(edge, offsetFraction)
+    }
+    fun setPenDockExpanded(expanded: Boolean) = viewModelScope.launch {
+        preferences.setPenDockExpanded(expanded)
+    }
 
     fun showStatusMessage(msg: String) = _uiState.update { it.copy(statusMessage = msg) }
     fun dismissOcrModal() = _uiState.update { it.copy(ocrModalVisible = false, ocrModalLoading = false) }

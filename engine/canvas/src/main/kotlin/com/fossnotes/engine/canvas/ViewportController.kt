@@ -29,8 +29,15 @@ class ViewportController(
         private set
     var isUnbounded: Boolean = false
         private set
+    var isVerticalScroll: Boolean = false
+        private set
+    val isInfinite: Boolean
+        get() = isUnbounded || isVerticalScroll
     var freeMovingPage: Boolean = false
     var dragResistance: Float = 0.35f
+
+    private val effectiveMinZoom: Float
+        get() = if (isUnbounded) 0.1f else minZoom
 
     private var pages: List<PageModel> = emptyList()
     private val pageWorldFrames = LinkedHashMap<String, Rect2D>()
@@ -46,7 +53,9 @@ class ViewportController(
 
     fun setPages(newPages: List<PageModel>, unbounded: Boolean) {
         pages = newPages
-        isUnbounded = unbounded
+        val firstSpec = newPages.firstOrNull()?.paperSpec
+        isVerticalScroll = firstSpec?.isVerticalScroll == true
+        isUnbounded = (unbounded || firstSpec?.isUnbounded == true) && !isVerticalScroll
         recomputeLayout()
     }
 
@@ -63,7 +72,7 @@ class ViewportController(
             maxWorldWidth = 0f
             return
         }
-        if (isUnbounded) {
+        if (isInfinite) {
             val first = pages.first()
             val (w, h) = first.resolvedSizeWithMargins()
             pageWorldFrames[first.id] = Rect2D(0f, 0f, w, h)
@@ -97,6 +106,14 @@ class ViewportController(
             offsetY = (viewHeight - frame.height) * 0.5f
             return
         }
+        if (isVerticalScroll) {
+            val usableWidth = max(100f, viewWidth - horizontalPaddingPx * 2f)
+            zoom = (usableWidth / frame.width).coerceIn(effectiveMinZoom, maxZoom)
+            offsetX = (viewWidth - frame.width * zoom) * 0.5f
+            offsetY = 16f
+            clampOffsets()
+            return
+        }
         val usableWidth = max(100f, viewWidth - horizontalPaddingPx * 2f)
         val fitWidthZoom = usableWidth / frame.width
         val targetZoom = if (viewWidth > viewHeight && frame.height > frame.width) {
@@ -105,28 +122,41 @@ class ViewportController(
         } else {
             fitWidthZoom
         }
-        zoom = targetZoom.coerceIn(minZoom, maxZoom)
+        zoom = targetZoom.coerceIn(effectiveMinZoom, maxZoom)
         offsetX = (viewWidth - maxWorldWidth * zoom) * 0.5f
         offsetY = -frame.top * zoom + 16f
         clampOffsets()
     }
 
+    fun fitWorldBounds(bounds: Rect2D, paddingScreenPx: Float = 56f) {
+        if (viewWidth <= 0f || viewHeight <= 0f) return
+        val bw = bounds.width.coerceAtLeast(100f)
+        val bh = bounds.height.coerceAtLeast(100f)
+        val usableW = (viewWidth - paddingScreenPx * 2f).coerceAtLeast(120f)
+        val usableH = (viewHeight - paddingScreenPx * 2f).coerceAtLeast(120f)
+        val targetZoom = minOf(usableW / bw, usableH / bh).coerceIn(effectiveMinZoom, 1.5f)
+        zoom = targetZoom
+        offsetX = viewWidth * 0.5f - bounds.centerX * zoom
+        offsetY = viewHeight * 0.5f - bounds.centerY * zoom
+        clampOffsets()
+    }
+
     fun setCamera(newZoom: Float, newOffsetX: Float, newOffsetY: Float) {
-        zoom = newZoom.coerceIn(minZoom, maxZoom)
+        zoom = newZoom.coerceIn(effectiveMinZoom, maxZoom)
         offsetX = newOffsetX
         offsetY = newOffsetY
         clampOffsets()
     }
 
     fun panBy(dx: Float, dy: Float) {
-        val damp = if (freeMovingPage) (1f - dragResistance.coerceIn(0f, 0.85f) * 0.5f) else 1f
+        val damp = if (freeMovingPage && !isInfinite) (1f - dragResistance.coerceIn(0f, 0.85f) * 0.5f) else 1f
         offsetX += dx * damp
         offsetY += dy
         clampOffsets()
     }
 
     fun isAtBottomEdge(thresholdPx: Float = 24f): Boolean {
-        if (isUnbounded || pages.isEmpty()) return false
+        if (isInfinite || pages.isEmpty()) return false
         val contentH = totalWorldHeight * zoom
         val minY = viewHeight - contentH - pageGapPx
         return contentH <= viewHeight || offsetY <= minY + thresholdPx
@@ -135,7 +165,7 @@ class ViewportController(
     fun zoomAt(scaleFactor: Float, focusScreenX: Float, focusScreenY: Float) {
         if (!scaleFactor.isFinite() || scaleFactor <= 0f) return
         val oldZoom = zoom
-        val newZoom = (oldZoom * scaleFactor).coerceIn(minZoom, maxZoom)
+        val newZoom = (oldZoom * scaleFactor).coerceIn(effectiveMinZoom, maxZoom)
         if (newZoom == oldZoom) return
         val worldX = (focusScreenX - offsetX) / oldZoom
         val worldY = (focusScreenY - offsetY) / oldZoom
@@ -195,6 +225,11 @@ class ViewportController(
     fun findPageIdAtScreen(screenX: Float, screenY: Float): String? {
         if (isUnbounded) return pages.firstOrNull()?.id
         val world = screenToWorld(screenX, screenY)
+        if (isVerticalScroll) {
+            val first = pages.firstOrNull() ?: return null
+            val frame = pageWorldFrames[first.id] ?: return first.id
+            return if (world.x in (frame.left - 32f)..(frame.right + 32f) && world.y >= -32f) first.id else null
+        }
         for (page in pages) {
             val frame = pageWorldFrames[page.id] ?: continue
             if (frame.contains(world.x, world.y)) return page.id
@@ -204,7 +239,7 @@ class ViewportController(
 
     fun currentPageIndex(): Int {
         if (pages.isEmpty()) return 0
-        if (isUnbounded) return 0
+        if (isInfinite) return 0
         val centerWorldY = screenToWorld(viewWidth * 0.5f, viewHeight * 0.4f).y
         var bestIdx = 0
         var bestDist = Float.MAX_VALUE
@@ -222,7 +257,7 @@ class ViewportController(
 
     fun visiblePageIndices(): IntRange {
         if (pages.isEmpty()) return IntRange.EMPTY
-        if (isUnbounded) return 0..0
+        if (isInfinite) return 0..0
         val topWorld = -offsetY / zoom - 64f
         val bottomWorld = (viewHeight - offsetY) / zoom + 64f
         var first = -1
@@ -243,7 +278,7 @@ class ViewportController(
     private fun clampOffsets() {
         if (isUnbounded || pages.isEmpty()) return
         val contentW = maxWorldWidth * zoom
-        if (freeMovingPage) {
+        if (freeMovingPage && !isVerticalScroll) {
             val slackX = viewWidth * 0.45f
             offsetX = offsetX.coerceIn(viewWidth - contentW - slackX, slackX)
         } else {
@@ -254,6 +289,11 @@ class ViewportController(
                 val maxX = horizontalPaddingPx
                 offsetX.coerceIn(minX, maxX)
             }
+        }
+        if (isVerticalScroll) {
+            // Prevent scrolling above the top edge, allow unlimited downward scrolling
+            offsetY = offsetY.coerceAtMost(pageGapPx)
+            return
         }
         val contentH = totalWorldHeight * zoom
         offsetY = if (contentH <= viewHeight) {

@@ -182,6 +182,93 @@ class RenderNodePageCache(
         canvas.restore()
     }
 
+    /**
+     * Direct world-space rendering for 2D Infinite and Vertical Scroll canvases.
+     * Bypasses finite-dimension RenderNode clipping so strokes and rich elements at any
+     * coordinate (including negative X/Y or arbitrarily far down) render seamlessly.
+     */
+    fun drawInfinitePage(
+        canvas: Canvas,
+        page: PageModel,
+        strokes: List<RawStrokeData>,
+        richElements: PageRichElements = PageRichElements(),
+        visibleLayerIds: Set<String>,
+        layerOrder: List<String>,
+        screenOffsetX: Float,
+        screenOffsetY: Float,
+        currentZoom: Float,
+        visibleWorldRect: com.fossnotes.core.model.Rect2D,
+        isVerticalScroll: Boolean,
+        darkInvert: Boolean,
+        audioSyncOffsets: Map<String, Long>? = null,
+        audioPlayheadMs: Long = -1L,
+    ) {
+        val (pageW, _) = page.resolvedSizeWithMargins()
+        val cullRect = visibleWorldRect.expanded(240f)
+        canvas.save()
+        canvas.translate(screenOffsetX, screenOffsetY)
+        canvas.scale(currentZoom, currentZoom)
+
+        if (isVerticalScroll) {
+            // Subtle side borders for the infinite vertical strip
+            val stripTop = maxOf(0f, cullRect.top)
+            val stripBottom = maxOf(stripTop + 1f, cullRect.bottom)
+            PaperStylePainter.drawTiledPaperBackground(
+                canvas = canvas,
+                worldLeft = 0f,
+                worldTop = stripTop,
+                worldRight = pageW,
+                worldBottom = stripBottom,
+                theme = page.paperTheme,
+                darkInvert = darkInvert,
+                zoom = currentZoom,
+                isVerticalScroll = true,
+                verticalPageWidth = pageW,
+            )
+            val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (darkInvert) 0x554A5568 else 0x33000000
+                style = Paint.Style.STROKE
+                strokeWidth = (1.5f / currentZoom.coerceAtLeast(0.1f)).coerceIn(1f, 3f)
+            }
+            canvas.drawLine(0f, stripTop, 0f, stripBottom, edgePaint)
+            canvas.drawLine(pageW, stripTop, pageW, stripBottom, edgePaint)
+            if (stripTop <= 1f) {
+                canvas.drawLine(0f, 0f, pageW, 0f, edgePaint)
+            }
+        } else {
+            PaperStylePainter.drawTiledPaperBackground(
+                canvas = canvas,
+                worldLeft = cullRect.left,
+                worldTop = cullRect.top,
+                worldRight = cullRect.right,
+                worldBottom = cullRect.bottom,
+                theme = page.paperTheme,
+                darkInvert = darkInvert,
+                zoom = currentZoom,
+                isVerticalScroll = false,
+            )
+        }
+
+        RichElementPainter.drawAll(canvas, richElements, visibleLayerIds, darkInvert)
+
+        val visibleStrokes = if (strokes.size > 40) {
+            strokes.filter { it.computeWorldBounds().intersects(cullRect) }
+        } else {
+            strokes
+        }
+        drawStrokesList(
+            canvas = canvas,
+            strokes = visibleStrokes,
+            visibleLayerIds = visibleLayerIds,
+            layerOrder = layerOrder,
+            darkInvert = darkInvert,
+            audioSyncOffsets = audioSyncOffsets,
+            audioPlayheadMs = audioPlayheadMs,
+            canvasScale = currentZoom,
+        )
+        canvas.restore()
+    }
+
     fun drawPageDirect(
         canvas: Canvas,
         pageW: Float,
@@ -293,6 +380,20 @@ class RenderNodePageCache(
                 }
             }
 
+            val hasTransform = !raw.transform.isIdentity
+            if (DynamicStrokeRenderer.shouldRenderDynamically(raw)) {
+                if (hasTransform) {
+                    localMatrix.setValues(raw.transform.toMatrix9())
+                    canvas.save()
+                    canvas.concat(localMatrix)
+                }
+                DynamicStrokeRenderer.drawCommittedStroke(canvas, raw, effectiveColor)
+                if (hasTransform) {
+                    canvas.restore()
+                }
+                continue
+            }
+
             val renderables = if (useCache) {
                 val cached = strokeCache[raw.id]
                 val masksHash = raw.masks.hashCode()
@@ -310,7 +411,6 @@ class RenderNodePageCache(
             // Jetpack Ink's CanvasStrokeRenderer draws in the Canvas's current coordinate space and uses
             // strokeToScreenTransform only for shader derivatives / anti-aliasing, so we MUST concatenate
             // each stroke's DisplayTransform onto the Canvas before calling canvasRenderer.draw().
-            val hasTransform = !raw.transform.isIdentity
             if (hasTransform) {
                 localMatrix.setValues(raw.transform.toMatrix9())
                 canvas.save()

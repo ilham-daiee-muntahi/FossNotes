@@ -47,7 +47,11 @@ data class PaperSpec(
     val preciseWidth: Float? = null,
     val preciseHeight: Float? = null,
     val isUnbounded: Boolean = false,
+    val isVerticalScroll: Boolean = false,
 ) {
+    val isInfinite: Boolean
+        get() = isUnbounded || isVerticalScroll
+
     fun baseSize(): Pair<Float, Float> =
         (preciseWidth ?: width.toFloat()) to (preciseHeight ?: height.toFloat())
 
@@ -71,9 +75,20 @@ data class PaperSpec(
         val TABLET_16_10 = PaperSpec("tablet_16_10", "Tablet", "16:10", 1200, 1920)
         val SCREEN_16_9 = PaperSpec("screen_16_9", "Screen", "16:9", 1080, 1920)
         val SLIDE_4_3 = PaperSpec("slide_4_3", "Slide", "4:3", 1440, 1920)
-        val UNBOUNDED = PaperSpec("unbounded", "Infinite", "∞ × ∞", 1920, 1920, isUnbounded = true)
+        val UNBOUNDED = PaperSpec("unbounded", "Infinite 2D", "∞ × ∞", 1920, 1920, isUnbounded = true)
+        val VERTICAL_SCROLL = PaperSpec(
+            id = "vertical_scroll",
+            displayName = "Vertical Scroll",
+            subtitle = "A4 × ∞",
+            width = 1240,
+            height = 2400,
+            preciseWidth = 1240f,
+            preciseHeight = 2400f,
+            isUnbounded = false,
+            isVerticalScroll = true,
+        )
 
-        val ALL = listOf(A4, B5, LETTER, TABLET_16_10, SCREEN_16_9, SLIDE_4_3, UNBOUNDED)
+        val ALL = listOf(A4, B5, LETTER, TABLET_16_10, SCREEN_16_9, SLIDE_4_3, UNBOUNDED, VERTICAL_SCROLL)
     }
 }
 

@@ -1,4 +1,5 @@
 package com.fossnotes.feature.editor
+import com.fossnotes.core.designsystem.tr
 
 import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.BorderStroke
@@ -230,7 +231,7 @@ fun TextBoxFloatingBar(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("Edit Text & Handwriting") },
+                            text = { Text(tr("Edit Text & Handwriting")) },
                             leadingIcon = { Icon(Icons.Default.Edit, null) },
                             onClick = {
                                 showMoreMenu = false
@@ -266,7 +267,7 @@ fun TextBoxFloatingBar(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     // Fonts row
-                    Text("Fonts", fontSize = 12.sp, color = colors.textSecondary)
+                    Text(tr("Fonts"), fontSize = 12.sp, color = colors.textSecondary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         val fonts = listOf(
                             "sans-serif" to "Default Font",
@@ -277,7 +278,7 @@ fun TextBoxFloatingBar(
                             FilterChip(
                                 selected = item.fontFamily == fam,
                                 onClick = { onUpdate(item.copy(fontFamily = fam, modifiedAt = System.currentTimeMillis())) },
-                                label = { Text(label, fontSize = 11.sp) },
+                                label = { Text(tr(label), fontSize = 11.sp) },
                             )
                         }
                     }
@@ -377,7 +378,7 @@ fun TableFloatingBar(
                 shadowElevation = 4.dp,
             ) {
                 Text(
-                    text = "Move & select all · Drag top-left handle",
+                    text = tr("Move & select all · Drag top-left handle"),
                     fontSize = 11.sp,
                     color = Color.White,
                     fontWeight = FontWeight.Medium,
@@ -466,7 +467,7 @@ fun TableFloatingBar(
                     }
                     DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
                         DropdownMenuItem(
-                            text = { Text("Resize to Fit Content") },
+                            text = { Text(tr("Resize to Fit Content")) },
                             onClick = {
                                 showMoreMenu = false
                                 onResizeToFitContent()
@@ -536,7 +537,7 @@ fun TableFloatingBar(
                 modifier = Modifier.width(240.dp),
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Rows & Columns", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                    Text(tr("Rows & Columns"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
                     StepperControlRow(
                         label = "Rows",
                         valueText = "${table.rows}",
@@ -596,7 +597,7 @@ fun ImageFloatingBar(
                     modifier = Modifier.height(32.dp),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 ) {
-                    Text("Crop", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.accentBlue)
+                    Text(tr("Crop"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.accentBlue)
                 }
                 VerticalBarDivider()
             }
@@ -630,25 +631,25 @@ fun ImageFloatingBar(
                     containerColor = colors.surfacePopover,
                 ) {
                     DropdownMenuItem(
-                        text = { Text("Reset Aspect Ratio", color = colors.textPrimary) },
+                        text = { Text(tr("Reset Aspect Ratio"), color = colors.textPrimary) },
                         onClick = { showMoreMenu = false; onResetAspectRatio() },
                     )
                     DropdownMenuItem(
-                        text = { Text("Flip Horizontal", color = colors.textPrimary) },
+                        text = { Text(tr("Flip Horizontal"), color = colors.textPrimary) },
                         onClick = { showMoreMenu = false; onFlipHorizontal() },
                     )
                     DropdownMenuItem(
-                        text = { Text("Flip Vertical", color = colors.textPrimary) },
+                        text = { Text(tr("Flip Vertical"), color = colors.textPrimary) },
                         onClick = { showMoreMenu = false; onFlipVertical() },
                     )
                     HorizontalDivider(color = colors.popoverDivider)
                     DropdownMenuItem(
-                        text = { Text("Save as Sticker", color = colors.accentBlue) },
+                        text = { Text(tr("Save as Sticker"), color = colors.accentBlue) },
                         onClick = { showMoreMenu = false; onSaveAsSticker() },
                     )
                     if (image.filePath.isNotBlank()) {
                         DropdownMenuItem(
-                            text = { Text("Save to Album", color = colors.textPrimary) },
+                            text = { Text(tr("Save to Album"), color = colors.textPrimary) },
                             onClick = { showMoreMenu = false; onSaveToAlbum() },
                         )
                     }
@@ -726,7 +727,7 @@ fun LassoFloatingBar(
                     modifier = Modifier.height(30.dp),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                 ) {
-                    Text("Sticker", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = colors.accentBlue)
+                    Text(tr("Sticker"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = colors.accentBlue)
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
                     Icon(Icons.Default.Delete, "Delete", tint = Color(0xFFFF6B63), modifier = Modifier.size(17.dp))
@@ -736,7 +737,7 @@ fun LassoFloatingBar(
                     modifier = Modifier.height(30.dp),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                 ) {
-                    Text("Done", fontSize = 11.sp, color = colors.textSecondary)
+                    Text(tr("Done"), fontSize = 11.sp, color = colors.textSecondary)
                 }
             }
         }
@@ -809,17 +810,17 @@ fun LongPressPastePopup(
                 onClick = { onInsertTextBox(); onDismiss() },
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 modifier = Modifier.height(32.dp),
-            ) { Text("Text", fontSize = 12.sp, color = colors.textPrimary) }
+            ) { Text(tr("Text"), fontSize = 12.sp, color = colors.textPrimary) }
             TextButton(
                 onClick = { onInsertImage(); onDismiss() },
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 modifier = Modifier.height(32.dp),
-            ) { Text("Image", fontSize = 12.sp, color = colors.textPrimary) }
+            ) { Text(tr("Image"), fontSize = 12.sp, color = colors.textPrimary) }
             TextButton(
                 onClick = { onInsertSticker(); onDismiss() },
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 modifier = Modifier.height(32.dp),
-            ) { Text("Sticker", fontSize = 12.sp, color = colors.textPrimary) }
+            ) { Text(tr("Sticker"), fontSize = 12.sp, color = colors.textPrimary) }
         }
     }
 }
@@ -865,7 +866,7 @@ private fun StepperControlRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(label, fontSize = 13.sp, color = colors.textPrimary)
+        Text(tr(label), fontSize = 13.sp, color = colors.textPrimary)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -953,7 +954,7 @@ fun InteractiveTableDimensionPickerDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Select rows and columns", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                Text(tr("Select rows and columns"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
                 Text("$selectedRows × $selectedCols", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = colors.accentBlue)
             }
         },
@@ -963,7 +964,7 @@ fun InteractiveTableDimensionPickerDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Drag or tap across the grid to choose dimensions", fontSize = 12.sp, color = colors.textSecondary)
+                Text(tr("Drag or tap across the grid to choose dimensions"), fontSize = 12.sp, color = colors.textSecondary)
                 Box(
                     modifier = Modifier
                         .size(252.dp)
@@ -1013,7 +1014,7 @@ fun InteractiveTableDimensionPickerDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = colors.textSecondary) }
+            TextButton(onClick = onDismiss) { Text(tr("Cancel"), color = colors.textSecondary) }
         },
     )
 }
