@@ -133,6 +133,7 @@ class FossNotesCanvasView(
             image: ImageItem? = null,
         ) {}
         fun onInfinitePannedAwayChanged(pannedAway: Boolean) {}
+        fun onTryFollowPdfLink(pageId: String, pageX: Float, pageY: Float): Boolean = false
         fun onPdfZoomTileNeeded(
             page: PageModel,
             normLeft: Float,
@@ -1968,18 +1969,33 @@ class FossNotesCanvasView(
         if (!readingModeEnabled) redo()
     }
 
-    override fun onSingleTap(screenX: Float, screenY: Float) {
-        val pageId = viewport.findPageIdAtScreen(screenX, screenY) ?: return
-        val pagePt = viewport.screenToPage(pageId, screenX, screenY) ?: return
+    fun pageToScreen(pageId: String, pageX: Float, pageY: Float): Point2D? {
+        val transform = viewport.pageToScreenTransform(pageId) ?: return null
+        return transform.mapPoint(pageX, pageY)
+    }
+
+    fun screenToPage(pageId: String, screenX: Float, screenY: Float): Point2D? =
+        viewport.screenToPage(pageId, screenX, screenY)
+
+    override fun onSingleTap(screenX: Float, screenY: Float): Boolean {
+        val pageId = viewport.findPageIdAtScreen(screenX, screenY) ?: return false
+        val pagePt = viewport.screenToPage(pageId, screenX, screenY) ?: return false
         val effectiveTool = if (readingModeEnabled) ToolKind.STUDY_TAPE else ToolKind.HAND
-        tryHandleElementTap(pageId, pagePt, effectiveTool)
+        if (tryHandleElementTap(pageId, pagePt, effectiveTool)) return true
+        return callbacks?.onTryFollowPdfLink(pageId, pagePt.x, pagePt.y) == true
+    }
+
+    override fun onDoubleTap(screenX: Float, screenY: Float) {
+        viewport.toggleDoubleTapFitWidth(screenX, screenY)
+        dryView.invalidate()
+        overlayView.invalidate()
+        notifyViewportChanged()
     }
 
     override fun onLongPress(screenX: Float, screenY: Float) {
-        if (readingModeEnabled) return
         val pageId = viewport.findPageIdAtScreen(screenX, screenY) ?: return
         val pagePt = viewport.screenToPage(pageId, screenX, screenY) ?: return
-        if (activeTool == ToolKind.SHAPE) {
+        if (!readingModeEnabled && activeTool == ToolKind.SHAPE) {
             val rich = richByPage[pageId]
             if (rich != null) {
                 val hitShape = rich.shapes.asReversed().firstOrNull { sh ->

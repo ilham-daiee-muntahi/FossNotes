@@ -342,6 +342,43 @@ enum class AppDisplayTheme(val displayName: String) {
 }
 
 @Serializable
+enum class LibrarySortBy(val displayName: String, val shortLabel: String) {
+    MODIFIED_DESC("Date Modified (Newest)", "Modified ↓"),
+    MODIFIED_ASC("Date Modified (Oldest)", "Modified ↑"),
+    CREATED_DESC("Date Created (Newest)", "Created ↓"),
+    CREATED_ASC("Date Created (Oldest)", "Created ↑"),
+    NAME_ASC("Name (A–Z)", "Name A–Z"),
+    NAME_DESC("Name (Z–A)", "Name Z–A"),
+    PAGES_DESC("Pages (Most)", "Pages ↓"),
+    PAGES_ASC("Pages (Fewest)", "Pages ↑"),
+    TYPE_PDF_FIRST("Type (PDFs First)", "PDFs First"),
+    TYPE_NOTE_FIRST("Type (Notes First)", "Notes First");
+
+    fun sortNotes(notes: List<NoteMeta>): List<NoteMeta> = when (this) {
+        MODIFIED_DESC -> notes.sortedWith(compareByDescending<NoteMeta> { it.modifiedAt }.thenBy { it.title.lowercase() })
+        MODIFIED_ASC -> notes.sortedWith(compareBy<NoteMeta> { it.modifiedAt }.thenBy { it.title.lowercase() })
+        CREATED_DESC -> notes.sortedWith(compareByDescending<NoteMeta> { it.createdAt }.thenBy { it.title.lowercase() })
+        CREATED_ASC -> notes.sortedWith(compareBy<NoteMeta> { it.createdAt }.thenBy { it.title.lowercase() })
+        NAME_ASC -> notes.sortedWith(compareBy<NoteMeta> { it.title.lowercase() }.thenByDescending { it.modifiedAt })
+        NAME_DESC -> notes.sortedWith(compareByDescending<NoteMeta> { it.title.lowercase() }.thenByDescending { it.modifiedAt })
+        PAGES_DESC -> notes.sortedWith(compareByDescending<NoteMeta> { it.totalPagesCount }.thenBy { it.title.lowercase() })
+        PAGES_ASC -> notes.sortedWith(compareBy<NoteMeta> { it.totalPagesCount }.thenBy { it.title.lowercase() })
+        TYPE_PDF_FIRST -> notes.sortedWith(compareByDescending<NoteMeta> { it.isPdfDocument }.thenByDescending { it.modifiedAt })
+        TYPE_NOTE_FIRST -> notes.sortedWith(compareBy<NoteMeta> { it.isPdfDocument }.thenByDescending { it.modifiedAt })
+    }
+
+    fun sortFolders(folders: List<Folder>): List<Folder> = when (this) {
+        MODIFIED_DESC -> folders.sortedWith(compareByDescending<Folder> { it.modifiedAt }.thenBy { it.title.lowercase() })
+        MODIFIED_ASC -> folders.sortedWith(compareBy<Folder> { it.modifiedAt }.thenBy { it.title.lowercase() })
+        CREATED_DESC -> folders.sortedWith(compareByDescending<Folder> { it.createdAt }.thenBy { it.title.lowercase() })
+        CREATED_ASC -> folders.sortedWith(compareBy<Folder> { it.createdAt }.thenBy { it.title.lowercase() })
+        NAME_ASC, TYPE_PDF_FIRST, TYPE_NOTE_FIRST, PAGES_DESC, PAGES_ASC ->
+            folders.sortedWith(compareBy<Folder> { it.title.lowercase() }.thenByDescending { it.modifiedAt })
+        NAME_DESC -> folders.sortedWith(compareByDescending<Folder> { it.title.lowercase() }.thenByDescending { it.modifiedAt })
+    }
+}
+
+@Serializable
 enum class CloudSyncStatus(val displayName: String) {
     IDLE("Ready"),
     SYNCING("Syncing…"),
@@ -417,3 +454,171 @@ object PageClipboardStore {
 
     fun hasPages(): Boolean = sourceNoteId != null && copiedPageIds.isNotEmpty()
 }
+
+/**
+ * Normalized [0..1] word bounding box inside an upright PDF page rect (independent of zoom & margins).
+ */
+@Serializable
+data class PdfWordBox(
+    val index: Int,
+    val lineIndex: Int,
+    val text: String,
+    val normLeft: Float,
+    val normTop: Float,
+    val normRight: Float,
+    val normBottom: Float,
+) {
+    val normCenterX: Float get() = (normLeft + normRight) * 0.5f
+    val normCenterY: Float get() = (normTop + normBottom) * 0.5f
+
+    fun containsExpanded(nx: Float, ny: Float, padX: Float = 0.015f, padY: Float = 0.012f): Boolean =
+        nx >= normLeft - padX && nx <= normRight + padX && ny >= normTop - padY && ny <= normBottom + padY
+}
+
+/**
+ * Normalized [0..1] clickable internal PDF link region pointing to a 0-based PDF page index.
+ */
+@Serializable
+data class PdfInternalLink(
+    val normLeft: Float,
+    val normTop: Float,
+    val normRight: Float,
+    val normBottom: Float,
+    val targetPageIndex: Int,
+) {
+    fun containsExpanded(nx: Float, ny: Float, pad: Float = 0.012f): Boolean =
+        nx >= normLeft - pad && nx <= normRight + pad && ny >= normTop - pad && ny <= normBottom + pad
+}
+
+data class PdfPageGeometry(
+    val words: List<PdfWordBox> = emptyList(),
+    val internalLinks: List<PdfInternalLink> = emptyList(),
+)
+
+/**
+ * Active user text selection over a PDF page with helpers for merged line rects,
+ * full line/sentence expansion, and nearest-word handle dragging.
+ */
+data class ActivePdfTextSelection(
+    val pageId: String,
+    val words: List<PdfWordBox>,
+    val startIndex: Int,
+    val endIndex: Int,
+    val isSecondaryPane: Boolean = false,
+) {
+    val minIndex: Int get() = minOf(startIndex, endIndex).coerceIn(0, (words.size - 1).coerceAtLeast(0))
+    val maxIndex: Int get() = maxOf(startIndex, endIndex).coerceIn(0, (words.size - 1).coerceAtLeast(0))
+
+    val selectedWords: List<PdfWordBox>
+        get() = if (words.isEmpty()) emptyList() else words.subList(minIndex, maxIndex + 1)
+
+    fun selectedText(): String {
+        val list = selectedWords
+        if (list.isEmpty()) return ""
+        val sb = StringBuilder()
+        var prevLine = list.first().lineIndex
+        list.forEachIndexed { idx, w ->
+            if (idx > 0) {
+                sb.append(if (w.lineIndex != prevLine) "\n" else " ")
+            }
+            sb.append(w.text)
+            prevLine = w.lineIndex
+        }
+        return sb.toString().trim()
+    }
+
+    /** Merges adjacent selected words on the same line into clean continuous normalized highlight rectangles. */
+    fun mergedLineRectsNormalized(): List<Rect2D> {
+        val list = selectedWords
+        if (list.isEmpty()) return emptyList()
+        val result = ArrayList<Rect2D>()
+        var curLine = list.first().lineIndex
+        var left = list.first().normLeft
+        var top = list.first().normTop
+        var right = list.first().normRight
+        var bottom = list.first().normBottom
+        for (i in 1 until list.size) {
+            val w = list[i]
+            if (w.lineIndex == curLine) {
+                if (w.normLeft < left) left = w.normLeft
+                if (w.normTop < top) top = w.normTop
+                if (w.normRight > right) right = w.normRight
+                if (w.normBottom > bottom) bottom = w.normBottom
+            } else {
+                result.add(Rect2D(left, top, right, bottom))
+                curLine = w.lineIndex
+                left = w.normLeft
+                top = w.normTop
+                right = w.normRight
+                bottom = w.normBottom
+            }
+        }
+        result.add(Rect2D(left, top, right, bottom))
+        return result
+    }
+
+    /** Expands selection to cover the entire visual line(s) spanned by the current selection. */
+    fun expandedToLine(): ActivePdfTextSelection {
+        if (words.isEmpty()) return this
+        val startLine = words[minIndex].lineIndex
+        val endLine = words[maxIndex].lineIndex
+        var s = minIndex
+        while (s > 0 && words[s - 1].lineIndex == startLine) s--
+        var e = maxIndex
+        while (e < words.lastIndex && words[e + 1].lineIndex == endLine) e++
+        return copy(startIndex = s, endIndex = e)
+    }
+
+    /** Expands selection to the enclosing sentence (delimited by '.', '!', '?', or '।'). */
+    fun expandedToSentence(): ActivePdfTextSelection {
+        if (words.isEmpty()) return this
+        fun endsSentence(txt: String): Boolean {
+            val trimmed = txt.trimEnd('"', '\'', ')', ']', '”', '’')
+            return trimmed.endsWith(".") || trimmed.endsWith("!") || trimmed.endsWith("?") || trimmed.endsWith("।")
+        }
+        var s = minIndex
+        while (s > 0 && !endsSentence(words[s - 1].text)) s--
+        var e = maxIndex
+        while (e < words.lastIndex && !endsSentence(words[e].text)) e++
+        return copy(startIndex = s, endIndex = e)
+    }
+
+    companion object {
+        fun findHitWordIndex(words: List<PdfWordBox>, normX: Float, normY: Float): Int {
+            if (words.isEmpty()) return -1
+            // Exact or slightly padded hit first
+            val exact = words.indexOfFirst { it.containsExpanded(normX, normY, padX = 0.012f, padY = 0.010f) }
+            if (exact >= 0) return exact
+            // Slightly looser hit (helpful for finger taps)
+            val loose = words.indexOfFirst { it.containsExpanded(normX, normY, padX = 0.025f, padY = 0.018f) }
+            return loose
+        }
+
+        fun findNearestWordIndex(words: List<PdfWordBox>, normX: Float, normY: Float): Int {
+            if (words.isEmpty()) return -1
+            var bestIdx = 0
+            var bestScore = Float.MAX_VALUE
+            for (i in words.indices) {
+                val w = words[i]
+                val dx = when {
+                    normX < w.normLeft -> w.normLeft - normX
+                    normX > w.normRight -> normX - w.normRight
+                    else -> 0f
+                }
+                val dy = when {
+                    normY < w.normTop -> w.normTop - normY
+                    normY > w.normBottom -> normY - w.normBottom
+                    else -> 0f
+                }
+                // Weight vertical line distance heavier than horizontal so dragging along a line stays locked to that line
+                val score = dx * dx + (dy * 3.5f) * (dy * 3.5f)
+                if (score < bestScore) {
+                    bestScore = score
+                    bestIdx = i
+                }
+            }
+            return bestIdx
+        }
+    }
+}
+

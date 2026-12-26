@@ -20,8 +20,6 @@ import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
@@ -55,6 +53,7 @@ class GoogleDriveOAuthManager @Inject constructor(
         const val ANDROID_REDIRECT_URI = "com.fossnotes.app:/oauth2redirect"
         const val AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
         const val TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
+        const val REVOKE_ENDPOINT = "https://oauth2.googleapis.com/revoke"
         const val DRIVE_SCOPES =
             "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email"
     }
@@ -71,7 +70,9 @@ class GoogleDriveOAuthManager @Inject constructor(
     private val json = Json { ignoreUnknownKeys = true }
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
         .build()
 
     private val _authState = MutableStateFlow(GoogleOAuthFlowState())
@@ -122,7 +123,7 @@ class GoogleDriveOAuthManager @Inject constructor(
         val redirectUri = if (redirectMode == REDIRECT_MODE_ANDROID_URI) {
             ANDROID_REDIRECT_URI
         } else {
-            val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).apply {
+            val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).apply {
                 soTimeout = 300_000 // 5 minutes
             }
             loopbackServer = server
@@ -161,7 +162,7 @@ class GoogleDriveOAuthManager @Inject constructor(
 
     /** Handles `com.fossnotes.app:/oauth2redirect?code=...&state=...` delivered to MainActivity. */
     fun handleRedirectUri(uri: Uri, onSignInSuccess: (() -> Unit)? = null): Boolean {
-        if (uri.scheme != "com.fossnotes.app") return false
+        if (uri.scheme != "com.fossnotes.app" || uri.path != "/oauth2redirect") return false
         val code = uri.getQueryParameter("code")
         val state = uri.getQueryParameter("state")
         val error = uri.getQueryParameter("error")
@@ -171,35 +172,76 @@ class GoogleDriveOAuthManager @Inject constructor(
         return true
     }
 
+    private fun readBoundedRequestLine(input: java.io.InputStream, maxBytes: Int = 8_192): String {
+        val sb = StringBuilder()
+        var count = 0
+        while (count < maxBytes) {
+            val b = input.read()
+            if (b == -1 || b == '\n'.code) break
+            if (b != '\r'.code) sb.append(b.toChar())
+            count++
+        }
+        return sb.toString()
+    }
+
+    private fun constantTimeEquals(a: String?, b: String?): Boolean {
+        if (a == null || b == null) return false
+        return MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+    }
+
     private fun startLoopbackListener(server: ServerSocket, onSignInSuccess: (() -> Unit)?) {
         loopbackJob = scope.launch {
             try {
-                server.accept().use { socket ->
-                    socket.soTimeout = 10_000
-                    val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
-                    val requestLine = reader.readLine().orEmpty()
-                    val pathAndQuery = requestLine.split(" ").getOrNull(1).orEmpty()
-                    val parsed = Uri.parse("http://127.0.0.1$pathAndQuery")
-                    val code = parsed.getQueryParameter("code")
-                    val state = parsed.getQueryParameter("state")
-                    val error = parsed.getQueryParameter("error")
+                // Loop up to 8 connections so auxiliary browser requests (/favicon.ico) never abort the OAuth flow
+                var attempts = 0
+                var completed = false
+                while (!completed && attempts < 8 && pendingSession != null) {
+                    attempts++
+                    server.accept().use { socket ->
+                        socket.soTimeout = 10_000
+                        val requestLine = readBoundedRequestLine(socket.getInputStream())
+                        val pathAndQuery = requestLine.split(" ").getOrNull(1).orEmpty()
+                        val parsed = Uri.parse("http://127.0.0.1$pathAndQuery")
+                        val reqPath = parsed.path.orEmpty()
+                        if (reqPath == "/favicon.ico") {
+                            val notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            socket.getOutputStream().write(notFound.toByteArray(Charsets.UTF_8))
+                            socket.getOutputStream().flush()
+                            return@use
+                        }
+                        val code = parsed.getQueryParameter("code")
+                        val state = parsed.getQueryParameter("state")
+                        val error = parsed.getQueryParameter("error")
+                        val session = pendingSession
+                        val validState = session != null && constantTimeEquals(state, session.state)
 
-                    val html = if (error.isNullOrBlank() && !code.isNullOrBlank()) {
-                        """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FossNotes</title></head><body style="font-family:sans-serif;background:#16171a;color:#eef1f6;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center;padding:24px;"><div><h2 style="color:#3E7BFA;">Google Drive Connected</h2><p>You can close this tab and return to <b>FossNotes</b>.</p></div></body></html>"""
-                    } else {
-                        """<!DOCTYPE html><html><head><meta charset="utf-8"><title>FossNotes</title></head><body style="font-family:sans-serif;background:#16171a;color:#eef1f6;text-align:center;padding:40px;"><h2 style="color:#EF5350;">Sign-in Cancelled</h2><p>${error ?: "No authorization code received."}</p></body></html>"""
+                        // Never reflect untrusted query strings into HTML (prevents reflected XSS)
+                        val html = when {
+                            validState && error.isNullOrBlank() && !code.isNullOrBlank() ->
+                                """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FossNotes</title></head><body style="font-family:sans-serif;background:#16171a;color:#eef1f6;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center;padding:24px;"><div><h2 style="color:#3E7BFA;">Sign-in Received</h2><p>Completing sign-in in <b>FossNotes</b>. You can close this tab.</p></div></body></html>"""
+                            !validState ->
+                                """<!DOCTYPE html><html><head><meta charset="utf-8"><title>FossNotes</title></head><body style="font-family:sans-serif;background:#16171a;color:#eef1f6;text-align:center;padding:40px;"><h2 style="color:#EF5350;">Invalid Session</h2><p>Please return to FossNotes and start sign-in again.</p></body></html>"""
+                            else ->
+                                """<!DOCTYPE html><html><head><meta charset="utf-8"><title>FossNotes</title></head><body style="font-family:sans-serif;background:#16171a;color:#eef1f6;text-align:center;padding:40px;"><h2 style="color:#EF5350;">Sign-in Cancelled</h2><p>Authorization was not completed. Please return to FossNotes.</p></body></html>"""
+                        }
+                        val htmlBytes = html.toByteArray(Charsets.UTF_8)
+                        val httpResp = "HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: text/html; charset=UTF-8\r\n" +
+                            "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\n" +
+                            "X-Content-Type-Options: nosniff\r\n" +
+                            "Cache-Control: no-store\r\n" +
+                            "Content-Length: ${htmlBytes.size}\r\n" +
+                            "Connection: close\r\n\r\n"
+                        socket.getOutputStream().apply {
+                            write(httpResp.toByteArray(Charsets.UTF_8))
+                            write(htmlBytes)
+                            flush()
+                        }
+                        if (validState) {
+                            completeAuthorizationCallback(code, state, error, onSignInSuccess)
+                            completed = true
+                        }
                     }
-                    val htmlBytes = html.toByteArray(Charsets.UTF_8)
-                    val httpResp = "HTTP/1.1 200 OK\r\n" +
-                        "Content-Type: text/html; charset=UTF-8\r\n" +
-                        "Content-Length: ${htmlBytes.size}\r\n" +
-                        "Connection: close\r\n\r\n"
-                    socket.getOutputStream().apply {
-                        write(httpResp.toByteArray(Charsets.UTF_8))
-                        write(htmlBytes)
-                        flush()
-                    }
-                    completeAuthorizationCallback(code, state, error, onSignInSuccess)
                 }
             } catch (_: SocketTimeoutException) {
                 _authState.value = GoogleOAuthFlowState(
@@ -227,17 +269,22 @@ class GoogleDriveOAuthManager @Inject constructor(
         onSignInSuccess: (() -> Unit)?,
     ) {
         val session = pendingSession
+        if (session == null) {
+            _authState.value = GoogleOAuthFlowState(inProgress = false, errorText = "No active Google sign-in session")
+            return
+        }
+        // Verify CSRF state in constant time BEFORE consuming pendingSession (prevents pre-auth DoS)
+        if (!constantTimeEquals(state, session.state)) {
+            _authState.value = GoogleOAuthFlowState(inProgress = false, errorText = "OAuth state mismatch; please retry")
+            return
+        }
         pendingSession = null
         if (!error.isNullOrBlank()) {
-            _authState.value = GoogleOAuthFlowState(inProgress = false, errorText = "Google sign-in denied: $error")
+            _authState.value = GoogleOAuthFlowState(inProgress = false, errorText = "Google sign-in denied: ${error.take(64)}")
             return
         }
-        if (session == null || code.isNullOrBlank()) {
+        if (code.isNullOrBlank()) {
             _authState.value = GoogleOAuthFlowState(inProgress = false, errorText = "Missing OAuth authorization code")
-            return
-        }
-        if (state != session.state) {
-            _authState.value = GoogleOAuthFlowState(inProgress = false, errorText = "OAuth state mismatch; please retry")
             return
         }
 
@@ -389,6 +436,20 @@ class GoogleDriveOAuthManager @Inject constructor(
 
     suspend fun signOut() {
         cancelActiveSignIn()
+        val settings = runCatching { preferences.settingsFlow.first() }.getOrNull()
+        val tokenToRevoke = settings?.googleRefreshToken?.takeIf { it.isNotBlank() }
+            ?: settings?.googleAccessToken?.takeIf { it.isNotBlank() }
+        if (tokenToRevoke != null) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val req = Request.Builder()
+                        .url(REVOKE_ENDPOINT)
+                        .post(FormBody.Builder().add("token", tokenToRevoke).build())
+                        .build()
+                    httpClient.newCall(req).execute().close()
+                }
+            }
+        }
         preferences.clearGoogleOAuthSession()
     }
 

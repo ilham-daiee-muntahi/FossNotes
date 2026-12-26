@@ -13,6 +13,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +38,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -128,6 +130,7 @@ import com.fossnotes.core.designsystem.NoteinTheme
 import com.fossnotes.core.model.Folder
 import com.fossnotes.core.model.Label
 import com.fossnotes.core.model.LibraryItemTypeFilter
+import com.fossnotes.core.model.LibrarySortBy
 import com.fossnotes.core.model.NoteMeta
 import com.fossnotes.core.model.PaperOrientation
 import com.fossnotes.core.model.PaperSpec
@@ -164,6 +167,8 @@ fun BookshelfScreen(
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showNewLabelDialog by remember { mutableStateOf(false) }
     var showSearchField by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var showSubSortMenu by remember { mutableStateOf(false) }
     var showTopMoreMenu by remember { mutableStateOf(false) }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedNoteIds by remember { mutableStateOf(setOf<String>()) }
@@ -210,21 +215,17 @@ fun BookshelfScreen(
         }
     }
 
-    fun openNoteWithLockCheck(note: NoteMeta) {
-        if (!note.isLocked) {
-            onFossNotes(note.id)
-            return
-        }
+    fun authenticateForLockedAction(title: String, subtitle: String, onAllowed: () -> Unit) {
         val activity = context as? FragmentActivity
         if (activity == null) {
-            viewModel.showMessage("Authentication unavailable — locked note cannot be opened")
+            viewModel.showMessage("Authentication unavailable — locked note cannot be accessed")
             return
         }
         val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
         val canAuth = BiometricManager.from(activity).canAuthenticate(authenticators)
         if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
-            // Bug #9 fix: NEVER fall through and open a locked note when biometrics/PIN are unavailable
-            viewModel.showMessage("Set up a device screen lock (PIN/Biometric) to unlock \"${note.title}\"")
+            // NEVER fall through and allow access to a locked note when biometrics/PIN are unavailable
+            viewModel.showMessage("Set up a device screen lock (PIN/Biometric) to access locked notes")
             return
         }
         val prompt = BiometricPrompt(
@@ -232,16 +233,30 @@ fun BookshelfScreen(
             ContextCompat.getMainExecutor(activity),
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    onFossNotes(note.id)
+                    onAllowed()
                 }
             },
         )
         val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Unlock \"${note.title}\"")
-            .setSubtitle("Authenticate to open locked note")
+            .setTitle(title)
+            .setSubtitle(subtitle)
             .setAllowedAuthenticators(authenticators)
             .build()
         prompt.authenticate(info)
+    }
+
+    fun withNoteLockAuth(note: NoteMeta, subtitle: String, onAllowed: () -> Unit) {
+        if (!note.isLocked) {
+            onAllowed()
+        } else {
+            authenticateForLockedAction("Unlock \"${note.title}\"", subtitle, onAllowed)
+        }
+    }
+
+    fun openNoteWithLockCheck(note: NoteMeta) {
+        withNoteLockAuth(note, "Authenticate to open locked note") {
+            onFossNotes(note.id)
+        }
     }
 
     fun toggleSelection(noteId: String) {
@@ -611,7 +626,7 @@ fun BookshelfScreen(
                         Spacer(Modifier.weight(1f))
                     }
 
-                    // Right action icons: Cloud, Search, Direct Grid/List Toggle, Settings, Multi-Select, More
+                    // Right action icons: Cloud, Search, Sort By, Grid/List Toggle, Settings, Multi-Select, More
                     IconButton(
                         onClick = {
                             if (state.settings.isCloudSyncReady) {
@@ -621,20 +636,20 @@ fun BookshelfScreen(
                                 onOpenSettings()
                             }
                         },
-                        modifier = Modifier.size(38.dp),
+                        modifier = Modifier.size(34.dp),
                     ) {
                         if (state.syncState.isSyncing) {
                             CircularProgressIndicator(
                                 strokeWidth = 2.dp,
                                 color = colors.accentBlue,
-                                modifier = Modifier.size(17.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                         } else {
                             Icon(
                                 imageVector = LucideIcons.Cloud,
                                 contentDescription = "Cloud Sync",
                                 tint = if (state.settings.isCloudSyncReady) colors.accentBlue else colors.iconPrimary,
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(19.dp),
                             )
                         }
                     }
@@ -643,35 +658,57 @@ fun BookshelfScreen(
                             showSearchField = !showSearchField
                             if (!showSearchField) viewModel.updateSearchQuery("")
                         },
-                        modifier = Modifier.size(38.dp),
+                        modifier = Modifier.size(34.dp),
                     ) {
                         Icon(
                             imageVector = LucideIcons.Search,
                             contentDescription = "Search",
                             tint = if (showSearchField) colors.accentBlue else colors.iconPrimary,
-                            modifier = Modifier.size(19.dp),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { showSortMenu = true },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                imageVector = LucideIcons.ArrowUpDown,
+                                contentDescription = tr("Sort by"),
+                                tint = if (state.settings.librarySortBy != LibrarySortBy.MODIFIED_DESC) colors.accentBlue else colors.iconPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        LibrarySortDropdownMenu(
+                            expanded = showSortMenu,
+                            currentSort = state.settings.librarySortBy,
+                            onSelect = { sort ->
+                                showSortMenu = false
+                                viewModel.setSortBy(sort)
+                            },
+                            onDismiss = { showSortMenu = false },
                         )
                     }
                     IconButton(
                         onClick = { viewModel.toggleGridMode() },
-                        modifier = Modifier.size(38.dp),
+                        modifier = Modifier.size(34.dp),
                     ) {
                         Icon(
                             imageVector = if (state.isGridMode) LucideIcons.List else LucideIcons.LayoutGrid,
                             contentDescription = if (state.isGridMode) "Switch to List View" else "Switch to Grid View",
                             tint = colors.iconPrimary,
-                            modifier = Modifier.size(19.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                     IconButton(
                         onClick = onOpenSettings,
-                        modifier = Modifier.size(38.dp),
+                        modifier = Modifier.size(34.dp),
                     ) {
                         Icon(
                             imageVector = LucideIcons.Settings,
                             contentDescription = "Settings",
                             tint = colors.iconPrimary,
-                            modifier = Modifier.size(19.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                     IconButton(
@@ -679,25 +716,25 @@ fun BookshelfScreen(
                             selectionMode = !selectionMode
                             if (!selectionMode) selectedNoteIds = emptySet()
                         },
-                        modifier = Modifier.size(38.dp),
+                        modifier = Modifier.size(34.dp),
                     ) {
                         Icon(
                             imageVector = LucideIcons.CircleCheck,
                             contentDescription = "Select",
                             tint = if (selectionMode) colors.accentBlue else colors.iconPrimary,
-                            modifier = Modifier.size(19.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                     Box {
                         IconButton(
                             onClick = { showTopMoreMenu = true },
-                            modifier = Modifier.size(38.dp),
+                            modifier = Modifier.size(34.dp),
                         ) {
                             Icon(
                                 imageVector = LucideIcons.Ellipsis,
                                 contentDescription = "More",
                                 tint = colors.iconPrimary,
-                                modifier = Modifier.size(19.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                         DropdownMenu(
@@ -780,6 +817,7 @@ fun BookshelfScreen(
                         }
                         Spacer(Modifier.weight(1f))
                         if (selectedNoteIds.isNotEmpty()) {
+                            val hasLockedSelected = visibleNotes.any { it.id in selectedNoteIds && it.isLocked }
                             if (state.section == LibrarySection.TRASH) {
                                 IconButton(onClick = {
                                     viewModel.batchRestoreNotes(selectedNoteIds)
@@ -789,9 +827,17 @@ fun BookshelfScreen(
                                     Icon(Icons.Default.RestoreFromTrash, "Restore", tint = colors.iconPrimary)
                                 }
                                 IconButton(onClick = {
-                                    viewModel.batchDeleteNotesForever(selectedNoteIds)
-                                    selectedNoteIds = emptySet()
-                                    selectionMode = false
+                                    val ids = selectedNoteIds
+                                    val runDelete = {
+                                        viewModel.batchDeleteNotesForever(ids)
+                                        selectedNoteIds = emptySet()
+                                        selectionMode = false
+                                    }
+                                    if (hasLockedSelected) {
+                                        authenticateForLockedAction("Delete Locked Notes", "Authenticate to permanently delete locked notes", runDelete)
+                                    } else {
+                                        runDelete()
+                                    }
                                 }) {
                                     Icon(Icons.Default.Delete, "Delete Forever", tint = Color(0xFFFF6B6B))
                                 }
@@ -807,9 +853,17 @@ fun BookshelfScreen(
                                     Icon(Icons.Default.Folder, "Move", tint = colors.iconPrimary, modifier = Modifier.size(20.dp))
                                 }
                                 IconButton(onClick = {
-                                    viewModel.batchMoveNotesToTrash(selectedNoteIds)
-                                    selectedNoteIds = emptySet()
-                                    selectionMode = false
+                                    val ids = selectedNoteIds
+                                    val runTrash = {
+                                        viewModel.batchMoveNotesToTrash(ids)
+                                        selectedNoteIds = emptySet()
+                                        selectionMode = false
+                                    }
+                                    if (hasLockedSelected) {
+                                        authenticateForLockedAction("Trash Locked Notes", "Authenticate to move locked notes to Trash", runTrash)
+                                    } else {
+                                        runTrash()
+                                    }
                                 }) {
                                     Icon(NoteinIcons.Trash, "Trash", tint = Color(0xFFFF6B6B), modifier = Modifier.size(20.dp))
                                 }
@@ -933,38 +987,99 @@ fun BookshelfScreen(
                     }
                 }
 
-                // Breadcrumb row when nested inside folders
-                if (state.folderStack.isNotEmpty()) {
+                val folders = state.filteredFolders
+                val notes = state.filteredNotes
+
+                // Sub-header row: Folder breadcrumbs (or item count) on left + compact Sort By pill on right
+                if (state.section != LibrarySection.TRASH || trashTab == 0) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = tr("Home"),
-                            fontSize = 13.sp,
-                            color = colors.accentBlue,
-                            modifier = Modifier
-                                .clickable { viewModel.popToFolder(-1) }
-                                .padding(vertical = 4.dp),
-                        )
-                        state.folderStack.forEachIndexed { idx, folder ->
-                            Text(" / ", fontSize = 13.sp, color = colors.textMuted)
-                            Text(
-                                text = folder.title,
-                                fontSize = 13.sp,
-                                color = if (idx == state.folderStack.lastIndex) colors.textPrimary else colors.accentBlue,
+                        if (state.folderStack.isNotEmpty()) {
+                            Row(
                                 modifier = Modifier
-                                    .clickable { viewModel.popToFolder(idx) }
-                                    .padding(vertical = 4.dp),
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = tr("Home"),
+                                    fontSize = 13.sp,
+                                    color = colors.accentBlue,
+                                    modifier = Modifier
+                                        .clickable { viewModel.popToFolder(-1) }
+                                        .padding(vertical = 4.dp),
+                                )
+                                state.folderStack.forEachIndexed { idx, folder ->
+                                    Text(" / ", fontSize = 13.sp, color = colors.textMuted)
+                                    Text(
+                                        text = folder.title,
+                                        fontSize = 13.sp,
+                                        color = if (idx == state.folderStack.lastIndex) colors.textPrimary else colors.accentBlue,
+                                        modifier = Modifier
+                                            .clickable { viewModel.popToFolder(idx) }
+                                            .padding(vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            val totalCount = folders.size + notes.size
+                            Text(
+                                text = "$totalCount ${tr(if (totalCount == 1) "item" else "items")}",
+                                fontSize = 12.sp,
+                                color = colors.textMuted,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Box {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.surfaceBar,
+                                border = BorderStroke(0.5.dp, colors.divider),
+                                modifier = Modifier.clickable { showSubSortMenu = true },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = LucideIcons.ArrowUpDown,
+                                        contentDescription = tr("Sort by"),
+                                        tint = colors.accentBlue,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = tr(state.settings.librarySortBy.shortLabel),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                    )
+                                    Icon(
+                                        imageVector = LucideIcons.ChevronDown,
+                                        contentDescription = null,
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                }
+                            }
+                            LibrarySortDropdownMenu(
+                                expanded = showSubSortMenu,
+                                currentSort = state.settings.librarySortBy,
+                                onSelect = { sort ->
+                                    showSubSortMenu = false
+                                    viewModel.setSortBy(sort)
+                                },
+                                onDismiss = { showSubSortMenu = false },
                             )
                         }
                     }
                 }
-
-                val folders = state.filteredFolders
-                val notes = state.filteredNotes
 
                 if (state.section == LibrarySection.TRASH && trashTab == 1) {
                     // Deleted Pages Trash Tab across all notes
@@ -984,8 +1099,24 @@ fun BookshelfScreen(
                             items(state.trashedPages, key = { "tp_${it.page.id}" }) { entry ->
                                 TrashedPageLibraryRow(
                                     entry = entry,
-                                    onRestore = { viewModel.restoreTrashedPage(entry.page.id) },
-                                    onDeleteForever = { viewModel.deleteTrashedPageForever(entry.page.noteId, entry.page.id) },
+                                    onRestore = {
+                                        if (entry.noteIsLocked) {
+                                            authenticateForLockedAction("Restore Locked Page", "Authenticate to restore a page from \"${entry.noteTitle}\"") {
+                                                viewModel.restoreTrashedPage(entry.page.id)
+                                            }
+                                        } else {
+                                            viewModel.restoreTrashedPage(entry.page.id)
+                                        }
+                                    },
+                                    onDeleteForever = {
+                                        if (entry.noteIsLocked) {
+                                            authenticateForLockedAction("Delete Locked Page", "Authenticate to permanently delete a page from \"${entry.noteTitle}\"") {
+                                                viewModel.deleteTrashedPageForever(entry.page.noteId, entry.page.id)
+                                            }
+                                        } else {
+                                            viewModel.deleteTrashedPageForever(entry.page.noteId, entry.page.id)
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -1052,13 +1183,21 @@ fun BookshelfScreen(
                                     else if (state.section != LibrarySection.TRASH) openNoteWithLockCheck(note)
                                 },
                                 onToggleFavorite = { viewModel.toggleNoteFavorite(note) },
-                                onRename = { renameTargetNote = note },
-                                onMove = { moveTargetNote = note },
+                                onRename = { withNoteLockAuth(note, "Authenticate to rename locked note") { renameTargetNote = note } },
+                                onMove = { withNoteLockAuth(note, "Authenticate to move locked note") { moveTargetNote = note } },
                                 onAssignLabels = { labelTargetNote = note },
-                                onToggleLock = { viewModel.toggleNoteLocked(note) },
-                                onTrash = { viewModel.moveNoteToTrash(note.id) },
+                                onToggleLock = {
+                                    if (note.isLocked) {
+                                        withNoteLockAuth(note, "Authenticate to remove lock from this note") {
+                                            viewModel.toggleNoteLocked(note)
+                                        }
+                                    } else {
+                                        viewModel.toggleNoteLocked(note)
+                                    }
+                                },
+                                onTrash = { withNoteLockAuth(note, "Authenticate to move locked note to Trash") { viewModel.moveNoteToTrash(note.id) } },
                                 onRestore = { viewModel.restoreNote(note.id) },
-                                onDeleteForever = { viewModel.deleteNoteForever(note.id) },
+                                onDeleteForever = { withNoteLockAuth(note, "Authenticate to permanently delete locked note") { viewModel.deleteNoteForever(note.id) } },
                             )
                         }
                     }
@@ -1095,13 +1234,21 @@ fun BookshelfScreen(
                                     else if (state.section != LibrarySection.TRASH) openNoteWithLockCheck(note)
                                 },
                                 onToggleFavorite = { viewModel.toggleNoteFavorite(note) },
-                                onRename = { renameTargetNote = note },
-                                onMove = { moveTargetNote = note },
+                                onRename = { withNoteLockAuth(note, "Authenticate to rename locked note") { renameTargetNote = note } },
+                                onMove = { withNoteLockAuth(note, "Authenticate to move locked note") { moveTargetNote = note } },
                                 onAssignLabels = { labelTargetNote = note },
-                                onToggleLock = { viewModel.toggleNoteLocked(note) },
-                                onTrash = { viewModel.moveNoteToTrash(note.id) },
+                                onToggleLock = {
+                                    if (note.isLocked) {
+                                        withNoteLockAuth(note, "Authenticate to remove lock from this note") {
+                                            viewModel.toggleNoteLocked(note)
+                                        }
+                                    } else {
+                                        viewModel.toggleNoteLocked(note)
+                                    }
+                                },
+                                onTrash = { withNoteLockAuth(note, "Authenticate to move locked note to Trash") { viewModel.moveNoteToTrash(note.id) } },
                                 onRestore = { viewModel.restoreNote(note.id) },
-                                onDeleteForever = { viewModel.deleteNoteForever(note.id) },
+                                onDeleteForever = { withNoteLockAuth(note, "Authenticate to permanently delete locked note") { viewModel.deleteNoteForever(note.id) } },
                             )
                         }
                     }
@@ -1262,7 +1409,14 @@ fun BookshelfScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showEmptyTrashDialog = false
-                    viewModel.emptyTrash()
+                    val hasLockedTrash = state.notes.any { it.isLocked } || state.trashedPages.any { it.noteIsLocked }
+                    if (hasLockedTrash) {
+                        authenticateForLockedAction("Empty Trash", "Authenticate to permanently delete locked items in Trash") {
+                            viewModel.emptyTrash()
+                        }
+                    } else {
+                        viewModel.emptyTrash()
+                    }
                 }) { Text(tr("Empty Trash"), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { showEmptyTrashDialog = false }) { Text(tr("Cancel")) } },
@@ -1270,24 +1424,30 @@ fun BookshelfScreen(
     }
 
     if (showBatchMoveDialog) {
+        val hasLockedInBatchMove = state.notes.any { it.id in selectedNoteIds && it.isLocked }
+        fun performBatchMove(targetFolderId: String?) {
+            val ids = selectedNoteIds
+            val doMove = {
+                viewModel.batchMoveNotesToFolder(ids, targetFolderId)
+                showBatchMoveDialog = false
+                selectedNoteIds = emptySet()
+                selectionMode = false
+            }
+            if (hasLockedInBatchMove) {
+                showBatchMoveDialog = false
+                authenticateForLockedAction("Move Locked Notes", "Authenticate to move locked notes", doMove)
+            } else {
+                doMove()
+            }
+        }
         AlertDialog(
             onDismissRequest = { showBatchMoveDialog = false },
             title = { Text("Move ${selectedNoteIds.size} item(s)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = {
-                        viewModel.batchMoveNotesToFolder(selectedNoteIds, null)
-                        showBatchMoveDialog = false
-                        selectedNoteIds = emptySet()
-                        selectionMode = false
-                    }) { Text(tr("Home (Root)")) }
+                    TextButton(onClick = { performBatchMove(null) }) { Text(tr("Home (Root)")) }
                     state.allFolders.forEach { folder ->
-                        TextButton(onClick = {
-                            viewModel.batchMoveNotesToFolder(selectedNoteIds, folder.id)
-                            showBatchMoveDialog = false
-                            selectedNoteIds = emptySet()
-                            selectionMode = false
-                        }) { Text(folder.title) }
+                        TextButton(onClick = { performBatchMove(folder.id) }) { Text(folder.title) }
                     }
                 }
             },
@@ -1542,11 +1702,11 @@ private fun TrashedPageLibraryRow(
     onDeleteForever: () -> Unit,
 ) {
     val colors = NoteinTheme.colors
-    var thumbBmp by remember(entry.page.thumbnailPath, entry.page.modifiedAt) {
+    var thumbBmp by remember(entry.page.thumbnailPath, entry.page.modifiedAt, entry.noteIsLocked) {
         mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
     }
-    LaunchedEffect(entry.page.thumbnailPath, entry.page.modifiedAt) {
-        thumbBmp = if (entry.page.thumbnailPath.isNotEmpty()) {
+    LaunchedEffect(entry.page.thumbnailPath, entry.page.modifiedAt, entry.noteIsLocked) {
+        thumbBmp = if (!entry.noteIsLocked && entry.page.thumbnailPath.isNotEmpty()) {
             withContext(Dispatchers.IO) {
                 runCatching {
                     val f = File(entry.page.thumbnailPath)
@@ -1577,12 +1737,14 @@ private fun TrashedPageLibraryRow(
                     .width(42.dp)
                     .height(56.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(Color(entry.page.paperTheme.backgroundColorArgb))
+                    .background(if (entry.noteIsLocked) colors.surfaceBar else Color(entry.page.paperTheme.backgroundColorArgb))
                     .border(1.dp, colors.pillBorder, RoundedCornerShape(6.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 val bmp = thumbBmp
-                if (bmp != null) {
+                if (entry.noteIsLocked) {
+                    Icon(LucideIcons.Lock, contentDescription = "Locked", tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                } else if (bmp != null) {
                     Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 } else {
                     Icon(Icons.Default.Description, null, tint = Color.Gray, modifier = Modifier.size(18.dp))
@@ -2226,3 +2388,53 @@ private fun PaperConfigDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancel")) } },
     )
 }
+
+@Composable
+private fun LibrarySortDropdownMenu(
+    expanded: Boolean,
+    currentSort: LibrarySortBy,
+    onSelect: (LibrarySortBy) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = NoteinTheme.colors
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        containerColor = colors.surfacePopover,
+        shape = RoundedCornerShape(14.dp),
+    ) {
+        Text(
+            text = tr("Sort by"),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.textMuted,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+        )
+        HorizontalDivider(color = colors.popoverDivider)
+        LibrarySortBy.entries.forEach { option ->
+            val selected = option == currentSort
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = tr(option.displayName),
+                        fontSize = 13.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) colors.accentBlue else colors.textPrimary,
+                    )
+                },
+                trailingIcon = {
+                    if (selected) {
+                        Icon(
+                            imageVector = LucideIcons.Check,
+                            contentDescription = null,
+                            tint = colors.accentBlue,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                },
+                onClick = { onSelect(option) },
+            )
+        }
+    }
+}
+

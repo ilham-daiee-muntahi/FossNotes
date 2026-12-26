@@ -100,6 +100,7 @@ object RichElementPainter {
     private fun drawQuote(canvas: Canvas, quote: QuoteMarkupItem) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         for (r in quote.rects) {
+            val isVerticalRun = (r.bottom - r.top) > (r.right - r.left) * 1.4f
             when (quote.kind) {
                 QuoteMarkupKind.HIGHLIGHT -> {
                     paint.style = Paint.Style.FILL
@@ -110,14 +111,23 @@ object RichElementPainter {
                     paint.style = Paint.Style.STROKE
                     paint.strokeWidth = 4f
                     paint.color = (quote.colorArgb and 0x00FFFFFF) or 0xFF000000.toInt()
-                    canvas.drawLine(r.left, r.bottom, r.right, r.bottom, paint)
+                    if (isVerticalRun) {
+                        canvas.drawLine(r.right, r.top, r.right, r.bottom, paint)
+                    } else {
+                        canvas.drawLine(r.left, r.bottom, r.right, r.bottom, paint)
+                    }
                 }
                 QuoteMarkupKind.STRIKETHROUGH -> {
                     paint.style = Paint.Style.STROKE
                     paint.strokeWidth = 3.5f
                     paint.color = (quote.colorArgb and 0x00FFFFFF) or 0xFF000000.toInt()
-                    val cy = (r.top + r.bottom) * 0.5f
-                    canvas.drawLine(r.left, cy, r.right, cy, paint)
+                    if (isVerticalRun) {
+                        val cx = (r.left + r.right) * 0.5f
+                        canvas.drawLine(cx, r.top, cx, r.bottom, paint)
+                    } else {
+                        val cy = (r.top + r.bottom) * 0.5f
+                        canvas.drawLine(r.left, cy, r.right, cy, paint)
+                    }
                 }
             }
         }

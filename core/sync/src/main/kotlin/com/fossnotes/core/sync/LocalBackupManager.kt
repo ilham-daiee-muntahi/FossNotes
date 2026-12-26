@@ -52,12 +52,16 @@ class LocalBackupManager @Inject constructor(
     companion object {
         const val AUTO_BACKUP_FILE_NAME = "fossnotes_auto_backup.zip"
         private const val AUTO_BACKUP_TMP_NAME = "fossnotes_auto_backup.zip.tmp"
+        private const val MAX_RESTORE_ENTRIES = 2_000
+        private const val MAX_SINGLE_ENTRY_BYTES = 100L * 1024L * 1024L
+        private const val MAX_TOTAL_RESTORE_BYTES = 250L * 1024L * 1024L
     }
 
     private val backupMutex = Mutex()
 
     fun getAutoBackupDirectory(): File {
-        val dir = context.getExternalFilesDir("backups") ?: File(context.filesDir, "backups")
+        // Store rolling automatic backups inside app-private internal storage (never world-visible external storage)
+        val dir = File(context.filesDir, "backups")
         if (!dir.exists()) dir.mkdirs()
         return dir
     }
@@ -85,7 +89,7 @@ class LocalBackupManager @Inject constructor(
 
     /**
      * Runs the rolling automatic local backup:
-     * 1. Exports all active notes as `.fossnote` entries into a temp zip.
+     * 1. Exports all active unlocked notes as `.fossnote` entries into a temp zip.
      * 2. Atomically overwrites `fossnotes_auto_backup.zip` (deleting any older backups in the folder so only 1 file exists).
      * 3. If a custom SAF backup folder is configured, also overwrites `fossnotes_auto_backup.zip` in place there.
      */
@@ -97,7 +101,7 @@ class LocalBackupManager @Inject constructor(
                 val finalFile = File(backupDir, AUTO_BACKUP_FILE_NAME)
 
                 val noteCount = FileOutputStream(tmpFile).use { fos ->
-                    writeAllActiveNotesZip(fos)
+                    writeAllActiveNotesZip(fos, includeLocked = false)
                 }
 
                 // Atomically overwrite previous backup so only 1 rolling backup ever exists
@@ -167,14 +171,14 @@ class LocalBackupManager @Inject constructor(
         }
     }
 
-    suspend fun exportBackupToUri(uri: Uri): LocalBackupResult = backupMutex.withLock {
+    suspend fun exportBackupToUri(uri: Uri, includeLocked: Boolean = false): LocalBackupResult = backupMutex.withLock {
         withContext(Dispatchers.IO) {
             runCatching {
                 var writtenBytes = 0L
                 val count = context.contentResolver.openOutputStream(uri, "wt")
                     ?.use { os ->
                         val counting = CountingOutputStream(os)
-                        val c = writeAllActiveNotesZip(counting)
+                        val c = writeAllActiveNotesZip(counting, includeLocked = includeLocked)
                         writtenBytes = counting.count
                         c
                     }
@@ -197,17 +201,22 @@ class LocalBackupManager @Inject constructor(
         }
     }
 
-    suspend fun writeAllActiveNotesZip(output: OutputStream): Int {
+    suspend fun writeAllActiveNotesZip(output: OutputStream, includeLocked: Boolean = false): Int {
         val noteIds = repository.getAllActiveNoteIds()
+        var exported = 0
         ZipOutputStream(output).use { zos ->
             for (id in noteIds) {
                 val pair = archiveBuilder.exportNoteToBytes(id) ?: continue
-                zos.putNextEntry(ZipEntry("${pair.first.meta.id}.fossnote"))
+                if (!includeLocked && pair.first.meta.isLocked) continue
+                val safeId = pair.first.meta.id
+                if (!com.fossnotes.engine.pdf.FossNotesArchiveCodec.isSafeId(safeId)) continue
+                zos.putNextEntry(ZipEntry("$safeId.fossnote"))
                 zos.write(pair.second)
                 zos.closeEntry()
+                exported++
             }
         }
-        return noteIds.size
+        return exported
     }
 
     suspend fun restoreBackupFromUri(uri: Uri, preserveIds: Boolean = true): Int = withContext(Dispatchers.IO) {
@@ -238,11 +247,26 @@ class LocalBackupManager @Inject constructor(
 
     suspend fun restoreBackupFromStream(input: InputStream, preserveIds: Boolean = true): Int {
         var restored = 0
+        var entryCount = 0
+        var totalBytes = 0L
         ZipInputStream(input).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
-                if (!entry.isDirectory && entry.name.endsWith(".fossnote")) {
-                    val bytes = zis.readBytes()
+                entryCount++
+                require(entryCount <= MAX_RESTORE_ENTRIES) {
+                    "Backup archive exceeds maximum entry count ($MAX_RESTORE_ENTRIES)"
+                }
+                val name = entry.name
+                val isSafeOuterName = name.isNotBlank() &&
+                    !name.startsWith("/") &&
+                    !name.contains("..") &&
+                    !name.contains("\\") &&
+                    !name.contains('\u0000')
+                if (!entry.isDirectory && isSafeOuterName && name.endsWith(".fossnote")) {
+                    val remaining = (MAX_TOTAL_RESTORE_BYTES - totalBytes).coerceAtLeast(0L)
+                    val limit = minOf(MAX_SINGLE_ENTRY_BYTES, remaining)
+                    val bytes = readBoundedBytes(zis, limit)
+                    totalBytes += bytes.size
                     archiveBuilder.importNoteFromBytes(bytes, preserveIds = preserveIds)
                     restored++
                 }
@@ -251,6 +275,20 @@ class LocalBackupManager @Inject constructor(
             }
         }
         return restored
+    }
+
+    private fun readBoundedBytes(input: InputStream, maxBytes: Long): ByteArray {
+        val baos = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16_384)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            require(total <= maxBytes) { "Backup entry exceeds size safety limit" }
+            baos.write(buf, 0, n)
+        }
+        return baos.toByteArray()
     }
 
     private class CountingOutputStream(private val delegate: OutputStream) : OutputStream() {

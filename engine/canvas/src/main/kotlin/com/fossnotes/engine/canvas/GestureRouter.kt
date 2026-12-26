@@ -26,7 +26,8 @@ class GestureRouter(
         fun onToolMove(event: MotionEvent, pointerId: Int, predicted: MotionEvent?, forceEraser: Boolean)
         fun onToolUp(event: MotionEvent, pointerId: Int, forceEraser: Boolean)
         fun onToolCancel(pointerId: Int)
-        fun onSingleTap(screenX: Float, screenY: Float) {}
+        fun onSingleTap(screenX: Float, screenY: Float): Boolean = false
+        fun onDoubleTap(screenX: Float, screenY: Float) {}
         fun onLongPress(screenX: Float, screenY: Float) {}
         fun shouldSuppressLongPress(): Boolean = false
     }
@@ -51,6 +52,9 @@ class GestureRouter(
     private var multiTapMovedTooMuch: Boolean = false
     private var multiTapStartX: Float = 0f
     private var multiTapStartY: Float = 0f
+    private var lastSingleTapTimeMs: Long = 0L
+    private var lastSingleTapX: Float = 0f
+    private var lastSingleTapY: Float = 0f
     private var longPressTriggered: Boolean = false
     private var longPressRunnable: Runnable? = null
 
@@ -73,7 +77,9 @@ class GestureRouter(
     private fun scheduleLongPressTimer(sx: Float, sy: Float, isInkStream: Boolean) {
         cancelLongPressTimer()
         if (isInkStream && suppressInkLongPress) return
-        if (activeTool == ToolKind.ERASER || activeTool == ToolKind.LASER) return
+        if (activeToolPointerId != MotionEvent.INVALID_POINTER_ID &&
+            (activeTool == ToolKind.ERASER || activeTool == ToolKind.LASER)
+        ) return
         if (listener.shouldSuppressLongPress()) return
         val runnable = Runnable {
             longPressTriggered = true
@@ -216,15 +222,43 @@ class GestureRouter(
                 }
                 val liftedId = event.getPointerId(pointerIndex)
                 if (liftedId == activeToolPointerId) {
+                    lastSingleTapTimeMs = 0L
                     listener.onToolUp(event, liftedId, activeForceEraser)
                     activeToolPointerId = MotionEvent.INVALID_POINTER_ID
                     activeForceEraser = false
                 } else if (!multiTapMovedTooMuch && (event.eventTime - multiTapDownTimeMs) < 280L) {
                     when (multiTapMaxPointers) {
-                        1 -> listener.onSingleTap(event.x, event.y)
-                        2 -> if (undoGestureEnabled) listener.onUndoGesture()
-                        3 -> if (undoGestureEnabled) listener.onRedoGesture()
+                        1 -> {
+                            val now = event.eventTime
+                            val isDoubleTap = lastSingleTapTimeMs > 0L &&
+                                (now - lastSingleTapTimeMs) <= 320L &&
+                                hypot((event.x - lastSingleTapX).toDouble(), (event.y - lastSingleTapY).toDouble()) <= 44.0 * density
+                            if (isDoubleTap) {
+                                lastSingleTapTimeMs = 0L
+                                listener.onDoubleTap(event.x, event.y)
+                            } else {
+                                val consumed = listener.onSingleTap(event.x, event.y)
+                                if (consumed) {
+                                    lastSingleTapTimeMs = 0L
+                                } else {
+                                    lastSingleTapTimeMs = now
+                                    lastSingleTapX = event.x
+                                    lastSingleTapY = event.y
+                                }
+                            }
+                        }
+                        2 -> {
+                            lastSingleTapTimeMs = 0L
+                            if (undoGestureEnabled) listener.onUndoGesture()
+                        }
+                        3 -> {
+                            lastSingleTapTimeMs = 0L
+                            if (undoGestureEnabled) listener.onRedoGesture()
+                        }
+                        else -> lastSingleTapTimeMs = 0L
                     }
+                } else {
+                    lastSingleTapTimeMs = 0L
                 }
                 isPanning = false
                 multiTapMaxPointers = 0

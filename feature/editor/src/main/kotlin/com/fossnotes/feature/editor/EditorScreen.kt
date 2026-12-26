@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -131,9 +132,15 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -256,6 +263,8 @@ fun EditorScreen(
     var exportSinglePageIndex by remember { mutableStateOf<Int?>(null) }
     var showTemplateDialog by remember { mutableStateOf(false) }
     var showAddPageMenu by remember { mutableStateOf(false) }
+    var wordStudyInitialText by remember { mutableStateOf("") }
+    var wordStudyAutoTranslate by remember { mutableStateOf(false) }
     var showAddPageStudioDialog by remember { mutableStateOf(false) }
     var splitTargetPageIds by remember { mutableStateOf<List<String>?>(null) }
     var showMergeNotesDialog by remember { mutableStateOf(false) }
@@ -493,6 +502,9 @@ fun EditorScreen(
             canvasRef?.invalidateDryView()
         }
     }
+
+    // Hide Android status & navigation bars cleanly in Focus Mode (swipe from edge to peek)
+    FocusModeSystemBarsEffect(enabled = state.focusMode)
 
     Box(
         modifier = Modifier
@@ -1129,6 +1141,12 @@ fun EditorScreen(
                                                         image?.let { viewModel.saveImage(it) }
                                                     }
 
+                                                    override fun onTryFollowPdfLink(pageId: String, pageX: Float, pageY: Float): Boolean {
+                                                        val targetIdx = viewModel.tryFollowInternalPdfLink(pageId, pageX, pageY) ?: return false
+                                                        view.jumpToPage(targetIdx)
+                                                        return true
+                                                    }
+
                                                     override fun onPageLongPressed(
                                                         pageId: String,
                                                         pageX: Float,
@@ -1136,7 +1154,11 @@ fun EditorScreen(
                                                         screenX: Float,
                                                         screenY: Float,
                                                     ) {
-                                                        longPressAnchor = LongPressAnchor(pageId, pageX, pageY, screenX, screenY)
+                                                        viewModel.trySelectPdfWordAt(pageId, pageX, pageY, isSecondaryPane = false) {
+                                                            if (!viewModel.uiState.value.readingMode) {
+                                                                longPressAnchor = LongPressAnchor(pageId, pageX, pageY, screenX, screenY)
+                                                            }
+                                                        }
                                                     }
 
                                                     override fun onSyncedStrokeTapped(offsetMs: Long) {
@@ -1380,6 +1402,96 @@ fun EditorScreen(
                                             modifier = Modifier.offset { IntOffset(pxX, pxY) },
                                         )
                                     }
+
+                                    // Primary Pane PDF Text Selection Overlay (Ask AI, Highlight, Underline, Copy, Translate, Dictionary)
+                                    val primarySelection = state.activePdfTextSelection?.takeIf { !it.isSecondaryPane }
+                                    val primarySelPage = primarySelection?.let { sel -> state.pages.firstOrNull { it.id == sel.pageId } }
+                                    if (primarySelection != null && primarySelPage != null) {
+                                        val pageOneBased = state.pages.indexOfFirst { it.id == primarySelPage.id }.takeIf { it >= 0 }?.plus(1)
+                                        PdfTextSelectionOverlay(
+                                            selection = primarySelection,
+                                            page = primarySelPage,
+                                            canvasView = canvasRef,
+                                            canvasBoxSize = canvasBoxSize,
+                                            viewportTick = canvasViewportTick,
+                                            onUpdateRange = viewModel::updatePdfTextSelectionRange,
+                                            onExpandLine = viewModel::expandPdfTextSelectionToLine,
+                                            onExpandSentence = viewModel::expandPdfTextSelectionToSentence,
+                                            onAskAi = { txt ->
+                                                viewModel.attachSelectedTextToAiChat(txt, pageOneBased)
+                                                aiSheetInitialTab = 0
+                                                showAiSheet = true
+                                            },
+                                            onHighlight = { viewModel.markupActivePdfSelection(QuoteMarkupKind.HIGHLIGHT, 0x66FFEB3B) },
+                                            onUnderline = { viewModel.markupActivePdfSelection(QuoteMarkupKind.UNDERLINE, 0xFF3E7BFA.toInt()) },
+                                            onCopy = { txt ->
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                cm?.setPrimaryClip(ClipData.newPlainText("FossNotes", txt))
+                                                viewModel.clearPdfTextSelection()
+                                                viewModel.showStatusMessage("Copied to clipboard")
+                                            },
+                                            onTranslate = { txt ->
+                                                wordStudyInitialText = txt
+                                                wordStudyAutoTranslate = true
+                                                viewModel.clearPdfTextSelection()
+                                                showWordStudyDialog = true
+                                            },
+                                            onDictionary = { txt ->
+                                                wordStudyInitialText = txt
+                                                wordStudyAutoTranslate = false
+                                                viewModel.clearPdfTextSelection()
+                                                showWordStudyDialog = true
+                                            },
+                                            onDismiss = viewModel::clearPdfTextSelection,
+                                        )
+                                    }
+
+                                    // Brief "← Back to p. X" pill after following an internal PDF link
+                                    state.linkBackJumpPageIndex?.let { returnIdx ->
+                                        InternalPdfLinkBackPill(
+                                            returnPageIndex = returnIdx,
+                                            onJumpBack = { idx ->
+                                                canvasRef?.jumpToPage(idx)
+                                                viewModel.clearLinkBackJump()
+                                            },
+                                            onDismiss = viewModel::clearLinkBackJump,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .padding(bottom = 22.dp),
+                                        )
+                                    }
+
+                                    // Primary Pane Independent Draggable Page Scroll Handle
+                                    // (Horizontal Split -> Left edge to avoid center divider; Vertical Split -> Right edge)
+                                    if (state.content?.unboundedNote == false &&
+                                        state.pages.isNotEmpty() &&
+                                        state.settings.pageNumberPosition != PageNumberPosition.HIDDEN
+                                    ) {
+                                        val isLeft = when {
+                                            state.splitScreenEnabled && state.splitOrientation == SplitOrientation.HORIZONTAL -> true
+                                            state.splitScreenEnabled -> false
+                                            else -> state.settings.pageNumberPosition == PageNumberPosition.REVERSED
+                                        }
+                                        DraggablePageScrollHandle(
+                                            currentPageIndex = state.currentPageIndex,
+                                            totalPages = state.pages.size,
+                                            isLeftEdge = isLeft,
+                                            isActivelyScrolling = showPageBadge,
+                                            onJumpToPage = { idx -> canvasRef?.jumpToPage(idx) },
+                                            onOpenOverview = {
+                                                overviewInitialTab = OverviewTab.PAGES
+                                                showOverviewSheet = true
+                                            },
+                                            onDoubleTapGoToPage = { showGoToPageDialog = true },
+                                            modifier = Modifier
+                                                .align(if (isLeft) Alignment.CenterStart else Alignment.CenterEnd)
+                                                .fillMaxHeight()
+                                                .padding(
+                                                    top = if (state.splitScreenEnabled) 24.dp else 64.dp,
+                                                    bottom = if (state.splitScreenEnabled) 24.dp else 72.dp,
+                                                ),
+                                        )
+                                    }
                                     }
                                 },
                                 secondaryPane = { secondaryModifier ->
@@ -1391,6 +1503,7 @@ fun EditorScreen(
                                                 viewModel.loadSplitSecondaryNote(targetId)
                                             }
                                         },
+                                        onSwapPanes = viewModel::swapSplitPanes,
                                         onToggleOrientation = viewModel::toggleSplitOrientation,
                                         onDropSnipLink = { viewModel.dropPendingSnipAsBidiLink(intoSecondarySplit = true) },
                                         onDualLinkTapped = { link ->
@@ -1403,6 +1516,29 @@ fun EditorScreen(
                                                     viewModel.loadNote(link.sourceNoteId)
                                                 }
                                             }
+                                        },
+                                        onAskAiText = { txt, pageOneBased ->
+                                            viewModel.attachSelectedTextToAiChat(txt, pageOneBased)
+                                            aiSheetInitialTab = 0
+                                            showAiSheet = true
+                                        },
+                                        onCopyText = { txt ->
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("FossNotes", txt))
+                                            viewModel.clearPdfTextSelection()
+                                            viewModel.showStatusMessage("Copied to clipboard")
+                                        },
+                                        onTranslateText = { txt ->
+                                            wordStudyInitialText = txt
+                                            wordStudyAutoTranslate = true
+                                            viewModel.clearPdfTextSelection()
+                                            showWordStudyDialog = true
+                                        },
+                                        onDictionaryText = { txt ->
+                                            wordStudyInitialText = txt
+                                            wordStudyAutoTranslate = false
+                                            viewModel.clearPdfTextSelection()
+                                            showWordStudyDialog = true
                                         },
                                         onClose = { viewModel.toggleSplitScreen() },
                                         modifier = secondaryModifier,
@@ -1546,6 +1682,7 @@ fun EditorScreen(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .statusBarsPadding()
+                            .displayCutoutPadding()
                             .padding(14.dp),
                     ) {
                         Row(
@@ -1576,7 +1713,10 @@ fun EditorScreen(
                         color = colors.surfacePopover,
                         border = BorderStroke(1.dp, colors.pillBorder),
                         shadowElevation = 8.dp,
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 60.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .then(if (state.focusMode) Modifier.statusBarsPadding().displayCutoutPadding() else Modifier)
+                            .padding(top = if (state.focusMode) 12.dp else 60.dp),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1630,7 +1770,8 @@ fun EditorScreen(
                         onClear = { canvasRef?.clearSelection() },
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .padding(top = 60.dp, start = 12.dp, end = 12.dp),
+                            .then(if (state.focusMode) Modifier.statusBarsPadding().displayCutoutPadding() else Modifier)
+                            .padding(top = if (state.focusMode) 12.dp else 60.dp, start = 12.dp, end = 12.dp),
                     )
                 }
 
@@ -1688,30 +1829,6 @@ fun EditorScreen(
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                         )
                     }
-                }
-
-                // Edge-Docked Draggable Page Number Scroll Handle (drag vertically to scrub, double-tap to Go to Page)
-                if (state.content?.unboundedNote == false &&
-                    state.pages.isNotEmpty() &&
-                    state.settings.pageNumberPosition != PageNumberPosition.HIDDEN
-                ) {
-                    val isLeft = state.settings.pageNumberPosition == PageNumberPosition.REVERSED
-                    DraggablePageScrollHandle(
-                        currentPageIndex = state.currentPageIndex,
-                        totalPages = state.pages.size,
-                        isLeftEdge = isLeft,
-                        isActivelyScrolling = showPageBadge,
-                        onJumpToPage = { idx -> canvasRef?.jumpToPage(idx) },
-                        onOpenOverview = {
-                            overviewInitialTab = OverviewTab.PAGES
-                            showOverviewSheet = true
-                        },
-                        onDoubleTapGoToPage = { showGoToPageDialog = true },
-                        modifier = Modifier
-                            .align(if (isLeft) Alignment.CenterStart else Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .padding(top = 112.dp, bottom = 92.dp),
-                    )
                 }
 
                 // Dismiss scrim for any floating popover menu
@@ -2555,7 +2672,13 @@ fun EditorScreen(
             translatedText = state.translatedText,
             isTranslating = state.isTranslating,
             defaultTargetLang = state.settings.translationTargetLang,
-            onDismiss = { showWordStudyDialog = false },
+            initialSelectedText = wordStudyInitialText,
+            autoTranslateOnOpen = wordStudyAutoTranslate,
+            onDismiss = {
+                showWordStudyDialog = false
+                wordStudyInitialText = ""
+                wordStudyAutoTranslate = false
+            },
             onLookupWord = viewModel::lookupDictionary,
             onTranslate = viewModel::translateSelection,
             onMarkupText = { kind, color, quoted, comment ->
@@ -2572,6 +2695,8 @@ fun EditorScreen(
                 )
                 viewModel.saveQuote(quote)
                 showWordStudyDialog = false
+                wordStudyInitialText = ""
+                wordStudyAutoTranslate = false
             },
         )
     }
@@ -2638,7 +2763,7 @@ fun EditorScreen(
 }
 
 @Composable
-private fun DraggablePageScrollHandle(
+internal fun DraggablePageScrollHandle(
     currentPageIndex: Int,
     totalPages: Int,
     isLeftEdge: Boolean,
@@ -2650,18 +2775,21 @@ private fun DraggablePageScrollHandle(
 ) {
     val colors = NoteinTheme.colors
     val density = LocalDensity.current
+    var trackCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var thumbCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var trackHeightPx by remember { mutableIntStateOf(0) }
     var thumbHeightPx by remember { mutableIntStateOf(with(density) { 42.dp.roundToPx() }) }
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
 
-    val currentIdxRef = remember { mutableIntStateOf(currentPageIndex) }
-    currentIdxRef.intValue = currentPageIndex
-    val totalPagesRef = remember { mutableIntStateOf(totalPages) }
-    totalPagesRef.intValue = totalPages
+    val latestTotalPages by rememberUpdatedState(totalPages)
+    val latestCurrentIdx by rememberUpdatedState(currentPageIndex)
+    val latestOnJump by rememberUpdatedState(onJumpToPage)
+    val latestOnOverview by rememberUpdatedState(onOpenOverview)
+    val latestOnDoubleTap by rememberUpdatedState(onDoubleTapGoToPage)
     val usableTrackPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1)
-    val usableTrackRef = remember { mutableFloatStateOf(1f) }
-    usableTrackRef.floatValue = usableTrackPx.toFloat()
+    val latestUsableTrack by rememberUpdatedState(usableTrackPx.toFloat())
+    val latestThumbHeight by rememberUpdatedState(thumbHeightPx.toFloat())
 
     val effectiveFraction = if (isDragging) {
         dragFraction
@@ -2684,7 +2812,9 @@ private fun DraggablePageScrollHandle(
     }
 
     Box(
-        modifier = modifier.onSizeChanged { trackHeightPx = it.height },
+        modifier = modifier
+            .onSizeChanged { trackHeightPx = it.height }
+            .onGloballyPositioned { trackCoords = it },
         contentAlignment = if (isLeftEdge) Alignment.TopStart else Alignment.TopEnd,
     ) {
         // Subtle vertical scroll rail shown while scrubbing through pages
@@ -2725,37 +2855,61 @@ private fun DraggablePageScrollHandle(
                 ),
                 shadowElevation = if (isDragging) 8.dp else 4.dp,
                 modifier = Modifier
+                    .onGloballyPositioned { thumbCoords = it }
                     .pointerInput(Unit) {
                         detectTapGestures(
-                            onTap = { onOpenOverview() },
-                            onDoubleTap = { onDoubleTapGoToPage() },
+                            onTap = { latestOnOverview() },
+                            onDoubleTap = { latestOnDoubleTap() },
                         )
                     }
                     .pointerInput(Unit) {
-                        var lastJumped = -1
-                        detectVerticalDragGestures(
-                            onDragStart = {
-                                val count = totalPagesRef.intValue
-                                val cur = currentIdxRef.intValue
-                                isDragging = true
-                                lastJumped = cur
-                                dragFraction = if (count <= 1) 0.5f else (cur.toFloat() / (count - 1)).coerceIn(0f, 1f)
-                            },
-                            onVerticalDrag = { change, dragAmount ->
-                                change.consume()
-                                val count = totalPagesRef.intValue
-                                if (count <= 1) return@detectVerticalDragGestures
-                                val track = usableTrackRef.floatValue.coerceAtLeast(1f)
-                                dragFraction = (dragFraction + dragAmount / track).coerceIn(0f, 1f)
-                                val target = (dragFraction * (count - 1)).roundToInt().coerceIn(0, count - 1)
-                                if (target != lastJumped) {
-                                    lastJumped = target
-                                    onJumpToPage(target)
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val tCoords = trackCoords
+                            val bCoords = thumbCoords
+                            if (tCoords == null || bCoords == null || !tCoords.isAttached || !bCoords.isAttached) {
+                                return@awaitEachGesture
+                            }
+                            val startYInTrack = tCoords.localPositionOf(bCoords, down.position).y
+                            val touchSlop = viewConfiguration.touchSlop
+                            var dragged = false
+                            var lastJumped = latestCurrentIdx
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    if (dragged) {
+                                        change.consume()
+                                        isDragging = false
+                                    }
+                                    break
                                 }
-                            },
-                            onDragEnd = { isDragging = false },
-                            onDragCancel = { isDragging = false },
-                        )
+                                val curTrack = trackCoords
+                                val curThumb = thumbCoords
+                                if (curTrack == null || curThumb == null || !curTrack.isAttached || !curThumb.isAttached) continue
+                                val curYInTrack = curTrack.localPositionOf(curThumb, change.position).y
+                                if (!dragged && kotlin.math.abs(curYInTrack - startYInTrack) > touchSlop * 0.5f) {
+                                    dragged = true
+                                    isDragging = true
+                                    lastJumped = latestCurrentIdx
+                                }
+                                if (dragged) {
+                                    change.consume()
+                                    val count = latestTotalPages
+                                    if (count > 1) {
+                                        val track = latestUsableTrack.coerceAtLeast(1f)
+                                        val frac = ((curYInTrack - latestThumbHeight * 0.5f) / track).coerceIn(0f, 1f)
+                                        dragFraction = frac
+                                        val target = (frac * (count - 1)).roundToInt().coerceIn(0, count - 1)
+                                        if (target != lastJumped) {
+                                            lastJumped = target
+                                            latestOnJump(target)
+                                        }
+                                    }
+                                }
+                            }
+                            if (dragged) isDragging = false
+                        }
                     },
             ) {
                 Row(
@@ -2806,7 +2960,7 @@ private fun PageScrubPreviewBubble(current: Int, total: Int) {
 }
 
 @Composable
-private fun GoToPageDialog(
+internal fun GoToPageDialog(
     currentPage: Int,
     totalPages: Int,
     onDismiss: () -> Unit,

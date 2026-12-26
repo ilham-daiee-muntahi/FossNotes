@@ -7,7 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -34,17 +35,23 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -111,6 +118,103 @@ private fun hasInkAccentBar(tool: ToolKind): Boolean = when (tool) {
     else -> false
 }
 
+/**
+ * Jitter-free free 2D drag modifier that maps pointer events into the static parent container's
+ * coordinate space (avoiding the self-cancelling local-offset feedback loop in Compose).
+ */
+private fun Modifier.freeDockDragHandle(
+    containerCoords: LayoutCoordinates?,
+    currentX: Float,
+    currentY: Float,
+    maxAvailX: Float,
+    maxAvailY: Float,
+    edgePadPx: Float,
+    onDragStart: () -> Unit,
+    onPositionFractionUpdate: (xFrac: Float, yFrac: Float) -> Unit,
+    onDragCommit: (xFrac: Float, yFrac: Float) -> Unit,
+    onTap: (() -> Unit)? = null,
+): Modifier = composed {
+    var nodeCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val latestContainer by rememberUpdatedState(containerCoords)
+    val latestX by rememberUpdatedState(currentX)
+    val latestY by rememberUpdatedState(currentY)
+    val latestMaxAvailX by rememberUpdatedState(maxAvailX)
+    val latestMaxAvailY by rememberUpdatedState(maxAvailY)
+    val latestPad by rememberUpdatedState(edgePadPx)
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnUpdate by rememberUpdatedState(onPositionFractionUpdate)
+    val latestOnCommit by rememberUpdatedState(onDragCommit)
+    val latestOnTap by rememberUpdatedState(onTap)
+
+    this
+        .onGloballyPositioned { nodeCoords = it }
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val cCoords = latestContainer
+                val nCoords = nodeCoords
+                if (cCoords == null || nCoords == null || !cCoords.isAttached || !nCoords.isAttached) {
+                    return@awaitEachGesture
+                }
+                val startPointerInContainer = cCoords.localPositionOf(nCoords, down.position)
+                val startDockX = latestX
+                val startDockY = latestY
+                val touchSlop = viewConfiguration.touchSlop
+                var dragged = false
+                var committed = false
+                val initAvailX = latestMaxAvailX.coerceAtLeast(1f)
+                val initAvailY = latestMaxAvailY.coerceAtLeast(1f)
+                var lastXFrac = ((startDockX - latestPad) / initAvailX).coerceIn(0f, 1f)
+                var lastYFrac = ((startDockY - latestPad) / initAvailY).coerceIn(0f, 1f)
+
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) {
+                        if (dragged) {
+                            change.consume()
+                            committed = true
+                            latestOnCommit(lastXFrac, lastYFrac)
+                        } else if (!change.isConsumed && latestOnTap != null) {
+                            change.consume()
+                            latestOnTap?.invoke()
+                        }
+                        break
+                    }
+                    // If a child drag handler (like the dedicated grip handle or inner scroll) already claimed this drag, yield
+                    if (!dragged && change.isConsumed) {
+                        continue
+                    }
+                    val curContainer = latestContainer
+                    val curNode = nodeCoords
+                    if (curContainer == null || curNode == null || !curContainer.isAttached || !curNode.isAttached) {
+                        continue
+                    }
+                    val curPointerInContainer = curContainer.localPositionOf(curNode, change.position)
+                    val totalDelta = curPointerInContainer - startPointerInContainer
+                    if (!dragged && totalDelta.getDistance() > touchSlop) {
+                        dragged = true
+                        latestOnDragStart()
+                    }
+                    if (dragged) {
+                        change.consume()
+                        val availX = latestMaxAvailX.coerceAtLeast(1f)
+                        val availY = latestMaxAvailY.coerceAtLeast(1f)
+                        val pad = latestPad
+                        val nextX = (startDockX + totalDelta.x).coerceIn(pad, pad + availX)
+                        val nextY = (startDockY + totalDelta.y).coerceIn(pad, pad + availY)
+                        lastXFrac = ((nextX - pad) / availX).coerceIn(0f, 1f)
+                        lastYFrac = ((nextY - pad) / availY).coerceIn(0f, 1f)
+                        latestOnUpdate(lastXFrac, lastYFrac)
+                    }
+                }
+                if (dragged && !committed) {
+                    latestOnCommit(lastXFrac, lastYFrac)
+                }
+            }
+        }
+}
+
 @Composable
 fun CollapsiblePenBoxDock(
     state: EditorUiState,
@@ -128,17 +232,24 @@ fun CollapsiblePenBoxDock(
     val density = LocalDensity.current
     var showToolPopover by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
-    var dragDelta by remember { mutableStateOf(Offset.Zero) }
+    var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var dockSize by remember { mutableStateOf(IntSize.Zero) }
     var popoverSize by remember { mutableStateOf(IntSize.Zero) }
-    var liveXFrac by remember(freeXFraction) { mutableStateOf(freeXFraction) }
-    var liveYFrac by remember(freeYFraction) { mutableStateOf(freeYFraction) }
-    var liveHorizontal by remember(isHorizontal) { mutableStateOf(isHorizontal) }
+    var liveXFrac by remember { mutableFloatStateOf(freeXFraction.coerceIn(0f, 1f)) }
+    var liveYFrac by remember { mutableFloatStateOf(freeYFraction.coerceIn(0f, 1f)) }
+    var liveHorizontal by remember { mutableStateOf(isHorizontal) }
+
+    LaunchedEffect(freeXFraction, freeYFraction, isHorizontal) {
+        if (!isDragging) {
+            liveXFrac = freeXFraction.coerceIn(0f, 1f)
+            liveYFrac = freeYFraction.coerceIn(0f, 1f)
+            liveHorizontal = isHorizontal
+        }
+    }
 
     val activePreset: PenPreset? = state.activePreset
     fun presetColorFor(tool: ToolKind, fallback: Int): Color {
         val argb = state.presets.firstOrNull { it.toolKind == tool }?.activeColorArgb ?: fallback
-        // Ensure near-black ink swatches still stay subtly visible on dark docks
         val r = AndroidColor.red(argb)
         val g = AndroidColor.green(argb)
         val b = AndroidColor.blue(argb)
@@ -159,6 +270,34 @@ fun CollapsiblePenBoxDock(
         }
     }
     val indicatorOpacityPct = ((AndroidColor.alpha(indicatorColorArgb) / 255f) * 100f).roundToInt().coerceIn(0, 100)
+
+    // 4 quick-switch color dots right on the Pen Box rail
+    val quickColorSwatches = remember(state.activeTool, activePreset, state.settings.customPaletteColors, colors.isDark) {
+        when (state.activeTool) {
+            ToolKind.HIGHLIGHTER -> (activePreset?.colors ?: listOf(
+                0x66FFEB3B,
+                0x664CAF50,
+                0x66FF80AB,
+                0x6640C4FF,
+            )).distinct().take(4)
+            ToolKind.LASER -> listOf(
+                0xFFFF1744.toInt(),
+                0xFF3E7BFA.toInt(),
+                0xFF00E676.toInt(),
+                0xFFFFEA00.toInt(),
+            )
+            else -> {
+                val defaults = listOf(
+                    if (colors.isDark) 0xFFE5E7EB.toInt() else 0xFF1A1C1E.toInt(),
+                    0xFF3E7BFA.toInt(),
+                    0xFFE53935.toInt(),
+                    0xFF43A047.toInt(),
+                )
+                val combined = state.settings.customPaletteColors.take(2) + (activePreset?.colors ?: defaults) + defaults
+                combined.distinct().take(4)
+            }
+        }
+    }
 
     val thicknessReadout = remember(
         state.activeTool,
@@ -184,7 +323,8 @@ fun CollapsiblePenBoxDock(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .onGloballyPositioned { containerCoords = it },
     ) {
         val boxMaxW = maxWidth
         val boxMaxH = maxHeight
@@ -200,33 +340,8 @@ fun CollapsiblePenBoxDock(
         val maxAvailX = (containerW - effDockW - edgePadPx * 2f).coerceAtLeast(0f)
         val maxAvailY = (containerH - effDockH - edgePadPx - bottomPadPx).coerceAtLeast(0f)
 
-        val baseX = edgePadPx + liveXFrac.coerceIn(0f, 1f) * maxAvailX
-        val baseY = edgePadPx + liveYFrac.coerceIn(0f, 1f) * maxAvailY
-
-        val currentX = (baseX + dragDelta.x).coerceIn(edgePadPx, (containerW - effDockW - edgePadPx).coerceAtLeast(edgePadPx))
-        val currentY = (baseY + dragDelta.y).coerceIn(edgePadPx, (containerH - effDockH - bottomPadPx).coerceAtLeast(edgePadPx))
-
-        fun finishDockDrag() {
-            val newXFrac = if (maxAvailX > 1f) ((currentX - edgePadPx) / maxAvailX).coerceIn(0f, 1f) else 0f
-            val newYFrac = if (maxAvailY > 1f) ((currentY - edgePadPx) / maxAvailY).coerceIn(0f, 1f) else 0f
-            // Keep exact drop position anywhere on screen; only auto-flip orientation if flushed right against an edge
-            val edgeFlipMargin = with(density) { 18.dp.toPx() }
-            val nearTopOrBottom = (currentY <= edgePadPx + edgeFlipMargin) ||
-                (currentY + effDockH >= containerH - bottomPadPx - edgeFlipMargin)
-            val nearLeftOrRight = (currentX <= edgePadPx + edgeFlipMargin) ||
-                (currentX + effDockW >= containerW - edgePadPx - edgeFlipMargin)
-            val nextHorizontal = when {
-                nearTopOrBottom && !nearLeftOrRight -> true
-                nearLeftOrRight && !nearTopOrBottom -> false
-                else -> liveHorizontal
-            }
-            liveXFrac = newXFrac
-            liveYFrac = newYFrac
-            liveHorizontal = nextHorizontal
-            isDragging = false
-            dragDelta = Offset.Zero
-            onFreePositionChanged(newXFrac, newYFrac, nextHorizontal)
-        }
+        val currentX = edgePadPx + liveXFrac.coerceIn(0f, 1f) * maxAvailX
+        val currentY = edgePadPx + liveYFrac.coerceIn(0f, 1f) * maxAvailY
 
         // Click-outside scrim to close tool settings popover cleanly
         if (expanded && showToolPopover) {
@@ -289,6 +404,30 @@ fun CollapsiblePenBoxDock(
         ) {
             val activeBorderColor = if (isDragging) colors.accentBlue else colors.pillBorder
 
+            val bodyDragModifier = Modifier.freeDockDragHandle(
+                containerCoords = containerCoords,
+                currentX = currentX,
+                currentY = currentY,
+                maxAvailX = maxAvailX,
+                maxAvailY = maxAvailY,
+                edgePadPx = edgePadPx,
+                onDragStart = {
+                    isDragging = true
+                    showToolPopover = false
+                },
+                onPositionFractionUpdate = { xf, yf ->
+                    liveXFrac = xf
+                    liveYFrac = yf
+                },
+                onDragCommit = { xf, yf ->
+                    liveXFrac = xf
+                    liveYFrac = yf
+                    isDragging = false
+                    onFreePositionChanged(xf, yf, liveHorizontal)
+                },
+                onTap = null,
+            )
+
             if (!expanded) {
                 val toolToShow = if (state.activeTool in DockTools) state.activeTool else ToolKind.FOUNTAIN
                 Surface(
@@ -298,24 +437,29 @@ fun CollapsiblePenBoxDock(
                     shadowElevation = if (isDragging) 14.dp else 8.dp,
                     modifier = Modifier
                         .size(46.dp)
-                        .pointerInput(liveXFrac, liveYFrac, liveHorizontal, containerW, containerH) {
-                            detectDragGestures(
-                                onDragStart = {
-                                    isDragging = true
-                                    showToolPopover = false
-                                },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    dragDelta += dragAmount
-                                },
-                                onDragEnd = { finishDockDrag() },
-                                onDragCancel = {
-                                    isDragging = false
-                                    dragDelta = Offset.Zero
-                                },
-                            )
-                        }
-                        .clickable { onExpandedChange(true) },
+                        .freeDockDragHandle(
+                            containerCoords = containerCoords,
+                            currentX = currentX,
+                            currentY = currentY,
+                            maxAvailX = maxAvailX,
+                            maxAvailY = maxAvailY,
+                            edgePadPx = edgePadPx,
+                            onDragStart = {
+                                isDragging = true
+                                showToolPopover = false
+                            },
+                            onPositionFractionUpdate = { xf, yf ->
+                                liveXFrac = xf
+                                liveYFrac = yf
+                            },
+                            onDragCommit = { xf, yf ->
+                                liveXFrac = xf
+                                liveYFrac = yf
+                                isDragging = false
+                                onFreePositionChanged(xf, yf, liveHorizontal)
+                            },
+                            onTap = { onExpandedChange(true) },
+                        ),
                 ) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Icon(
@@ -338,30 +482,33 @@ fun CollapsiblePenBoxDock(
                     }
                 }
             } else {
-                val dragHandleModifier = Modifier
-                    .clickable {
-                        // Tap grip handle to flip Vertical <-> Horizontal right in place
+                val gripDragModifier = Modifier.freeDockDragHandle(
+                    containerCoords = containerCoords,
+                    currentX = currentX,
+                    currentY = currentY,
+                    maxAvailX = maxAvailX,
+                    maxAvailY = maxAvailY,
+                    edgePadPx = edgePadPx,
+                    onDragStart = {
+                        isDragging = true
+                        showToolPopover = false
+                    },
+                    onPositionFractionUpdate = { xf, yf ->
+                        liveXFrac = xf
+                        liveYFrac = yf
+                    },
+                    onDragCommit = { xf, yf ->
+                        liveXFrac = xf
+                        liveYFrac = yf
+                        isDragging = false
+                        onFreePositionChanged(xf, yf, liveHorizontal)
+                    },
+                    onTap = {
                         val toggled = !liveHorizontal
                         liveHorizontal = toggled
                         onFreePositionChanged(liveXFrac, liveYFrac, toggled)
-                    }
-                    .pointerInput(liveXFrac, liveYFrac, liveHorizontal, containerW, containerH) {
-                        detectDragGestures(
-                            onDragStart = {
-                                isDragging = true
-                                showToolPopover = false
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                dragDelta += dragAmount
-                            },
-                            onDragEnd = { finishDockDrag() },
-                            onDragCancel = {
-                                isDragging = false
-                                dragDelta = Offset.Zero
-                            },
-                        )
-                    }
+                    },
+                )
 
                 val collapseIcon = when {
                     liveHorizontal && liveYFrac < 0.5f -> LucideIcons.ChevronUp
@@ -383,8 +530,20 @@ fun CollapsiblePenBoxDock(
                     else -> colors.accentBlue
                 }
 
+                fun onTapQuickColor(argb: Int) {
+                    when (state.activeTool) {
+                        ToolKind.LASER -> popoverCallbacks.onSetLaserColor(argb)
+                        ToolKind.ERASER, ToolKind.LASSO -> {
+                            onSelectTool(ToolKind.FOUNTAIN)
+                            popoverCallbacks.onSelectColor(argb)
+                        }
+                        else -> popoverCallbacks.onSelectColor(argb)
+                    }
+                }
+
                 if (liveHorizontal) {
-                    // Horizontal Floating Bar mode (movable anywhere)
+                    val hScroll = rememberScrollState()
+                    // Horizontal Floating Bar mode (movable anywhere on screen)
                     Surface(
                         shape = RoundedCornerShape(24.dp),
                         color = colors.surfaceBar,
@@ -392,20 +551,20 @@ fun CollapsiblePenBoxDock(
                         shadowElevation = if (isDragging) 14.dp else 10.dp,
                         modifier = Modifier
                             .height(50.dp)
-                            .widthIn(max = (boxMaxW - 20.dp).coerceAtLeast(240.dp)),
+                            .widthIn(max = (boxMaxW - 16.dp).coerceAtLeast(240.dp))
+                            .then(bodyDragModifier),
                     ) {
                         Row(
-                            modifier = Modifier
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 8.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
+                            // Dedicated Grip Handle pinned outside scroll area (drag = move, tap = flip vertical)
                             Box(
                                 modifier = Modifier
-                                    .size(width = 28.dp, height = 38.dp)
+                                    .size(width = 30.dp, height = 38.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .then(dragHandleModifier),
+                                    .then(gripDragModifier),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
@@ -416,52 +575,73 @@ fun CollapsiblePenBoxDock(
                                 )
                             }
 
-                            DockTools.forEach { tool ->
-                                val selected = state.activeTool == tool
-                                MinimalistDockToolButton(
-                                    tool = tool,
-                                    selected = selected,
-                                    accent = accentColorFor(tool),
-                                    onClick = {
-                                        if (selected) {
-                                            showToolPopover = !showToolPopover
-                                        } else {
-                                            onSelectTool(tool)
-                                            showToolPopover = true
-                                        }
-                                    },
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .horizontalScroll(hScroll, enabled = hScroll.maxValue > 0),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                DockTools.forEach { tool ->
+                                    val selected = state.activeTool == tool
+                                    MinimalistDockToolButton(
+                                        tool = tool,
+                                        selected = selected,
+                                        accent = accentColorFor(tool),
+                                        onClick = {
+                                            if (selected) {
+                                                showToolPopover = !showToolPopover
+                                            } else {
+                                                onSelectTool(tool)
+                                                showToolPopover = true
+                                            }
+                                        },
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .padding(horizontal = 4.dp)
+                                        .width(1.dp)
+                                        .height(22.dp)
+                                        .background(colors.popoverDivider),
+                                )
+
+                                // 4 Quick Favorite Color Dots
+                                quickColorSwatches.forEach { swatchArgb ->
+                                    val isCurrentColor = swatchArgb == indicatorColorArgb
+                                    QuickRailColorDot(
+                                        colorArgb = swatchArgb,
+                                        selected = isCurrentColor,
+                                        accentBorder = colors.accentBlue,
+                                        onClick = { onTapQuickColor(swatchArgb) },
+                                    )
+                                }
+
+                                Spacer(Modifier.width(3.dp))
+
+                                Text(
+                                    text = thicknessReadout,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { showToolPopover = !showToolPopover }
+                                        .padding(horizontal = 5.dp, vertical = 4.dp),
+                                )
+
+                                CheckeredColorDot(
+                                    colorArgb = indicatorColorArgb,
+                                    size = 20.dp,
+                                    borderColor = Color.White.copy(alpha = 0.85f),
+                                    borderWidth = 1.5.dp,
+                                    modifier = Modifier.clickable { showToolPopover = !showToolPopover },
                                 )
                             }
 
-                            Box(
-                                modifier = Modifier
-                                    .padding(horizontal = 4.dp)
-                                    .width(1.dp)
-                                    .height(22.dp)
-                                    .background(colors.popoverDivider),
-                            )
-
-                            Text(
-                                text = thicknessReadout,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { showToolPopover = !showToolPopover }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                            )
-
-                            CheckeredColorDot(
-                                colorArgb = indicatorColorArgb,
-                                size = 20.dp,
-                                borderColor = Color.White.copy(alpha = 0.85f),
-                                borderWidth = 1.5.dp,
-                                modifier = Modifier.clickable { showToolPopover = !showToolPopover },
-                            )
-
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(2.dp))
 
                             Box(
                                 modifier = Modifier
@@ -484,7 +664,8 @@ fun CollapsiblePenBoxDock(
                         }
                     }
                 } else {
-                    // Vertical Floating Rail mode (movable anywhere)
+                    val vScroll = rememberScrollState()
+                    // Vertical Floating Rail mode (movable anywhere on screen)
                     Surface(
                         shape = RoundedCornerShape(24.dp),
                         color = colors.surfaceBar,
@@ -492,20 +673,20 @@ fun CollapsiblePenBoxDock(
                         shadowElevation = if (isDragging) 14.dp else 10.dp,
                         modifier = Modifier
                             .width(50.dp)
-                            .heightIn(max = (boxMaxH - 28.dp).coerceAtLeast(220.dp)),
+                            .heightIn(max = (boxMaxH - 24.dp).coerceAtLeast(240.dp))
+                            .then(bodyDragModifier),
                     ) {
                         Column(
-                            modifier = Modifier
-                                .verticalScroll(rememberScrollState())
-                                .padding(vertical = 8.dp),
+                            modifier = Modifier.padding(vertical = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
+                            // Dedicated Grip Handle pinned outside scroll area (drag = move, tap = flip horizontal)
                             Box(
                                 modifier = Modifier
                                     .size(width = 40.dp, height = 28.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .then(dragHandleModifier),
+                                    .then(gripDragModifier),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
@@ -516,54 +697,85 @@ fun CollapsiblePenBoxDock(
                                 )
                             }
 
-                            DockTools.forEach { tool ->
-                                val selected = state.activeTool == tool
-                                MinimalistDockToolButton(
-                                    tool = tool,
-                                    selected = selected,
-                                    accent = accentColorFor(tool),
-                                    onClick = {
-                                        if (selected) {
-                                            showToolPopover = !showToolPopover
-                                        } else {
-                                            onSelectTool(tool)
-                                            showToolPopover = true
-                                        }
-                                    },
-                                )
-                            }
-
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-                                color = colors.popoverDivider,
-                            )
-
-                            Text(
-                                text = thicknessReadout,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.textPrimary,
-                                maxLines = 1,
+                            Column(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { showToolPopover = !showToolPopover }
-                                    .padding(horizontal = 5.dp, vertical = 2.dp),
-                            )
+                                    .weight(1f, fill = false)
+                                    .verticalScroll(vScroll, enabled = vScroll.maxValue > 0),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                DockTools.forEach { tool ->
+                                    val selected = state.activeTool == tool
+                                    MinimalistDockToolButton(
+                                        tool = tool,
+                                        selected = selected,
+                                        accent = accentColorFor(tool),
+                                        onClick = {
+                                            if (selected) {
+                                                showToolPopover = !showToolPopover
+                                            } else {
+                                                onSelectTool(tool)
+                                                showToolPopover = true
+                                            }
+                                        },
+                                    )
+                                }
 
-                            CheckeredColorDot(
-                                colorArgb = indicatorColorArgb,
-                                size = 20.dp,
-                                borderColor = Color.White.copy(alpha = 0.85f),
-                                borderWidth = 1.5.dp,
-                                modifier = Modifier.clickable { showToolPopover = !showToolPopover },
-                            )
-                            if (indicatorOpacityPct < 100 && state.activeTool != ToolKind.ERASER && state.activeTool != ToolKind.LASSO) {
-                                Text(
-                                    text = "${indicatorOpacityPct}%",
-                                    fontSize = 9.sp,
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                                    color = colors.popoverDivider,
                                 )
+
+                                // 4 Quick Favorite Color Dots in a compact 2×2 grid on the vertical rail
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(vertical = 2.dp),
+                                ) {
+                                    quickColorSwatches.chunked(2).forEach { rowColors ->
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            rowColors.forEach { swatchArgb ->
+                                                QuickRailColorDot(
+                                                    colorArgb = swatchArgb,
+                                                    selected = swatchArgb == indicatorColorArgb,
+                                                    accentBorder = colors.accentBlue,
+                                                    onClick = { onTapQuickColor(swatchArgb) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text(
+                                    text = thicknessReadout,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { showToolPopover = !showToolPopover }
+                                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                                )
+
+                                CheckeredColorDot(
+                                    colorArgb = indicatorColorArgb,
+                                    size = 20.dp,
+                                    borderColor = Color.White.copy(alpha = 0.85f),
+                                    borderWidth = 1.5.dp,
+                                    modifier = Modifier.clickable { showToolPopover = !showToolPopover },
+                                )
+                                if (indicatorOpacityPct < 100 && state.activeTool != ToolKind.ERASER && state.activeTool != ToolKind.LASSO) {
+                                    Text(
+                                        text = "${indicatorOpacityPct}%",
+                                        fontSize = 9.sp,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
 
                             Spacer(Modifier.height(2.dp))
@@ -595,6 +807,29 @@ fun CollapsiblePenBoxDock(
 }
 
 @Composable
+private fun QuickRailColorDot(
+    colorArgb: Int,
+    selected: Boolean,
+    accentBorder: Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(16.dp)
+            .clip(CircleShape)
+            .border(
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) accentBorder else Color.White.copy(alpha = 0.35f),
+                shape = CircleShape,
+            )
+            .padding(2.dp)
+            .clip(CircleShape)
+            .background(Color(colorArgb).copy(alpha = 1f))
+            .clickable(onClick = onClick),
+    )
+}
+
+@Composable
 private fun MinimalistDockToolButton(
     tool: ToolKind,
     selected: Boolean,
@@ -604,8 +839,8 @@ private fun MinimalistDockToolButton(
     val colors = NoteinTheme.colors
     Box(
         modifier = Modifier
-            .size(38.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .size(36.dp)
+            .clip(RoundedCornerShape(11.dp))
             .background(if (selected) colors.drawerSelectedItemBg else Color.Transparent)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -621,10 +856,10 @@ private fun MinimalistDockToolButton(
                 modifier = Modifier.size(18.dp),
             )
             if (hasInkAccentBar(tool)) {
-                Spacer(Modifier.height(2.5.dp))
+                Spacer(Modifier.height(2.dp))
                 Box(
                     modifier = Modifier
-                        .width(14.dp)
+                        .width(13.dp)
                         .height(2.5.dp)
                         .clip(CircleShape)
                         .background(accent),

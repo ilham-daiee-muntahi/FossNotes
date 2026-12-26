@@ -1,17 +1,21 @@
 package com.fossnotes.feature.editor
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,10 +23,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -31,41 +38,97 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.fossnotes.core.designsystem.LucideIcons
 import com.fossnotes.core.designsystem.NoteinTheme
 import com.fossnotes.core.designsystem.tr
 import com.fossnotes.core.model.AddPageMode
 import com.fossnotes.core.model.DualLinkItem
+import com.fossnotes.core.model.LibrarySortBy
+import com.fossnotes.core.model.NoteMeta
 import com.fossnotes.core.model.PageModel
+import com.fossnotes.core.model.PageNumberPosition
+import com.fossnotes.core.model.QuoteMarkupKind
 import com.fossnotes.core.model.ShapeItem
 import com.fossnotes.engine.canvas.FossNotesCanvasView
 import com.fossnotes.engine.canvas.MutationDelta
+import kotlinx.coroutines.delay
 
 private val SplitDividerThickness = 14.dp
 private const val MIN_SPLIT_FRACTION = 0.20f
 private const val MAX_SPLIT_FRACTION = 0.80f
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+/**
+ * Toggles Android immersive fullscreen (hiding status & navigation bars with transient swipe-to-peek)
+ * while Focus Mode is active, and always restores system bars cleanly on exit or disposal.
+ */
+@Composable
+internal fun FocusModeSystemBarsEffect(enabled: Boolean) {
+    val context = LocalContext.current
+    val view = LocalView.current
+
+    DisposableEffect(enabled, view) {
+        val window = context.findActivity()?.window
+        val controller = if (window != null) WindowCompat.getInsetsController(window, view) else null
+        if (controller != null) {
+            if (enabled) {
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            if (enabled && controller != null) {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+}
+
 /**
  * Hosts either a single full-size primary document canvas, or two live documents arranged
  * side-by-side ([SplitOrientation.HORIZONTAL]) or top-to-bottom ([SplitOrientation.VERTICAL])
- * separated by a smoothly draggable resize divider (double-tap divider to reset to 50/50).
+ * separated by a jitter-free draggable resize divider (double-tap divider to reset to 50/50).
  */
 @Composable
 internal fun DualPaneSplitContainer(
@@ -83,6 +146,7 @@ internal fun DualPaneSplitContainer(
     }
 
     val density = LocalDensity.current
+    var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var liveFraction by remember { mutableFloatStateOf(dividerFraction.coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)) }
     var isDragging by remember { mutableStateOf(false) }
 
@@ -92,7 +156,11 @@ internal fun DualPaneSplitContainer(
         }
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .onGloballyPositioned { containerCoords = it },
+    ) {
         val dividerPx = with(density) { SplitDividerThickness.toPx() }
         if (orientation == SplitOrientation.HORIZONTAL) {
             val totalWidthPx = constraints.maxWidth.toFloat()
@@ -107,13 +175,16 @@ internal fun DualPaneSplitContainer(
                 )
                 SplitResizeDivider(
                     orientation = SplitOrientation.HORIZONTAL,
+                    containerCoords = containerCoords,
+                    dividerPx = dividerPx,
                     usableSpanPx = usableWidthPx,
                     isDragging = isDragging,
                     onDragStart = { isDragging = true },
-                    onDragDeltaFraction = { deltaFrac ->
-                        liveFraction = (liveFraction + deltaFrac).coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
+                    onFractionUpdate = { frac ->
+                        liveFraction = frac.coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
                     },
-                    onDragEnd = {
+                    onDragEnd = { frac ->
+                        liveFraction = frac.coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
                         isDragging = false
                         onDividerFractionChanged(liveFraction)
                     },
@@ -141,13 +212,16 @@ internal fun DualPaneSplitContainer(
                 )
                 SplitResizeDivider(
                     orientation = SplitOrientation.VERTICAL,
+                    containerCoords = containerCoords,
+                    dividerPx = dividerPx,
                     usableSpanPx = usableHeightPx,
                     isDragging = isDragging,
                     onDragStart = { isDragging = true },
-                    onDragDeltaFraction = { deltaFrac ->
-                        liveFraction = (liveFraction + deltaFrac).coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
+                    onFractionUpdate = { frac ->
+                        liveFraction = frac.coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
                     },
-                    onDragEnd = {
+                    onDragEnd = { frac ->
+                        liveFraction = frac.coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
                         isDragging = false
                         onDividerFractionChanged(liveFraction)
                     },
@@ -169,11 +243,13 @@ internal fun DualPaneSplitContainer(
 @Composable
 private fun SplitResizeDivider(
     orientation: SplitOrientation,
+    containerCoords: LayoutCoordinates?,
+    dividerPx: Float,
     usableSpanPx: Float,
     isDragging: Boolean,
     onDragStart: () -> Unit,
-    onDragDeltaFraction: (Float) -> Unit,
-    onDragEnd: () -> Unit,
+    onFractionUpdate: (Float) -> Unit,
+    onDragEnd: (Float) -> Unit,
     onDoubleTapReset: () -> Unit,
 ) {
     val colors = NoteinTheme.colors
@@ -182,43 +258,77 @@ private fun SplitResizeDivider(
     val handleColor = if (isDragging) colors.accentBlue else colors.textSecondary.copy(alpha = 0.55f)
     val edgeLineColor = colors.popoverDivider
 
-    val dragModifier = if (isHorizontalSplit) {
+    var dividerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val latestContainer by rememberUpdatedState(containerCoords)
+    val latestUsableSpan by rememberUpdatedState(usableSpanPx)
+    val latestDividerPx by rememberUpdatedState(dividerPx)
+    val latestIsHoriz by rememberUpdatedState(isHorizontalSplit)
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnUpdate by rememberUpdatedState(onFractionUpdate)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+
+    val sizeMod = if (isHorizontalSplit) {
         Modifier
             .width(SplitDividerThickness)
             .fillMaxHeight()
-            .pointerInput(orientation, usableSpanPx) {
-                detectHorizontalDragGestures(
-                    onDragStart = { onDragStart() },
-                    onDragEnd = { onDragEnd() },
-                    onDragCancel = { onDragEnd() },
-                    onHorizontalDrag = { change, dragAmount ->
-                        change.consume()
-                        onDragDeltaFraction(dragAmount / usableSpanPx)
-                    },
-                )
-            }
     } else {
         Modifier
             .fillMaxWidth()
             .height(SplitDividerThickness)
-            .pointerInput(orientation, usableSpanPx) {
-                detectVerticalDragGestures(
-                    onDragStart = { onDragStart() },
-                    onDragEnd = { onDragEnd() },
-                    onDragCancel = { onDragEnd() },
-                    onVerticalDrag = { change, dragAmount ->
-                        change.consume()
-                        onDragDeltaFraction(dragAmount / usableSpanPx)
-                    },
-                )
-            }
     }
 
     Box(
-        modifier = dragModifier
+        modifier = sizeMod
             .background(barBg)
+            .onGloballyPositioned { dividerCoords = it }
             .pointerInput(orientation) {
                 detectTapGestures(onDoubleTap = { onDoubleTapReset() })
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val cCoords = latestContainer
+                    val dCoords = dividerCoords
+                    if (cCoords == null || dCoords == null || !cCoords.isAttached || !dCoords.isAttached) {
+                        return@awaitEachGesture
+                    }
+                    val startInContainer = cCoords.localPositionOf(dCoords, down.position)
+                    val touchSlop = viewConfiguration.touchSlop
+                    var dragged = false
+                    var lastFrac = 0.5f
+
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (dragged) {
+                                change.consume()
+                                latestOnDragEnd(lastFrac)
+                            }
+                            break
+                        }
+                        val curC = latestContainer
+                        val curD = dividerCoords
+                        if (curC == null || curD == null || !curC.isAttached || !curD.isAttached) continue
+                        val curInContainer = curC.localPositionOf(curD, change.position)
+                        val dist = (curInContainer - startInContainer).getDistance()
+                        if (!dragged && dist > touchSlop * 0.5f) {
+                            dragged = true
+                            latestOnDragStart()
+                        }
+                        if (dragged) {
+                            change.consume()
+                            val span = latestUsableSpan.coerceAtLeast(1f)
+                            val halfDiv = latestDividerPx * 0.5f
+                            val axisPos = if (latestIsHoriz) curInContainer.x else curInContainer.y
+                            lastFrac = ((axisPos - halfDiv) / span).coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
+                            latestOnUpdate(lastFrac)
+                        }
+                    }
+                    if (dragged) {
+                        latestOnDragEnd(lastFrac)
+                    }
+                }
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -272,24 +382,36 @@ private fun SplitResizeDivider(
 
 /**
  * Full-featured secondary PDF / note pane inside Split Screen.
- * Renders a live [FossNotesCanvasView] with crisp zoom tiles, multi-page scrolling,
- * ink/shape annotation persistence, a document picker for all PDFs/notes, and a
- * 1-tap Horizontal ↔ Vertical split layout toggle.
+ * Renders a live [FossNotesCanvasView] with crisp zoom tiles, its own independent draggable
+ * page scrollbar + Go-to-Page dialog, independent Undo/Redo, Swap Panes, a searchable & sortable
+ * PDF/Note picker, and 1-tap Horizontal ↔ Vertical split layout switching.
  */
 @Composable
 internal fun SplitScreenSecondaryCanvasPane(
     state: EditorUiState,
     viewModel: EditorViewModel,
     onSelectNote: (noteId: String, title: String) -> Unit,
+    onSwapPanes: () -> Unit,
     onToggleOrientation: () -> Unit,
     onDropSnipLink: () -> Unit,
     onDualLinkTapped: (DualLinkItem) -> Unit,
+    onAskAiText: (text: String, pageOneBased: Int?) -> Unit = { _, _ -> },
+    onCopyText: (String) -> Unit = {},
+    onTranslateText: (String) -> Unit = {},
+    onDictionaryText: (String) -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = NoteinTheme.colors
-    var pickerExpanded by remember { mutableStateOf(false) }
+    var showDocPicker by remember { mutableStateOf(false) }
+    var showSecondaryGoToPage by remember { mutableStateOf(false) }
     var secondaryCanvasRef by remember { mutableStateOf<FossNotesCanvasView?>(null) }
+    var secondaryBoxSize by remember { mutableStateOf(IntSize.Zero) }
+    var secondaryViewportTick by remember { mutableIntStateOf(0) }
+    var secondaryLinkBackPage by remember { mutableStateOf<Int?>(null) }
+    var secondaryCanUndo by remember { mutableStateOf(false) }
+    var secondaryCanRedo by remember { mutableStateOf(false) }
+    var secondaryScrolling by remember { mutableStateOf(false) }
 
     val secNote = state.splitSecondaryNote
     val secContent = state.splitSecondaryContent
@@ -300,33 +422,40 @@ internal fun SplitScreenSecondaryCanvasPane(
         }
     }
 
-    // Build picker list: PDFs first (so picking a second PDF is effortless), then notes
-    val availableDocs = remember(state.allActiveNotes, state.openTabs) {
-        val merged = (state.openTabs + state.allActiveNotes).distinctBy { it.id }
-        merged.sortedWith(compareByDescending<com.fossnotes.core.model.NoteMeta> { it.isPdfDocument }.thenByDescending { it.modifiedAt })
+    LaunchedEffect(state.splitSecondaryPageIndex) {
+        secondaryScrolling = true
+        delay(1200L)
+        secondaryScrolling = false
     }
+
+    val needsFocusTopInset = state.focusMode && state.splitOrientation == SplitOrientation.HORIZONTAL
 
     Column(
         modifier = modifier.background(colors.canvasBg),
     ) {
-        // Compact Split-Pane Header Bar
-        Row(
+        // Compact Split-Pane Header Bar (respects status bar / cutout in Focus Mode Horizontal Split)
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(38.dp)
                 .background(colors.surfaceBar)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .then(if (needsFocusTopInset) Modifier.statusBarsPadding().displayCutoutPadding() else Modifier),
         ) {
-            // Document / PDF Picker Trigger
-            Box(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                // Document / PDF Picker Trigger (opens searchable & sortable picker dialog)
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = colors.surfacePopover,
                     border = BorderStroke(0.5.dp, colors.pillBorder),
                     modifier = Modifier
-                        .clickable { pickerExpanded = true },
+                        .weight(1f)
+                        .clickable { showDocPicker = true },
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -357,145 +486,113 @@ internal fun SplitScreenSecondaryCanvasPane(
                     }
                 }
 
-                DropdownMenu(
-                    expanded = pickerExpanded,
-                    onDismissRequest = { pickerExpanded = false },
-                    containerColor = colors.surfacePopover,
+                // Independent Undo & Redo for Pane 2
+                Box(
                     modifier = Modifier
-                        .widthIn(min = 210.dp, max = 290.dp)
-                        .heightIn(max = 360.dp),
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = secondaryCanUndo) { secondaryCanvasRef?.undo() },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    availableDocs.forEach { doc ->
-                        val selected = doc.id == secNote?.id
-                        DropdownMenuItem(
-                            text = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (doc.isPdfDocument) LucideIcons.FileText else LucideIcons.NotebookPen,
-                                        contentDescription = null,
-                                        tint = if (doc.isPdfDocument) Color(0xFFE57373) else colors.accentBlue,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Text(
-                                        text = doc.title,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        fontSize = 13.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (selected) colors.accentBlue else colors.textPrimary,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (doc.isPdfDocument) {
-                                        Surface(
-                                            shape = RoundedCornerShape(4.dp),
-                                            color = Color(0xFFE57373).copy(alpha = 0.16f),
-                                        ) {
-                                            Text(
-                                                text = "PDF",
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color(0xFFE57373),
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                            )
-                                        }
-                                    }
-                                    if (doc.isLocked) {
-                                        Icon(
-                                            imageVector = LucideIcons.Lock,
-                                            contentDescription = null,
-                                            tint = colors.textSecondary,
-                                            modifier = Modifier.size(12.dp),
-                                        )
-                                    }
-                                }
-                            },
-                            onClick = {
-                                pickerExpanded = false
-                                onSelectNote(doc.id, doc.title)
-                            },
+                    Icon(
+                        imageVector = LucideIcons.Undo2,
+                        contentDescription = tr("Undo"),
+                        tint = if (secondaryCanUndo) colors.iconPrimary else colors.textMuted.copy(alpha = 0.4f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = secondaryCanRedo) { secondaryCanvasRef?.redo() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = LucideIcons.Redo2,
+                        contentDescription = tr("Redo"),
+                        tint = if (secondaryCanRedo) colors.iconPrimary else colors.textMuted.copy(alpha = 0.4f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+
+                // Swap Panes button
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = secNote != null && secNote.id != state.noteMeta?.id, onClick = onSwapPanes),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = LucideIcons.ArrowLeftRight,
+                        contentDescription = tr("Swap Panes"),
+                        tint = if (secNote != null && secNote.id != state.noteMeta?.id) colors.iconPrimary else colors.textMuted.copy(alpha = 0.4f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+
+                // Drop Snip button when a snip is ready
+                if (state.pendingSnip != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.accentBlue,
+                        modifier = Modifier.clickable(onClick = onDropSnipLink),
+                    ) {
+                        Text(
+                            text = tr("Drop Snip"),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                         )
                     }
                 }
-            }
 
-            // Live Page Indicator
-            if (state.splitSecondaryPages.isNotEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = colors.surfacePopover,
+                // Switch Horizontal <-> Vertical Split button
+                val isHoriz = state.splitOrientation == SplitOrientation.HORIZONTAL
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onToggleOrientation),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = "${state.splitSecondaryPageIndex + 1}/${state.splitSecondaryPages.size}",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.textSecondary,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                    Icon(
+                        imageVector = if (isHoriz) LucideIcons.Rows2 else LucideIcons.Columns2,
+                        contentDescription = tr(if (isHoriz) "Vertical Split" else "Horizontal Split"),
+                        tint = colors.iconPrimary,
+                        modifier = Modifier.size(15.dp),
                     )
                 }
-            }
 
-            // Drop Snip button when a snip is ready
-            if (state.pendingSnip != null) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = colors.accentBlue,
-                    modifier = Modifier.clickable(onClick = onDropSnipLink),
+                // Close Split Screen button
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onClose),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = tr("Drop Snip"),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    Icon(
+                        imageVector = LucideIcons.X,
+                        contentDescription = tr("Close Split Screen"),
+                        tint = colors.iconPrimary,
+                        modifier = Modifier.size(15.dp),
                     )
                 }
-            }
-
-            // Switch Horizontal <-> Vertical Split button
-            val isHoriz = state.splitOrientation == SplitOrientation.HORIZONTAL
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onToggleOrientation),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (isHoriz) LucideIcons.Rows2 else LucideIcons.Columns2,
-                    contentDescription = tr(if (isHoriz) "Vertical Split" else "Horizontal Split"),
-                    tint = colors.iconPrimary,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-
-            // Close Split Screen button
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onClose),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = LucideIcons.X,
-                    contentDescription = tr("Close Split Screen"),
-                    tint = colors.iconPrimary,
-                    modifier = Modifier.size(16.dp),
-                )
             }
         }
 
         HorizontalDivider(thickness = 0.5.dp, color = colors.popoverDivider)
 
-        // Secondary Live PDF / Note Canvas
+        // Secondary Live PDF / Note Canvas + Independent Right-Edge Page Scrollbar
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(colors.canvasBg),
+                .background(colors.canvasBg)
+                .onSizeChanged { secondaryBoxSize = it },
         ) {
             when {
                 state.splitSecondaryLoading -> {
@@ -523,15 +620,20 @@ internal fun SplitScreenSecondaryCanvasPane(
                                     override fun onStrokesChanged(delta: MutationDelta) =
                                         viewModel.persistSecondaryStrokesDelta(delta)
 
-                                    override fun onHistoryStateChanged(canUndo: Boolean, canRedo: Boolean) = Unit
+                                    override fun onHistoryStateChanged(canUndo: Boolean, canRedo: Boolean) {
+                                        secondaryCanUndo = canUndo
+                                        secondaryCanRedo = canRedo
+                                    }
 
                                     override fun onCurrentPageChanged(pageIndex: Int) =
                                         viewModel.setSplitSecondaryPage(pageIndex)
 
                                     override fun onSelectionChanged(selectedCount: Int) = Unit
 
-                                    override fun onViewportChanged(pageIndex: Int, zoom: Float, offsetX: Float, offsetY: Float) =
+                                    override fun onViewportChanged(pageIndex: Int, zoom: Float, offsetX: Float, offsetY: Float) {
+                                        secondaryViewportTick++
                                         viewModel.onSecondaryViewportChanged(pageIndex, zoom, offsetX, offsetY)
+                                    }
 
                                     override fun onPdfZoomTileNeeded(
                                         page: PageModel,
@@ -563,6 +665,26 @@ internal fun SplitScreenSecondaryCanvasPane(
                                     override fun onStudyTapeToggled(shape: ShapeItem) = viewModel.saveSecondaryShape(shape)
                                     override fun onDeleteShape(shapeId: String) = viewModel.deleteSecondaryShape(shapeId)
                                     override fun onDualLinkTapped(item: DualLinkItem) = onDualLinkTapped(item)
+                                    override fun onTryFollowPdfLink(pageId: String, pageX: Float, pageY: Float): Boolean {
+                                        val target = viewModel.tryFollowSecondaryInternalPdfLink(pageId, pageX, pageY) ?: return false
+                                        val curIdx = viewModel.uiState.value.splitSecondaryPageIndex
+                                        if (target != curIdx) {
+                                            secondaryLinkBackPage = curIdx
+                                            view.jumpToPage(target)
+                                            viewModel.setSplitSecondaryPage(target)
+                                            return true
+                                        }
+                                        return false
+                                    }
+                                    override fun onPageLongPressed(
+                                        pageId: String,
+                                        pageX: Float,
+                                        pageY: Float,
+                                        screenX: Float,
+                                        screenY: Float,
+                                    ) {
+                                        viewModel.trySelectPdfWordAt(pageId, pageX, pageY, isSecondaryPane = true) {}
+                                    }
                                 }
                             }
                         },
@@ -631,6 +753,69 @@ internal fun SplitScreenSecondaryCanvasPane(
                             )
                         },
                     )
+
+                    // Secondary Pane PDF Text Selection Overlay
+                    val secSelection = state.activePdfTextSelection?.takeIf { it.isSecondaryPane }
+                    val secSelPage = secSelection?.let { sel -> state.splitSecondaryPages.firstOrNull { it.id == sel.pageId } }
+                    if (secSelection != null && secSelPage != null) {
+                        val secPageOneBased = state.splitSecondaryPages.indexOfFirst { it.id == secSelPage.id }.takeIf { it >= 0 }?.plus(1)
+                        PdfTextSelectionOverlay(
+                            selection = secSelection,
+                            page = secSelPage,
+                            canvasView = secondaryCanvasRef,
+                            canvasBoxSize = secondaryBoxSize,
+                            viewportTick = secondaryViewportTick,
+                            onUpdateRange = viewModel::updatePdfTextSelectionRange,
+                            onExpandLine = viewModel::expandPdfTextSelectionToLine,
+                            onExpandSentence = viewModel::expandPdfTextSelectionToSentence,
+                            onAskAi = { txt -> onAskAiText(txt, secPageOneBased) },
+                            onHighlight = { viewModel.markupActivePdfSelection(QuoteMarkupKind.HIGHLIGHT, 0x66FFEB3B) },
+                            onUnderline = { viewModel.markupActivePdfSelection(QuoteMarkupKind.UNDERLINE, 0xFF3E7BFA.toInt()) },
+                            onCopy = onCopyText,
+                            onTranslate = onTranslateText,
+                            onDictionary = onDictionaryText,
+                            onDismiss = viewModel::clearPdfTextSelection,
+                        )
+                    }
+
+                    // Brief "← Back to p. X" pill for Secondary Pane internal PDF link jumps
+                    secondaryLinkBackPage?.let { returnIdx ->
+                        InternalPdfLinkBackPill(
+                            returnPageIndex = returnIdx,
+                            onJumpBack = { idx ->
+                                secondaryCanvasRef?.jumpToPage(idx)
+                                viewModel.setSplitSecondaryPage(idx)
+                                secondaryLinkBackPage = null
+                            },
+                            onDismiss = { secondaryLinkBackPage = null },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 18.dp),
+                        )
+                    }
+
+                    // Independent Right-Edge Draggable Page Scrollbar for the Split PDF / Note
+                    if (!secContent.unboundedNote &&
+                        state.splitSecondaryPages.isNotEmpty() &&
+                        state.settings.pageNumberPosition != PageNumberPosition.HIDDEN
+                    ) {
+                        DraggablePageScrollHandle(
+                            currentPageIndex = state.splitSecondaryPageIndex,
+                            totalPages = state.splitSecondaryPages.size,
+                            isLeftEdge = false,
+                            isActivelyScrolling = secondaryScrolling,
+                            onJumpToPage = { idx ->
+                                secondaryCanvasRef?.jumpToPage(idx)
+                                viewModel.setSplitSecondaryPage(idx)
+                            },
+                            onOpenOverview = { showSecondaryGoToPage = true },
+                            onDoubleTapGoToPage = { showSecondaryGoToPage = true },
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .padding(top = 24.dp, bottom = 24.dp),
+                        )
+                    }
                 }
                 else -> {
                     Column(
@@ -651,6 +836,291 @@ internal fun SplitScreenSecondaryCanvasPane(
                             fontSize = 13.sp,
                             color = colors.textSecondary,
                         )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSecondaryGoToPage && state.splitSecondaryPages.isNotEmpty()) {
+        GoToPageDialog(
+            currentPage = state.splitSecondaryPageIndex + 1,
+            totalPages = state.splitSecondaryPages.size,
+            onDismiss = { showSecondaryGoToPage = false },
+            onGoToPage = { oneBased ->
+                showSecondaryGoToPage = false
+                val target = (oneBased - 1).coerceIn(0, state.splitSecondaryPages.lastIndex)
+                secondaryCanvasRef?.jumpToPage(target)
+                viewModel.setSplitSecondaryPage(target)
+            },
+        )
+    }
+
+    if (showDocPicker) {
+        val mergedDocs = remember(state.allActiveNotes, state.openTabs) {
+            (state.openTabs + state.allActiveNotes).distinctBy { it.id }
+        }
+        SplitDocumentPickerDialog(
+            documents = mergedDocs,
+            currentSelectedId = secNote?.id,
+            currentSort = state.settings.librarySortBy,
+            onChangeSort = viewModel::setLibrarySortBy,
+            onSelect = { doc ->
+                showDocPicker = false
+                onSelectNote(doc.id, doc.title)
+            },
+            onDismiss = { showDocPicker = false },
+        )
+    }
+}
+
+@Composable
+private fun SplitDocumentPickerDialog(
+    documents: List<NoteMeta>,
+    currentSelectedId: String?,
+    currentSort: LibrarySortBy,
+    onChangeSort: (LibrarySortBy) -> Unit,
+    onSelect: (NoteMeta) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = NoteinTheme.colors
+    var query by remember { mutableStateOf("") }
+    var typeTab by remember { mutableStateOf(0) } // 0 = All, 1 = PDF, 2 = Note
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+
+    val filtered = remember(documents, query, typeTab, currentSort) {
+        val q = query.trim().lowercase()
+        val matching = documents.filter { doc ->
+            val typeOk = when (typeTab) {
+                1 -> doc.isPdfDocument
+                2 -> !doc.isPdfDocument
+                else -> true
+            }
+            typeOk && (q.isEmpty() || doc.title.lowercase().contains(q))
+        }
+        currentSort.sortNotes(matching)
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = colors.surfacePopover,
+            border = BorderStroke(1.dp, colors.pillBorder),
+            shadowElevation = 14.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 520.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = tr("Pick PDF / Note"),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.surfaceBar,
+                            border = BorderStroke(0.5.dp, colors.pillBorder),
+                            modifier = Modifier.clickable { sortMenuExpanded = true },
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = LucideIcons.ArrowUpDown,
+                                    contentDescription = tr("Sort by"),
+                                    tint = colors.accentBlue,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = tr(currentSort.shortLabel),
+                                    fontSize = 11.sp,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = sortMenuExpanded,
+                            onDismissRequest = { sortMenuExpanded = false },
+                            containerColor = colors.surfaceBar,
+                        ) {
+                            LibrarySortBy.entries.forEach { opt ->
+                                val active = opt == currentSort
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = tr(opt.displayName),
+                                            fontSize = 13.sp,
+                                            color = if (active) colors.accentBlue else colors.textPrimary,
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        if (active) {
+                                            Icon(LucideIcons.Check, null, tint = colors.accentBlue, modifier = Modifier.size(15.dp))
+                                        }
+                                    },
+                                    onClick = {
+                                        sortMenuExpanded = false
+                                        onChangeSort(opt)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(LucideIcons.X, contentDescription = tr("Close"), tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                    }
+                }
+
+                // Search Bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surfaceBar)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(LucideIcons.Search, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(15.dp))
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = colors.textPrimary, fontSize = 13.sp),
+                        cursorBrush = SolidColor(colors.accentBlue),
+                        modifier = Modifier.weight(1f),
+                        decorationBox = { inner ->
+                            if (query.isEmpty()) {
+                                Text(tr("Search notes & PDFs…"), color = colors.textMuted, fontSize = 13.sp)
+                            }
+                            inner()
+                        },
+                    )
+                    if (query.isNotEmpty()) {
+                        Icon(
+                            LucideIcons.X,
+                            contentDescription = "Clear",
+                            tint = colors.textSecondary,
+                            modifier = Modifier
+                                .size(15.dp)
+                                .clickable { query = "" },
+                        )
+                    }
+                }
+
+                // Filter Tabs: All | PDF | Note
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("All", "PDF", "Note").forEachIndexed { idx, label ->
+                        val active = typeTab == idx
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) colors.accentBlue.copy(alpha = 0.2f) else colors.surfaceBar,
+                            border = BorderStroke(0.75.dp, if (active) colors.accentBlue else colors.pillBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { typeTab = idx },
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = tr(label),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (active) colors.accentBlue else colors.textPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = colors.popoverDivider)
+
+                if (filtered.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(120.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(tr("No matching documents"), fontSize = 13.sp, color = colors.textSecondary)
+                    }
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.weight(1f, fill = false),
+                    ) {
+                        items(filtered, key = { it.id }) { doc ->
+                            val selected = doc.id == currentSelectedId
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) colors.accentBlue.copy(alpha = 0.14f) else Color.Transparent,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelect(doc) },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (doc.isPdfDocument) LucideIcons.FileText else LucideIcons.NotebookPen,
+                                        contentDescription = null,
+                                        tint = if (doc.isPdfDocument) Color(0xFFE57373) else colors.accentBlue,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = doc.title,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (selected) colors.accentBlue else colors.textPrimary,
+                                        )
+                                        Text(
+                                            text = "${doc.totalPagesCount}P" + if (doc.isPdfDocument) " · PDF" else "",
+                                            fontSize = 11.sp,
+                                            color = colors.textMuted,
+                                        )
+                                    }
+                                    if (doc.isLocked) {
+                                        Icon(LucideIcons.Lock, null, tint = colors.textSecondary, modifier = Modifier.size(13.dp))
+                                    }
+                                    if (selected) {
+                                        Icon(LucideIcons.Check, null, tint = colors.accentBlue, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -1152,16 +1152,26 @@ fun WordStudyPopupDialog(
     onLookupWord: (String) -> Unit,
     onTranslate: (String, String) -> Unit,
     onMarkupText: (QuoteMarkupKind, Int, String, String) -> Unit,
+    initialSelectedText: String = "",
+    autoTranslateOnOpen: Boolean = false,
 ) {
     val context = LocalContext.current
-    var selectedText by remember {
+    var selectedText by remember(initialSelectedText) {
         mutableStateOf(
-            pageText.split(Regex("\\s+")).firstOrNull { it.length >= 4 } ?: pageText.take(60),
+            initialSelectedText.ifBlank {
+                pageText.split(Regex("\\s+")).firstOrNull { it.length >= 4 } ?: pageText.take(60)
+            },
         )
     }
     var targetLang by remember { mutableStateOf(defaultTargetLang) }
     var noteComment by remember { mutableStateOf("") }
     var markupColor by remember { mutableIntStateOf(0x66FFEB3B) }
+
+    LaunchedEffect(initialSelectedText, autoTranslateOnOpen) {
+        if (autoTranslateOnOpen && initialSelectedText.isNotBlank()) {
+            onTranslate(initialSelectedText, targetLang)
+        }
+    }
 
     LaunchedEffect(selectedText, instantDictionaryEnabled) {
         val firstWord = selectedText.trim().split(Regex("\\s+")).firstOrNull().orEmpty()

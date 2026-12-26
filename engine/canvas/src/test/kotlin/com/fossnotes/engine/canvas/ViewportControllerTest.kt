@@ -67,4 +67,22 @@ class ViewportControllerTest {
         assertThat(frameAfter.width).isWithin(1e-2f).of(frameBefore.width + 440f)
         assertThat(frameAfter.height).isWithin(1e-2f).of(frameBefore.height + 300f)
     }
+
+    @Test
+    fun toggleDoubleTapFitWidth_fitsWidthAndTogglesZoomInWhenAlreadyFitted() {
+        val page = PageModel(id = "p1", noteId = "n1", paperSpec = PaperSpec.A4)
+        val vp = ViewportController()
+        vp.setViewportSize(1080f, 1920f)
+        vp.setPages(listOf(page), unbounded = false)
+        vp.fitPageWidth(0)
+        val fitZoom = vp.zoom
+
+        // Already at fit-width -> double-tap zooms in (~1.8x)
+        vp.toggleDoubleTapFitWidth(540f, 960f)
+        assertThat(vp.zoom).isGreaterThan(fitZoom * 1.5f)
+
+        // Zoomed in -> double-tap snaps cleanly back to fit-width
+        vp.toggleDoubleTapFitWidth(540f, 960f)
+        assertThat(vp.zoom).isWithin(0.02f).of(fitZoom)
+    }
 }

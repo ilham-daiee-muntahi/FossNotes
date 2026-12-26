@@ -48,6 +48,14 @@ data class FossNotesArchivePayload(
  */
 object FossNotesArchiveCodec {
     private const val MAX_ARCHIVE_BYTES = 100L * 1024L * 1024L
+    private const val MAX_ENTRY_COUNT = 5_000
+    private val SAFE_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
+    private val SAFE_MEDIA_NAME_REGEX = Regex("^[A-Za-z0-9._-]{1,128}$")
+
+    fun isSafeId(id: String): Boolean = SAFE_ID_REGEX.matches(id)
+
+    fun isSafeMediaFileName(name: String): Boolean =
+        name.isNotBlank() && name != "." && name != ".." && !name.contains("..") && SAFE_MEDIA_NAME_REGEX.matches(name)
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -73,7 +81,9 @@ object FossNotesArchiveCodec {
             writeUtf8Entry(zos, "outlines.json", json.encodeToString(payload.outlines))
 
             for ((pageId, strokes) in payload.strokesByPage) {
+                if (!isSafeId(pageId)) continue
                 for (stroke in strokes) {
+                    if (!isSafeId(stroke.id)) continue
                     val bytes = InkStrokeProtoCodec.encode(stroke)
                     zos.putNextEntry(ZipEntry("strokes/$pageId/${stroke.id}.pb"))
                     zos.write(bytes)
@@ -82,7 +92,7 @@ object FossNotesArchiveCodec {
             }
             for ((mediaName, bytes) in payload.mediaFiles) {
                 val safeName = mediaName.substringAfterLast('/').substringAfterLast('\\')
-                if (safeName.isBlank() || safeName.contains("..")) continue
+                if (!isSafeMediaFileName(safeName)) continue
                 zos.putNextEntry(ZipEntry("media/$safeName"))
                 zos.write(bytes)
                 zos.closeEntry()
@@ -93,12 +103,25 @@ object FossNotesArchiveCodec {
     fun readArchive(input: InputStream): FossNotesArchivePayload {
         val entries = LinkedHashMap<String, ByteArray>()
         var totalBytes = 0L
+        var entryCount = 0
         ZipInputStream(input).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
+                entryCount++
+                require(entryCount <= MAX_ENTRY_COUNT) {
+                    "Archive exceeds maximum entry count ($MAX_ENTRY_COUNT)"
+                }
                 if (!entry.isDirectory) {
                     val name = entry.name
-                    require(!name.contains("..") && !name.startsWith("/")) {
+                    val segments = name.split('/')
+                    require(
+                        name.isNotBlank() &&
+                            !name.startsWith("/") &&
+                            !name.contains("\\") &&
+                            !name.contains('\u0000') &&
+                            !name.contains("..") &&
+                            segments.none { it == "." || it == ".." },
+                    ) {
                         "Unsafe zip entry path: $name"
                     }
                     val bytes = readEntryBytes(zis, MAX_ARCHIVE_BYTES - totalBytes)
@@ -120,12 +143,14 @@ object FossNotesArchiveCodec {
         val meta = json.decodeFromString<NoteMeta>(
             entries["meta.json"]?.decodeToString() ?: throw IllegalArgumentException("Missing meta.json"),
         )
+        require(isSafeId(meta.id)) { "Invalid note id in archive" }
         val content = json.decodeFromString<NoteContent>(
             entries["content.json"]?.decodeToString() ?: throw IllegalArgumentException("Missing content.json"),
         )
         val pages = json.decodeFromString<List<PageModel>>(
             entries["pages.json"]?.decodeToString() ?: "[]",
         )
+        require(pages.all { isSafeId(it.id) }) { "Invalid page id in archive" }
         val layers = json.decodeFromString<List<PageLayer>>(
             entries["layers.json"]?.decodeToString() ?: "[]",
         )
@@ -142,7 +167,7 @@ object FossNotesArchiveCodec {
         for ((name, bytes) in entries) {
             if (name.startsWith("media/")) {
                 val mediaName = name.removePrefix("media/")
-                if (mediaName.isNotBlank() && !mediaName.contains("/")) {
+                if (isSafeMediaFileName(mediaName)) {
                     mediaFiles[mediaName] = bytes
                 }
                 continue
@@ -151,6 +176,7 @@ object FossNotesArchiveCodec {
             val parts = name.split("/")
             if (parts.size < 3) continue
             val pageId = parts[1]
+            if (!isSafeId(pageId)) continue
             val decoded = runCatching { InkStrokeProtoCodec.decode(pageId, bytes) }.getOrNull() ?: continue
             strokesByPage.getOrPut(pageId) { ArrayList() }.add(decoded)
         }

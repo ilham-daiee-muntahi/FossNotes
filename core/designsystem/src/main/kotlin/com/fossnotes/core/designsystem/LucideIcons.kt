@@ -743,4 +743,52 @@ object LucideIcons {
         )
     }
 
+    val ArrowUpDown: ImageVector by lazy {
+        buildIcon(
+            "ArrowUpDown",
+            "m21 16-4 4-4-4",
+            "M17 20V4",
+            "m3 8 4-4 4 4",
+            "M7 4v16",
+        )
+    }
+
+    val ArrowLeftRight: ImageVector by lazy {
+        buildIcon(
+            "ArrowLeftRight",
+            "M8 3 4 7l4 4",
+            "M4 7h16",
+            "m16 21 4-4-4-4",
+            "M20 17H4",
+        )
+    }
+
+    val Languages: ImageVector by lazy {
+        buildIcon(
+            "Languages",
+            "m5 8 6 6",
+            "m4 14 6-6 2-3",
+            "M2 5h12",
+            "M7 2h1",
+            "m22 22-5-10-5 10",
+            "M14 18h6",
+        )
+    }
+
+    val BookOpen: ImageVector by lazy {
+        buildIcon(
+            "BookOpen",
+            "M12 7v14",
+            "M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z",
+        )
+    }
+
+    val CornerUpLeft: ImageVector by lazy {
+        buildIcon(
+            "CornerUpLeft",
+            "M9 14 4 9l5-5",
+            "M20 20v-7a4 4 0 0 0-4-4H4",
+        )
+    }
+
 }

@@ -7,12 +7,22 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import com.fossnotes.core.model.PdfInternalLink
+import com.fossnotes.core.model.PdfPageGeometry
+import com.fossnotes.core.model.PdfWordBox
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDNamedDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageDestination
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.text.TextPosition
 import java.io.File
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -282,6 +292,175 @@ object PdfDocumentEngine {
         } catch (_: Throwable) {
             emptyMap()
         }
+    }
+
+    /**
+     * Lazily extracts per-word normalized bounding boxes (for long-press PDF text selection)
+     * AND clickable internal PDF link annotations (TOC / cross-references) for a single page
+     * in one temp-file-backed PDFBox pass.
+     */
+    fun extractPageGeometry(
+        context: Context,
+        pdfFile: File,
+        pageIndexZeroBased: Int,
+    ): PdfPageGeometry {
+        ensureInitialized(context)
+        if (!pdfFile.exists() || pageIndexZeroBased < 0) return PdfPageGeometry()
+        return try {
+            PDDocument.load(pdfFile, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+                if (pageIndexZeroBased !in 0 until doc.numberOfPages) return PdfPageGeometry()
+
+                // 1. Extract word bounding boxes via custom PDFTextStripper
+                val words = ArrayList<PdfWordBox>()
+                var curLineIndex = 0
+                var lastBaselineY = Float.NaN
+                var lastLineHeight = 12f
+
+                val stripper = object : PDFTextStripper() {
+                    override fun writeLineSeparator() {
+                        curLineIndex++
+                        super.writeLineSeparator()
+                    }
+
+                    override fun writeString(text: String?, textPositions: MutableList<TextPosition>?) {
+                        if (textPositions.isNullOrEmpty()) return
+                        val wordBuf = StringBuilder()
+                        var minX = Float.MAX_VALUE
+                        var minY = Float.MAX_VALUE
+                        var maxX = -Float.MAX_VALUE
+                        var maxY = -Float.MAX_VALUE
+                        var pageW = 1f
+                        var pageH = 1f
+
+                        fun flushWord() {
+                            val token = wordBuf.toString().trim()
+                            if (token.isNotEmpty() && minX < maxX && minY < maxY && pageW > 1f && pageH > 1f) {
+                                val nl = (minX / pageW).coerceIn(0f, 1f)
+                                val nt = (minY / pageH).coerceIn(0f, 1f)
+                                val nr = (maxX / pageW).coerceIn(nl, 1f)
+                                val nb = (maxY / pageH).coerceIn(nt, 1f)
+                                words.add(
+                                    PdfWordBox(
+                                        index = words.size,
+                                        lineIndex = curLineIndex,
+                                        text = token,
+                                        normLeft = nl,
+                                        normTop = nt,
+                                        normRight = nr,
+                                        normBottom = nb,
+                                    ),
+                                )
+                            }
+                            wordBuf.setLength(0)
+                            minX = Float.MAX_VALUE
+                            minY = Float.MAX_VALUE
+                            maxX = -Float.MAX_VALUE
+                            maxY = -Float.MAX_VALUE
+                        }
+
+                        for (tp in textPositions) {
+                            val u = tp.unicode ?: continue
+                            if (u.isBlank()) {
+                                flushWord()
+                                continue
+                            }
+                            val h = max(tp.heightDir, tp.fontSizeInPt.coerceAtLeast(6f))
+                            val baseline = tp.yDirAdj
+                            if (!lastBaselineY.isNaN() && kotlin.math.abs(baseline - lastBaselineY) > max(h, lastLineHeight) * 0.65f) {
+                                flushWord()
+                                curLineIndex++
+                            }
+                            lastBaselineY = baseline
+                            lastLineHeight = h
+
+                            pageW = tp.pageWidth.coerceAtLeast(1f)
+                            pageH = tp.pageHeight.coerceAtLeast(1f)
+                            val x1 = tp.xDirAdj
+                            val x2 = x1 + tp.widthDirAdj.coerceAtLeast(1f)
+                            val y1 = baseline - h * 1.05f
+                            val y2 = baseline + h * 0.28f
+
+                            if (x1 < minX) minX = x1
+                            if (y1 < minY) minY = y1
+                            if (x2 > maxX) maxX = x2
+                            if (y2 > maxY) maxY = y2
+                            wordBuf.append(u)
+                        }
+                        flushWord()
+                    }
+                }.apply {
+                    sortByPosition = true
+                    startPage = pageIndexZeroBased + 1
+                    endPage = pageIndexZeroBased + 1
+                }
+                runCatching { stripper.getText(doc) }
+
+                // 2. Extract clickable internal page links on this page
+                val links = ArrayList<PdfInternalLink>()
+                val pdPage = doc.getPage(pageIndexZeroBased)
+                val box = pdPage.cropBox ?: pdPage.mediaBox
+                val bw = box.width.coerceAtLeast(1f)
+                val bh = box.height.coerceAtLeast(1f)
+                val rot = ((pdPage.rotation % 360) + 360) % 360
+
+                val annotations = runCatching { pdPage.annotations }.getOrNull().orEmpty()
+                for (annot in annotations) {
+                    if (annot !is PDAnnotationLink) continue
+                    val targetIdx = resolveLinkTargetPage(doc, annot)
+                    if (targetIdx !in 0 until doc.numberOfPages) continue
+                    val r = annot.rectangle ?: continue
+                    val ux1 = ((r.lowerLeftX - box.lowerLeftX) / bw).coerceIn(0f, 1f)
+                    val ux2 = ((r.upperRightX - box.lowerLeftX) / bw).coerceIn(0f, 1f)
+                    val uy1 = ((r.lowerLeftY - box.lowerLeftY) / bh).coerceIn(0f, 1f)
+                    val uy2 = ((r.upperRightY - box.lowerLeftY) / bh).coerceIn(0f, 1f)
+                    val (nl, nt, nr, nb) = when (rot) {
+                        90 -> floatArrayOf(uy1, ux1, uy2, ux2)
+                        180 -> floatArrayOf(1f - ux2, uy1, 1f - ux1, uy2)
+                        270 -> floatArrayOf(1f - uy2, 1f - ux2, 1f - uy1, 1f - ux1)
+                        else -> floatArrayOf(ux1, 1f - uy2, ux2, 1f - uy1)
+                    }
+                    val left = min(nl, nr).coerceIn(0f, 1f)
+                    val right = max(nl, nr).coerceIn(left, 1f)
+                    val top = min(nt, nb).coerceIn(0f, 1f)
+                    val bottom = max(nt, nb).coerceIn(top, 1f)
+                    if (right - left > 0.002f && bottom - top > 0.002f) {
+                        links.add(PdfInternalLink(left, top, right, bottom, targetIdx))
+                    }
+                }
+
+                PdfPageGeometry(words = words, internalLinks = links)
+            }
+        } catch (_: Throwable) {
+            PdfPageGeometry()
+        }
+    }
+
+    private fun resolveLinkTargetPage(doc: PDDocument, link: PDAnnotationLink): Int {
+        val directDest = runCatching { link.destination }.getOrNull()
+        val fromDirect = resolveDestinationPageIndex(doc, directDest)
+        if (fromDirect >= 0) return fromDirect
+        val action = runCatching { link.action }.getOrNull()
+        if (action is PDActionGoTo) {
+            return resolveDestinationPageIndex(doc, runCatching { action.destination }.getOrNull())
+        }
+        return -1
+    }
+
+    private fun resolveDestinationPageIndex(doc: PDDocument, dest: PDDestination?): Int {
+        if (dest == null) return -1
+        val pageDest: PDPageDestination? = when (dest) {
+            is PDPageDestination -> dest
+            is PDNamedDestination -> runCatching { doc.documentCatalog?.findNamedDestinationPage(dest) }.getOrNull()
+            else -> null
+        }
+        if (pageDest == null) return -1
+        val explicitPage = runCatching { pageDest.page }.getOrNull()
+        if (explicitPage != null) {
+            val idx = doc.pages.indexOf(explicitPage)
+            if (idx >= 0) return idx
+        }
+        val num = runCatching { pageDest.retrievePageNumber() }.getOrDefault(-1)
+        return if (num in 0 until doc.numberOfPages) num else -1
     }
 
     /**

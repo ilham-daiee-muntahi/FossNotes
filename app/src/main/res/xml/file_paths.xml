@@ -1,13 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <files-path name="exports" path="exports/" />
-    <files-path name="backups" path="backups/" />
     <files-path name="scans" path="scans/" />
-    <files-path name="images" path="images/" />
     <files-path name="attachments" path="attachments/" />
     <files-path name="audio" path="audio/" />
     <files-path name="clipboard" path="clipboard/" />
     <files-path name="pdfs" path="pdfs/" />
-    <files-path name="stickers" path="stickers/" />
-    <cache-path name="cache" path="." />
 </paths>

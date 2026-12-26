@@ -159,7 +159,7 @@ interface NoteMetaDao {
     @Query("SELECT * FROM note_metas WHERE isInTrashBin = 1 ORDER BY modifiedAt DESC")
     fun observeTrash(): Flow<List<NoteMetaEntity>>
 
-    @Query("SELECT * FROM note_metas WHERE isInTrashBin = 0 AND title LIKE '%' || :query || '%' ORDER BY modifiedAt DESC")
+    @Query("SELECT * FROM note_metas WHERE isInTrashBin = 0 AND title LIKE '%' || :query || '%' ESCAPE '\\' ORDER BY modifiedAt DESC")
     fun searchByTitle(query: String): Flow<List<NoteMetaEntity>>
 
     @Query(

@@ -77,13 +77,41 @@ class GoogleDriveApiClient(
         }
     }
 
+    private val safeDriveIdRegex = Regex("^[A-Za-z0-9_-]{1,128}$")
+
+    private fun requireValidDriveId(id: String, label: String): String {
+        require(safeDriveIdRegex.matches(id)) { "Invalid Google Drive $label" }
+        return id
+    }
+
+    private fun escapeDriveQueryLiteral(value: String): String =
+        value.replace("\\", "\\\\").replace("'", "\\'")
+
+    private fun readBoundedResponseBytes(resp: okhttp3.Response, maxBytes: Long): ByteArray {
+        val stream = resp.body?.byteStream() ?: return ByteArray(0)
+        val baos = ByteArrayOutputStream()
+        val buf = ByteArray(16_384)
+        var total = 0L
+        stream.use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                require(total <= maxBytes) { "Google Drive response exceeds safety size limit" }
+                baos.write(buf, 0, n)
+            }
+        }
+        return baos.toByteArray()
+    }
+
     fun findOrCreateFolder(
         accessToken: String,
         folderName: String = DEFAULT_FOLDER_NAME,
         cachedFolderId: String = "",
     ): String {
-        if (cachedFolderId.isNotBlank()) {
-            val verifyUrl = "$apiBaseUrl/files/$cachedFolderId".toHttpUrl().newBuilder()
+        if (cachedFolderId.isNotBlank() && safeDriveIdRegex.matches(cachedFolderId)) {
+            val verifyUrl = "$apiBaseUrl/files".toHttpUrl().newBuilder()
+                .addPathSegment(cachedFolderId)
                 .addQueryParameter("fields", "id,name,trashed,mimeType")
                 .build()
             val verifyReq = Request.Builder()
@@ -104,7 +132,7 @@ class GoogleDriveApiClient(
             }
         }
 
-        val escapedName = folderName.replace("'", "\\'")
+        val escapedName = escapeDriveQueryLiteral(folderName)
         val query = "mimeType='$FOLDER_MIME_TYPE' and name='$escapedName' and trashed=false"
         val searchUrl = "$apiBaseUrl/files".toHttpUrl().newBuilder()
             .addQueryParameter("q", query)
@@ -143,11 +171,15 @@ class GoogleDriveApiClient(
     }
 
     fun listFilesInFolder(accessToken: String, folderId: String): List<DriveFileMeta> {
+        val safeFolderId = requireValidDriveId(folderId, "folder ID")
         val all = ArrayList<DriveFileMeta>()
         var pageToken: String? = null
+        var pageCount = 0
         do {
+            pageCount++
+            if (pageCount > 50) break
             val urlBuilder = "$apiBaseUrl/files".toHttpUrl().newBuilder()
-                .addQueryParameter("q", "'$folderId' in parents and trashed=false")
+                .addQueryParameter("q", "'$safeFolderId' in parents and trashed=false")
                 .addQueryParameter("spaces", "drive")
                 .addQueryParameter("fields", "nextPageToken,files(id,name,modifiedTime,size,appProperties)")
                 .addQueryParameter("pageSize", "200")
@@ -183,7 +215,9 @@ class GoogleDriveApiClient(
     }
 
     fun downloadFile(accessToken: String, fileId: String): ByteArray {
-        val url = "$apiBaseUrl/files/$fileId".toHttpUrl().newBuilder()
+        val safeFileId = requireValidDriveId(fileId, "file ID")
+        val url = "$apiBaseUrl/files".toHttpUrl().newBuilder()
+            .addPathSegment(safeFileId)
             .addQueryParameter("alt", "media")
             .build()
         val req = Request.Builder()
@@ -196,7 +230,7 @@ class GoogleDriveApiClient(
                 val errBody = resp.body?.string().orEmpty()
                 checkResponse(resp.code, errBody, "Download Drive file")
             }
-            return resp.body?.bytes() ?: ByteArray(0)
+            return readBoundedResponseBytes(resp, 120L * 1024L * 1024L)
         }
     }
 
@@ -213,11 +247,13 @@ class GoogleDriveApiClient(
         contentBytes: ByteArray,
         appProperties: Map<String, String> = emptyMap(),
     ): DriveFileMeta {
+        val safeFolderId = requireValidDriveId(folderId, "folder ID")
         val isUpdate = !existingFileId.isNullOrBlank()
+        val safeExistingId = if (isUpdate) requireValidDriveId(existingFileId!!, "existing file ID") else null
         val metaJson = buildJsonObject {
             put("name", fileName)
             if (!isUpdate) {
-                put("parents", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(folderId)) })
+                put("parents", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(safeFolderId)) })
             }
             if (appProperties.isNotEmpty()) {
                 put(
@@ -238,8 +274,9 @@ class GoogleDriveApiClient(
         )
         val requestBody = bodyBytes.toRequestBody("multipart/related; boundary=$boundary".toMediaType())
 
-        val url = if (isUpdate) {
-            "$uploadBaseUrl/files/$existingFileId".toHttpUrl().newBuilder()
+        val url = if (isUpdate && safeExistingId != null) {
+            "$uploadBaseUrl/files".toHttpUrl().newBuilder()
+                .addPathSegment(safeExistingId)
                 .addQueryParameter("uploadType", "multipart")
                 .addQueryParameter("fields", "id,name,modifiedTime,size,appProperties")
                 .build()
@@ -279,12 +316,13 @@ class GoogleDriveApiClient(
         contentMimeType: String,
         contentBytes: ByteArray,
     ): ByteArray {
+        val safeMime = contentMimeType.replace("\r", "").replace("\n", "").ifBlank { "application/octet-stream" }
         val baos = ByteArrayOutputStream(metadataJson.length + contentBytes.size + 256)
         baos.write("--$boundary\r\n".toByteArray(Charsets.UTF_8))
         baos.write("Content-Type: application/json; charset=UTF-8\r\n\r\n".toByteArray(Charsets.UTF_8))
         baos.write(metadataJson.toByteArray(Charsets.UTF_8))
         baos.write("\r\n--$boundary\r\n".toByteArray(Charsets.UTF_8))
-        baos.write("Content-Type: $contentMimeType\r\n\r\n".toByteArray(Charsets.UTF_8))
+        baos.write("Content-Type: $safeMime\r\n\r\n".toByteArray(Charsets.UTF_8))
         baos.write(contentBytes)
         baos.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
         return baos.toByteArray()

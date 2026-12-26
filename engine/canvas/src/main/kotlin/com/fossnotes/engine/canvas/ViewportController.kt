@@ -131,6 +131,38 @@ class ViewportController(
         clampOffsets()
     }
 
+    /**
+     * Double-tap zoom behavior:
+     * - Fits exact page width centered horizontally while preserving the tapped vertical reading position.
+     * - If already within 8% of exact fit-width, zooms smoothly to 1.8x around the tapped point.
+     */
+    fun toggleDoubleTapFitWidth(screenX: Float, screenY: Float) {
+        if (viewWidth <= 0f || viewHeight <= 0f || pages.isEmpty()) return
+        if (isUnbounded) {
+            val targetZoom = if (kotlin.math.abs(zoom - 1f) < 0.08f) 1.8f else 1f
+            zoomAt(targetZoom / zoom.coerceAtLeast(0.05f), screenX, screenY)
+            return
+        }
+        val pageId = findPageIdAtScreen(screenX, screenY) ?: pages.getOrNull(currentPageIndex())?.id ?: return
+        val frame = pageWorldFrames[pageId] ?: return
+        if (frame.width <= 0f) return
+
+        val usableWidth = max(100f, viewWidth - horizontalPaddingPx * 2f)
+        val fitWidthZoom = (usableWidth / frame.width).coerceIn(effectiveMinZoom, maxZoom)
+        val alreadyFitWidth = kotlin.math.abs(zoom - fitWidthZoom) / fitWidthZoom.coerceAtLeast(0.01f) < 0.08f
+
+        if (alreadyFitWidth) {
+            val targetZoom = (fitWidthZoom * 1.8f).coerceAtMost(maxZoom)
+            zoomAt(targetZoom / zoom.coerceAtLeast(0.01f), screenX, screenY)
+        } else {
+            val worldY = (screenY - offsetY) / zoom.coerceAtLeast(0.01f)
+            zoom = fitWidthZoom
+            offsetX = viewWidth * 0.5f - frame.centerX * zoom
+            offsetY = screenY - worldY * zoom
+            clampOffsets()
+        }
+    }
+
     fun fitWorldBounds(bounds: Rect2D, paddingScreenPx: Float = 56f) {
         if (viewWidth <= 0f || viewHeight <= 0f) return
         val bw = bounds.width.coerceAtLeast(100f)

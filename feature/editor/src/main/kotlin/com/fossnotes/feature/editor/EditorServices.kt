@@ -24,6 +24,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -70,10 +71,44 @@ object SupportedTranslationLanguages {
 object EditorHttpClient {
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
+        .callTimeout(50, TimeUnit.SECONDS)
         .build()
 
     val json = Json { ignoreUnknownKeys = true }
+
+    fun readBoundedString(resp: okhttp3.Response, maxBytes: Long = 2L * 1024L * 1024L): String {
+        val stream = resp.body?.byteStream() ?: return ""
+        val baos = ByteArrayOutputStream()
+        val buf = ByteArray(8_192)
+        var total = 0L
+        stream.use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) error("Response exceeded safety size limit")
+                baos.write(buf, 0, n)
+            }
+        }
+        return baos.toString(Charsets.UTF_8.name())
+    }
+
+    fun isLoopbackUrl(rawUrl: String): Boolean {
+        val parsed = rawUrl.trim().toHttpUrlOrNull() ?: return false
+        return parsed.host.lowercase() in setOf("localhost", "127.0.0.1", "::1")
+    }
+
+    /** Enforces HTTPS for all non-loopback endpoints so API keys and note text are never sent in cleartext. */
+    fun resolveSafeEndpointUrl(rawBaseUrl: String, suffix: String = ""): okhttp3.HttpUrl? {
+        val clean = rawBaseUrl.trim().trimEnd('/')
+        val full = if (suffix.isNotEmpty() && !clean.endsWith(suffix)) "$clean$suffix" else clean
+        val parsed = full.toHttpUrlOrNull() ?: return null
+        val loopback = parsed.host.lowercase() in setOf("localhost", "127.0.0.1", "::1")
+        if (!parsed.isHttps && !loopback) return null
+        return parsed
+    }
 }
 
 /**
@@ -101,7 +136,7 @@ object DictionaryService {
                 .build()
             EditorHttpClient.client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                val body = resp.body?.string().orEmpty()
+                val body = EditorHttpClient.readBoundedString(resp)
                 val arr = EditorHttpClient.json.parseToJsonElement(body).jsonArray
                 val first = arr.first().jsonObject
                 val phonetic = first["phonetic"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -140,7 +175,7 @@ object TranslationService {
                 .build()
             EditorHttpClient.client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                val body = resp.body?.string().orEmpty()
+                val body = EditorHttpClient.readBoundedString(resp)
                 val obj = EditorHttpClient.json.parseToJsonElement(body).jsonObject
                 val translated = obj["responseData"]?.jsonObject?.get("translatedText")?.jsonPrimitive?.contentOrNull
                 if (!translated.isNullOrBlank()) return@withContext translated
@@ -191,7 +226,7 @@ object AiAssistantService {
             }
         }
 
-        if (apiKey.isBlank() && !baseUrl.contains("localhost") && !baseUrl.contains("127.0.0.1")) {
+        if (apiKey.isBlank() && !EditorHttpClient.isLoopbackUrl(baseUrl)) {
             return@withContext buildLocalFallbackAnswer(action, extractedText, customQuestion)
         }
 
@@ -238,7 +273,7 @@ object AiAssistantService {
             )
         }
 
-        if (apiKey.isNotBlank() || baseUrl.contains("localhost") || baseUrl.contains("127.0.0.1")) {
+        if (apiKey.isNotBlank() || EditorHttpClient.isLoopbackUrl(baseUrl)) {
             val sys = "Return ONLY a JSON object with keys: overview (string), keyPoints (array of strings), highlights (array of strings), keyTerms (array of strings)."
             val reply = callChatCompletion(
                 baseUrl = baseUrl,
@@ -268,7 +303,7 @@ object AiAssistantService {
         val cleanPrompt = userPrompt.trim()
         val cleanContext = contextText.trim().take(8000)
 
-        if (apiKey.isBlank() && !baseUrl.contains("localhost") && !baseUrl.contains("127.0.0.1")) {
+        if (apiKey.isBlank() && !EditorHttpClient.isLoopbackUrl(baseUrl)) {
             return@withContext buildLocalChatFallback(cleanPrompt, contextLabel, cleanContext)
         }
 
@@ -355,8 +390,8 @@ object AiAssistantService {
         model: String,
         messages: JsonArray,
     ): String? = runCatching {
-        val cleanBase = baseUrl.trimEnd('/')
-        val url = if (cleanBase.endsWith("/chat/completions")) cleanBase else "$cleanBase/chat/completions"
+        val safeUrl = EditorHttpClient.resolveSafeEndpointUrl(baseUrl, "/chat/completions")
+            ?: return@runCatching null
         val bodyJson = buildJsonObject {
             put("model", JsonPrimitive(model.ifBlank { "gpt-4o-mini" }))
             put("messages", messages)
@@ -364,14 +399,14 @@ object AiAssistantService {
         }.toString()
 
         val reqBuilder = Request.Builder()
-            .url(url)
+            .url(safeUrl)
             .post(bodyJson.toRequestBody("application/json".toMediaType()))
         if (apiKey.isNotBlank()) {
             reqBuilder.header("Authorization", "Bearer $apiKey")
         }
         EditorHttpClient.client.newCall(reqBuilder.build()).execute().use { resp ->
             if (!resp.isSuccessful) return@runCatching null
-            val raw = resp.body?.string().orEmpty()
+            val raw = EditorHttpClient.readBoundedString(resp)
             val obj = EditorHttpClient.json.parseToJsonElement(raw).jsonObject
             obj["choices"]?.jsonArray?.firstOrNull()?.jsonObject
                 ?.get("message")?.jsonObject
@@ -470,7 +505,7 @@ object AiAssistantService {
             }
             .take(12_000)
 
-        if (compactPages.isNotBlank() && (apiKey.isNotBlank() || baseUrl.contains("localhost") || baseUrl.contains("127.0.0.1"))) {
+        if (compactPages.isNotBlank() && (apiKey.isNotBlank() || EditorHttpClient.isLoopbackUrl(baseUrl))) {
             val sys = "Return ONLY a JSON array of objects with keys: title (string, concise section heading <= 60 chars), pageNumber (1-based integer), level (0 for chapter/main heading, 1 for subheading). Max 25 items."
             val reply = callChatCompletion(
                 baseUrl = baseUrl,

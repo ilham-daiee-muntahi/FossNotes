@@ -78,8 +78,23 @@ object SafTreeHelper {
         return targetUri
     }
 
-    fun readFileBytes(resolver: ContentResolver, docUri: Uri): ByteArray? =
-        resolver.openInputStream(docUri)?.use { it.readBytes() }
+    fun readFileBytes(
+        resolver: ContentResolver,
+        docUri: Uri,
+        maxBytes: Long = 120L * 1024L * 1024L,
+    ): ByteArray? = resolver.openInputStream(docUri)?.use { input ->
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16_384)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) throw IllegalArgumentException("File exceeds maximum allowed size (${maxBytes / (1024 * 1024)} MB)")
+            out.write(buf, 0, n)
+        }
+        out.toByteArray()
+    }
 
     fun resolveTreeLabel(resolver: ContentResolver, treeUri: Uri): String {
         val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull().orEmpty()

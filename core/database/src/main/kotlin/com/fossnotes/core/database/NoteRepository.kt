@@ -1,5 +1,6 @@
 package com.fossnotes.core.database
 
+import android.content.Context
 import androidx.room.withTransaction
 import com.fossnotes.core.model.AiChatMessage
 import com.fossnotes.core.model.AudioAttachment
@@ -33,6 +34,7 @@ import com.fossnotes.core.model.TableItem
 import com.fossnotes.core.model.TextAlignment
 import com.fossnotes.core.model.TextBoxItem
 import com.fossnotes.core.model.ToolKind
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -64,14 +66,68 @@ data class LoadedNoteBundle(
 data class TrashedPageEntry(
     val page: PageModel,
     val noteTitle: String,
+    val noteIsLocked: Boolean = false,
 )
 
 @Singleton
-class NoteRepository @Inject constructor(
+class NoteRepository private constructor(
     private val libraryDb: LibraryDatabase,
     private val contentDb: ContentDatabase,
+    private val appFilesDir: File?,
 ) {
+    @Inject
+    constructor(
+        libraryDb: LibraryDatabase,
+        contentDb: ContentDatabase,
+        @ApplicationContext context: Context,
+    ) : this(libraryDb, contentDb, context.filesDir)
+
+    /** Secondary constructor for unit tests without an Android Context. */
+    constructor(
+        libraryDb: LibraryDatabase,
+        contentDb: ContentDatabase,
+    ) : this(libraryDb, contentDb, null)
+
     private val json = Json { ignoreUnknownKeys = true }
+
+    private val allowedManagedDirs = setOf(
+        "thumbnails",
+        "images",
+        "synced_media",
+        "snips",
+        "pdfs",
+        "audio",
+        "attachments",
+        "stickers",
+        "scans",
+    )
+
+    private fun safeDeleteManagedFile(path: String) {
+        if (path.isBlank()) return
+        runCatching {
+            val target = File(path).canonicalFile
+            val filesRoot = appFilesDir?.canonicalFile
+            if (filesRoot != null) {
+                val allowed = allowedManagedDirs.any { sub ->
+                    val dir = File(filesRoot, sub).canonicalFile
+                    target.path.startsWith(dir.path + File.separator)
+                }
+                if (allowed && target.isFile) {
+                    target.delete()
+                }
+            } else {
+                // Unit-test fallback when constructed without Context: still restrict to managed subdirs
+                val parentName = target.parentFile?.name.orEmpty()
+                val grandParentName = target.parentFile?.parentFile?.name.orEmpty()
+                if ((parentName in allowedManagedDirs || grandParentName in allowedManagedDirs) && target.isFile) {
+                    target.delete()
+                }
+            }
+        }
+    }
+
+    private fun escapeLikeQuery(query: String): String =
+        query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
     fun observeFolders(parentId: String?): Flow<List<Folder>> =
         libraryDb.folderDao().observeChildren(parentId).map { list -> list.map { it.toModel() } }
@@ -109,7 +165,7 @@ class NoteRepository @Inject constructor(
         attachLabels(libraryDb.noteMetaDao().observeByLabel(labelId))
 
     fun searchNotesByTitle(query: String): Flow<List<NoteMeta>> =
-        attachLabels(libraryDb.noteMetaDao().searchByTitle(query))
+        attachLabels(libraryDb.noteMetaDao().searchByTitle(escapeLikeQuery(query)))
 
     private fun attachLabels(notesFlow: Flow<List<NoteMetaEntity>>): Flow<List<NoteMeta>> =
         combine(notesFlow, libraryDb.labelDao().observeAllCrossRefs()) { notes, refs ->
@@ -151,7 +207,7 @@ class NoteRepository @Inject constructor(
         val existing = libraryDb.customStickerDao().getById(id)
         libraryDb.customStickerDao().deleteById(id)
         if (existing != null && existing.filePath.isNotBlank()) {
-            runCatching { File(existing.filePath).delete() }
+            safeDeleteManagedFile(existing.filePath)
         }
     }
 
@@ -772,7 +828,7 @@ class NoteRepository @Inject constructor(
         }
         libraryDb.labelDao().clearLabelsForNote(id)
         libraryDb.noteMetaDao().deleteById(id)
-        filesToDelete.forEach { path -> runCatching { File(path).delete() } }
+        filesToDelete.forEach { path -> safeDeleteManagedFile(path) }
     }
 
     suspend fun emptyTrash() {
@@ -1130,11 +1186,13 @@ class NoteRepository @Inject constructor(
             contentDb.pageDao().observeAllTrashed(),
             libraryDb.noteMetaDao().observeAllActive(),
         ) { trashed, notes ->
-            val titleById = notes.associate { it.id to it.title }
+            val metaById = notes.associateBy { it.id }
             trashed.map { entity ->
+                val parentMeta = metaById[entity.noteId]
                 TrashedPageEntry(
                     page = entity.toModel(),
-                    noteTitle = titleById[entity.noteId] ?: "Note",
+                    noteTitle = parentMeta?.title ?: "Note",
+                    noteIsLocked = parentMeta?.isLocked == true,
                 )
             }
         }
@@ -1267,7 +1325,7 @@ class NoteRepository @Inject constructor(
         if (deleted && remainingCount >= 0) {
             libraryDb.noteMetaDao().updatePageCount(noteId, remainingCount, now)
         }
-        filesToDelete.forEach { path -> runCatching { File(path).delete() } }
+        filesToDelete.forEach { path -> safeDeleteManagedFile(path) }
         return deleted
     }
 

@@ -18,6 +18,7 @@ import com.fossnotes.core.model.Folder
 import com.fossnotes.core.model.ImageItem
 import com.fossnotes.core.model.Label
 import com.fossnotes.core.model.LibraryItemTypeFilter
+import com.fossnotes.core.model.LibrarySortBy
 import com.fossnotes.core.model.NoteMeta
 import com.fossnotes.core.model.PageNumberPosition
 import com.fossnotes.core.model.PaperOrientation
@@ -73,6 +74,8 @@ data class LibraryUiState(
     val selectedLabelId: String? = null,
     val folders: List<Folder> = emptyList(),
     val notes: List<NoteMeta> = emptyList(),
+    val filteredFolders: List<Folder> = emptyList(),
+    val filteredNotes: List<NoteMeta> = emptyList(),
     val trashedPages: List<TrashedPageEntry> = emptyList(),
     val allFolders: List<Folder> = emptyList(),
     val labels: List<Label> = emptyList(),
@@ -87,20 +90,6 @@ data class LibraryUiState(
     val statusMessage: String? = null,
 ) {
     val currentFolderId: String? get() = folderStack.lastOrNull()?.id
-
-    val filteredFolders: List<Folder>
-        get() = when (typeFilter) {
-            LibraryItemTypeFilter.ALL, LibraryItemTypeFilter.FOLDER -> folders
-            LibraryItemTypeFilter.PDF, LibraryItemTypeFilter.NOTE -> emptyList()
-        }
-
-    val filteredNotes: List<NoteMeta>
-        get() = when (typeFilter) {
-            LibraryItemTypeFilter.ALL -> notes
-            LibraryItemTypeFilter.PDF -> notes.filter { it.isPdfDocument }
-            LibraryItemTypeFilter.NOTE -> notes.filter { !it.isPdfDocument }
-            LibraryItemTypeFilter.FOLDER -> emptyList()
-        }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -227,11 +216,30 @@ class LibraryViewModel @Inject constructor(
         extrasFlow,
         metaFlow,
     ) { base, folders, notes, extras, meta ->
+        val sortBy = meta.settings.librarySortBy
+        val baseFolders = when (base.typeFilter) {
+            LibraryItemTypeFilter.ALL, LibraryItemTypeFilter.FOLDER -> folders
+            LibraryItemTypeFilter.PDF, LibraryItemTypeFilter.NOTE -> emptyList()
+        }
+        val baseNotes = when (base.typeFilter) {
+            LibraryItemTypeFilter.ALL -> notes
+            LibraryItemTypeFilter.PDF -> notes.filter { it.isPdfDocument }
+            LibraryItemTypeFilter.NOTE -> notes.filter { !it.isPdfDocument }
+            LibraryItemTypeFilter.FOLDER -> emptyList()
+        }
+        // Preserve Recent section's lastOpenedAt DESC ordering under default sort
+        val sortedNotes = if (base.section == LibrarySection.RECENT && sortBy == LibrarySortBy.MODIFIED_DESC) {
+            baseNotes.sortedWith(compareByDescending<NoteMeta> { it.lastOpenedAt }.thenByDescending { it.modifiedAt })
+        } else {
+            sortBy.sortNotes(baseNotes)
+        }
         base.copy(
             folders = folders,
             notes = notes,
+            filteredFolders = sortBy.sortFolders(baseFolders),
+            filteredNotes = sortedNotes,
             trashedPages = extras.trashedPages,
-            allFolders = extras.allFolders,
+            allFolders = sortBy.sortFolders(extras.allFolders),
             labels = extras.labels,
             isGridMode = meta.isGridMode,
             totalActiveNotes = meta.totalActiveNotes,
@@ -296,6 +304,9 @@ class LibraryViewModel @Inject constructor(
         if (section.value != LibrarySection.FOLDERS) {
             section.value = LibrarySection.ALL
         }
+        if (typeFilter.value == LibraryItemTypeFilter.FOLDER) {
+            typeFilter.value = LibraryItemTypeFilter.ALL
+        }
         folderStack.value = folderStack.value + folder
         searchQuery.value = ""
     }
@@ -312,6 +323,9 @@ class LibraryViewModel @Inject constructor(
         }
         chain.reverse()
         section.value = LibrarySection.FOLDERS
+        if (typeFilter.value == LibraryItemTypeFilter.FOLDER) {
+            typeFilter.value = LibraryItemTypeFilter.ALL
+        }
         folderStack.value = chain
         searchQuery.value = ""
     }
@@ -329,6 +343,12 @@ class LibraryViewModel @Inject constructor(
         isGridMode.value = next
         viewModelScope.launch {
             preferences.setLibraryGridMode(next)
+        }
+    }
+
+    fun setSortBy(sortBy: LibrarySortBy) {
+        viewModelScope.launch {
+            preferences.setLibrarySortBy(sortBy)
         }
     }
 

@@ -16,6 +16,7 @@ import com.fossnotes.core.model.EraserMode
 import com.fossnotes.core.model.HighlighterTipStyle
 import com.fossnotes.core.model.LaserMode
 import com.fossnotes.core.model.LassoMode
+import com.fossnotes.core.model.LibrarySortBy
 import com.fossnotes.core.model.PageNumberPosition
 import com.fossnotes.core.model.PencilMode
 import com.fossnotes.core.model.StrokeLineStyle
@@ -127,6 +128,7 @@ data class EditorSettings(
     val lastBackupTimestampMs: Long = 0L,
     val firstLaunchMs: Long = 0L,
     val libraryGridMode: Boolean = true,
+    val librarySortBy: LibrarySortBy = LibrarySortBy.MODIFIED_DESC,
     val lastUsedFontFamily: String = "sans-serif",
 ) {
     val isGoogleDriveConnected: Boolean
@@ -240,6 +242,7 @@ class EditorPreferences @Inject constructor(
         val PEN_DOCK_HORIZONTAL = booleanPreferencesKey("pen_dock_horizontal")
         val PEN_DOCK_EXPANDED = booleanPreferencesKey("pen_dock_expanded")
         val LIBRARY_GRID_MODE = booleanPreferencesKey("library_grid_mode")
+        val LIBRARY_SORT_BY = stringPreferencesKey("library_sort_by")
         val LAST_USED_FONT_FAMILY = stringPreferencesKey("last_used_font_family")
     }
 
@@ -366,6 +369,8 @@ class EditorPreferences @Inject constructor(
             lastBackupTimestampMs = prefs[Keys.LAST_BACKUP_MS] ?: 0L,
             firstLaunchMs = prefs[Keys.FIRST_LAUNCH_MS] ?: 0L,
             libraryGridMode = prefs[Keys.LIBRARY_GRID_MODE] ?: true,
+            librarySortBy = prefs[Keys.LIBRARY_SORT_BY]?.let { runCatching { LibrarySortBy.valueOf(it) }.getOrNull() }
+                ?: LibrarySortBy.MODIFIED_DESC,
             lastUsedFontFamily = prefs[Keys.LAST_USED_FONT_FAMILY] ?: "sans-serif",
         )
     }
@@ -628,6 +633,7 @@ class EditorPreferences @Inject constructor(
         context.editorDataStore.edit { prefs ->
             prefs[Keys.GOOGLE_ACCESS_TOKEN] = ""
             prefs[Keys.GOOGLE_REFRESH_TOKEN] = ""
+            prefs[Keys.GOOGLE_OAUTH_CLIENT_SECRET] = ""
             prefs[Keys.GOOGLE_TOKEN_EXPIRY_MS] = 0L
             prefs[Keys.GOOGLE_DRIVE_FOLDER_ID] = ""
             prefs[Keys.CLOUD_DRIVE_ACCOUNT] = ""
@@ -759,6 +765,10 @@ class EditorPreferences @Inject constructor(
 
     suspend fun setLibraryGridMode(isGrid: Boolean) {
         context.editorDataStore.edit { it[Keys.LIBRARY_GRID_MODE] = isGrid }
+    }
+
+    suspend fun setLibrarySortBy(sortBy: LibrarySortBy) {
+        context.editorDataStore.edit { it[Keys.LIBRARY_SORT_BY] = sortBy.name }
     }
 
     suspend fun setLastUsedFontFamily(fontFamily: String) {

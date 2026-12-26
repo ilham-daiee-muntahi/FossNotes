@@ -102,4 +102,16 @@ class FossNotesArchiveCodecTest {
         }
         FossNotesArchiveCodec.readArchive(ByteArrayInputStream(baos.toByteArray()))
     }
+
+    @Test
+    fun securityValidators_rejectPathTraversalAndSpecialChars() {
+        assertThat(FossNotesArchiveCodec.isSafeId("note_123-abc")).isTrue()
+        assertThat(FossNotesArchiveCodec.isSafeId("../evil")).isFalse()
+        assertThat(FossNotesArchiveCodec.isSafeId("a/b")).isFalse()
+        assertThat(FossNotesArchiveCodec.isSafeId("a\\b")).isFalse()
+        assertThat(FossNotesArchiveCodec.isSafeMediaFileName("img_01.png")).isTrue()
+        assertThat(FossNotesArchiveCodec.isSafeMediaFileName("..")).isFalse()
+        assertThat(FossNotesArchiveCodec.isSafeMediaFileName("dir/img.png")).isFalse()
+        assertThat(FossNotesArchiveCodec.isSafeMediaFileName("img\u0000.png")).isFalse()
+    }
 }

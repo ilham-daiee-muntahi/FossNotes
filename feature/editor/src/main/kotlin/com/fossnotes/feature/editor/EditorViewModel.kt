@@ -18,12 +18,14 @@ import com.fossnotes.core.database.EditorSettings
 import com.fossnotes.core.database.NoteRepository
 import com.fossnotes.core.database.StrokeEntity
 import com.fossnotes.core.sync.CloudSyncManager
+import com.fossnotes.core.model.ActivePdfTextSelection
 import com.fossnotes.core.model.AiChatMessage
 import com.fossnotes.core.model.AudioAttachment
 import com.fossnotes.core.model.AudioStrokeSync
 import com.fossnotes.core.model.CustomSticker
 import com.fossnotes.core.model.DocumentSummary
 import com.fossnotes.core.model.DualLinkItem
+import com.fossnotes.core.model.PdfPageGeometry
 import com.fossnotes.core.model.EraserMode
 import com.fossnotes.core.model.ExportOptions
 import com.fossnotes.core.model.FavoriteBrushPreset
@@ -163,6 +165,8 @@ data class EditorUiState(
     val pendingPdfPagePicker: PendingImportedFile? = null,
     // PDF text & Study tools
     val currentPageExtractedText: String = "",
+    val activePdfTextSelection: ActivePdfTextSelection? = null,
+    val linkBackJumpPageIndex: Int? = null,
     val searchQuery: String = "",
     val searchHits: List<SearchHit> = emptyList(),
     val dictionaryResult: DictionaryResult? = null,
@@ -238,6 +242,8 @@ class EditorViewModel @Inject constructor(
     // may still reference a recently drawn page bitmap; NativeAllocationRegistry frees it safely via GC.
     private val pdfBitmapCache = LinkedHashMap<String, Bitmap>(24, 0.75f, true)
     private val pdfZoomTileCache = LinkedHashMap<String, PdfZoomTile>(8, 0.75f, true)
+    private val pdfGeometryCache = LinkedHashMap<String, PdfPageGeometry>(16, 0.75f, true)
+    private val inFlightGeometryPages = ConcurrentHashMap.newKeySet<String>()
     private val pdfTextCache = ConcurrentHashMap<String, String>()
     private val inFlightPdfPages = ConcurrentHashMap.newKeySet<String>()
 
@@ -274,7 +280,9 @@ class EditorViewModel @Inject constructor(
             pdfBitmapCache.clear()
             currentPdfBitmapCacheBytes = 0L
             pdfZoomTileCache.clear()
+            pdfGeometryCache.clear()
         }
+        inFlightGeometryPages.clear()
         pdfTextCache.clear()
         inFlightPdfPages.clear()
     }
@@ -472,6 +480,8 @@ class EditorViewModel @Inject constructor(
                     documentSummary = bundle.summary,
                     openTabs = updatedTabs,
                     currentPageIndex = startIdx,
+                    activePdfTextSelection = null,
+                    linkBackJumpPageIndex = null,
                     loadVersion = it.loadVersion + 1,
                 )
             }
@@ -479,6 +489,7 @@ class EditorViewModel @Inject constructor(
             val startPdfPath = startPage?.resolvedPdfPath(bundle.meta.pdfFilePath).orEmpty()
             if (startPage != null && startPdfPath.isNotBlank() && startPage.pdfPageIndex >= 0) {
                 prefetchPdfPage(startPdfPath, startPage.pdfPageIndex)
+                prefetchPdfGeometry(startPdfPath, startPage.pdfPageIndex)
                 // Warm next page in background for smooth initial scroll
                 val nextPage = bundle.pages.getOrNull(startIdx + 1)
                 val nextPath = nextPage?.resolvedPdfPath(bundle.meta.pdfFilePath).orEmpty()
@@ -799,6 +810,9 @@ class EditorViewModel @Inject constructor(
     fun setPenDockFreePosition(xFraction: Float, yFraction: Float, horizontal: Boolean) = viewModelScope.launch {
         preferences.setPenDockFreePosition(xFraction, yFraction, horizontal)
     }
+    fun setLibrarySortBy(sortBy: com.fossnotes.core.model.LibrarySortBy) = viewModelScope.launch {
+        preferences.setLibrarySortBy(sortBy)
+    }
     fun setPenDockExpanded(expanded: Boolean) = viewModelScope.launch {
         preferences.setPenDockExpanded(expanded)
     }
@@ -856,6 +870,7 @@ class EditorViewModel @Inject constructor(
             val cached = pdfTextCache[key]
             _uiState.update { it.copy(currentPageExtractedText = cached.orEmpty()) }
             prefetchPdfPage(pdfPath, page.pdfPageIndex)
+            prefetchPdfGeometry(pdfPath, page.pdfPageIndex)
             // Warm ±1 adjacent PDF page bitmaps via pooled native PdfRenderer
             for (delta in intArrayOf(1, -1)) {
                 val adj = st.pages.getOrNull(pageIndex + delta) ?: continue
@@ -865,6 +880,236 @@ class EditorViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    private fun putPdfGeometryLocked(key: String, geo: PdfPageGeometry) {
+        pdfGeometryCache[key] = geo
+        while (pdfGeometryCache.size > 16) {
+            val eldest = pdfGeometryCache.entries.firstOrNull()?.key ?: break
+            if (eldest == key) break
+            pdfGeometryCache.remove(eldest)
+        }
+    }
+
+    private fun prefetchPdfGeometry(pdfPath: String, pdfPageIndex: Int) {
+        if (pdfPath.isBlank() || pdfPageIndex < 0) return
+        val key = "$pdfPath#$pdfPageIndex"
+        synchronized(pdfBitmapLock) {
+            if (pdfGeometryCache.containsKey(key)) return
+        }
+        val file = File(pdfPath)
+        // Skip background prefetch for huge >80 MB PDFs (still extracted on explicit long-press)
+        if (!file.exists() || file.length() > 80L * 1024L * 1024L) return
+        if (!inFlightGeometryPages.add(key)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val geo = PdfDocumentEngine.extractPageGeometry(context, file, pdfPageIndex)
+                synchronized(pdfBitmapLock) {
+                    putPdfGeometryLocked(key, geo)
+                }
+            } finally {
+                inFlightGeometryPages.remove(key)
+            }
+        }
+    }
+
+    /**
+     * Attempts to hit-test a PDF word at the long-pressed page coordinates.
+     * Selects the tapped word when found; otherwise invokes [onNoWordHit] on the main thread
+     * so empty-space long-presses continue to show the Paste / Insert popup.
+     */
+    fun trySelectPdfWordAt(
+        pageId: String,
+        pageX: Float,
+        pageY: Float,
+        isSecondaryPane: Boolean = false,
+        onNoWordHit: () -> Unit,
+    ) {
+        val st = _uiState.value
+        val pagesList = if (isSecondaryPane) st.splitSecondaryPages else st.pages
+        val meta = if (isSecondaryPane) st.splitSecondaryNote else st.noteMeta
+        val page = pagesList.firstOrNull { it.id == pageId }
+        val pdfPath = page?.resolvedPdfPath(meta?.pdfFilePath.orEmpty()).orEmpty()
+        if (page == null || pdfPath.isBlank() || page.pdfPageIndex < 0) {
+            onNoWordHit()
+            return
+        }
+        val (baseW, baseH) = page.resolvedSize()
+        val nx = (pageX - page.marginLeftPx) / baseW.coerceAtLeast(1f)
+        val ny = (pageY - page.marginTopPx) / baseH.coerceAtLeast(1f)
+        if (nx !in -0.02f..1.02f || ny !in -0.02f..1.02f) {
+            onNoWordHit()
+            return
+        }
+
+        val key = "$pdfPath#${page.pdfPageIndex}"
+        val cachedGeo = synchronized(pdfBitmapLock) { pdfGeometryCache[key] }
+        if (cachedGeo != null) {
+            val hitIdx = ActivePdfTextSelection.findHitWordIndex(cachedGeo.words, nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f))
+            if (hitIdx >= 0) {
+                _uiState.update {
+                    it.copy(
+                        activePdfTextSelection = ActivePdfTextSelection(
+                            pageId = page.id,
+                            words = cachedGeo.words,
+                            startIndex = hitIdx,
+                            endIndex = hitIdx,
+                            isSecondaryPane = isSecondaryPane,
+                        ),
+                    )
+                }
+            } else {
+                onNoWordHit()
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            val geo = withContext(Dispatchers.IO) {
+                PdfDocumentEngine.extractPageGeometry(context, File(pdfPath), page.pdfPageIndex)
+            }
+            synchronized(pdfBitmapLock) {
+                putPdfGeometryLocked(key, geo)
+            }
+            val hitIdx = ActivePdfTextSelection.findHitWordIndex(geo.words, nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f))
+            if (hitIdx >= 0) {
+                _uiState.update {
+                    it.copy(
+                        activePdfTextSelection = ActivePdfTextSelection(
+                            pageId = page.id,
+                            words = geo.words,
+                            startIndex = hitIdx,
+                            endIndex = hitIdx,
+                            isSecondaryPane = isSecondaryPane,
+                        ),
+                    )
+                }
+            } else {
+                onNoWordHit()
+            }
+        }
+    }
+
+    fun updatePdfTextSelectionRange(startIndex: Int, endIndex: Int) {
+        _uiState.update { st ->
+            val cur = st.activePdfTextSelection ?: return@update st
+            val maxIdx = (cur.words.size - 1).coerceAtLeast(0)
+            st.copy(
+                activePdfTextSelection = cur.copy(
+                    startIndex = startIndex.coerceIn(0, maxIdx),
+                    endIndex = endIndex.coerceIn(0, maxIdx),
+                ),
+            )
+        }
+    }
+
+    fun expandPdfTextSelectionToLine() {
+        _uiState.update { st ->
+            val cur = st.activePdfTextSelection ?: return@update st
+            st.copy(activePdfTextSelection = cur.expandedToLine())
+        }
+    }
+
+    fun expandPdfTextSelectionToSentence() {
+        _uiState.update { st ->
+            val cur = st.activePdfTextSelection ?: return@update st
+            st.copy(activePdfTextSelection = cur.expandedToSentence())
+        }
+    }
+
+    fun clearPdfTextSelection() {
+        _uiState.update { it.copy(activePdfTextSelection = null) }
+    }
+
+    fun attachSelectedTextToAiChat(selectedText: String, pageNumberOneBased: Int? = null) {
+        val trimmed = selectedText.trim()
+        if (trimmed.isEmpty()) return
+        val label = if (pageNumberOneBased != null) "Selected Text (p. $pageNumberOneBased)" else "Selected Text"
+        _uiState.update {
+            it.copy(
+                activePdfTextSelection = null,
+                aiRegionBitmap = null,
+                aiExtractedText = trimmed,
+                aiPendingContextLabel = label,
+                aiPendingContextText = trimmed,
+            )
+        }
+    }
+
+    fun markupActivePdfSelection(kind: QuoteMarkupKind, colorArgb: Int) {
+        val st = _uiState.value
+        val sel = st.activePdfTextSelection ?: return
+        val pagesList = if (sel.isSecondaryPane) st.splitSecondaryPages else st.pages
+        val page = pagesList.firstOrNull { it.id == sel.pageId } ?: return
+        val (baseW, baseH) = page.resolvedSize()
+        val pageRects = sel.mergedLineRectsNormalized().map { r ->
+            Rect2D(
+                left = page.marginLeftPx + r.left * baseW,
+                top = page.marginTopPx + r.top * baseH,
+                right = page.marginLeftPx + r.right * baseW,
+                bottom = page.marginTopPx + r.bottom * baseH,
+            )
+        }
+        if (pageRects.isEmpty()) return
+        val quote = QuoteMarkupItem(
+            id = UUID.randomUUID().toString(),
+            pageId = page.id,
+            kind = kind,
+            colorArgb = colorArgb,
+            rects = pageRects,
+            quotedText = sel.selectedText(),
+            createdAt = System.currentTimeMillis(),
+        )
+        if (sel.isSecondaryPane) {
+            _uiState.update { cur ->
+                val existing = cur.splitSecondaryRichElements[page.id] ?: PageRichElements()
+                cur.copy(
+                    activePdfTextSelection = null,
+                    splitSecondaryRichElements = cur.splitSecondaryRichElements + (
+                        page.id to existing.copy(quotes = existing.quotes + quote)
+                    ),
+                    statusMessage = "${kind.displayName} saved",
+                )
+            }
+            viewModelScope.launch(Dispatchers.IO) { repository.upsertQuote(quote) }
+        } else {
+            saveQuote(quote)
+            _uiState.update { it.copy(activePdfTextSelection = null, statusMessage = "${kind.displayName} saved") }
+        }
+    }
+
+    /**
+     * Checks cached clickable internal PDF link annotations at the tapped page coordinates.
+     * Returns the destination page index in [EditorUiState.pages] (and records back-jump return page)
+     * when a link is hit, or null otherwise.
+     */
+    fun tryFollowInternalPdfLink(pageId: String, pageX: Float, pageY: Float): Int? {
+        val st = _uiState.value
+        val page = st.pages.firstOrNull { it.id == pageId } ?: return null
+        val meta = st.noteMeta ?: return null
+        val pdfPath = page.resolvedPdfPath(meta.pdfFilePath)
+        if (pdfPath.isBlank() || page.pdfPageIndex < 0) return null
+        val key = "$pdfPath#${page.pdfPageIndex}"
+        val geo = synchronized(pdfBitmapLock) { pdfGeometryCache[key] } ?: return null
+        if (geo.internalLinks.isEmpty()) return null
+
+        val (baseW, baseH) = page.resolvedSize()
+        val nx = (pageX - page.marginLeftPx) / baseW.coerceAtLeast(1f)
+        val ny = (pageY - page.marginTopPx) / baseH.coerceAtLeast(1f)
+        val link = geo.internalLinks.firstOrNull { it.containsExpanded(nx, ny) } ?: return null
+
+        val targetPageIndex = st.pages.indexOfFirst {
+            it.pdfPageIndex == link.targetPageIndex && it.resolvedPdfPath(meta.pdfFilePath) == pdfPath
+        }.takeIf { it >= 0 } ?: link.targetPageIndex.takeIf { it in st.pages.indices } ?: return null
+
+        val currentIdx = st.pages.indexOfFirst { it.id == pageId }.takeIf { it >= 0 } ?: st.currentPageIndex
+        if (targetPageIndex == currentIdx) return null
+        _uiState.update { it.copy(linkBackJumpPageIndex = currentIdx, activePdfTextSelection = null) }
+        return targetPageIndex
+    }
+
+    fun clearLinkBackJump() {
+        _uiState.update { it.copy(linkBackJumpPageIndex = null) }
     }
 
     fun onSelectionChanged(selectedCount: Int) = _uiState.update { it.copy(selectedStrokeCount = selectedCount) }
@@ -1468,6 +1713,15 @@ class EditorViewModel @Inject constructor(
         _uiState.update { it.copy(splitDividerFraction = fraction.coerceIn(0.20f, 0.80f)) }
     }
 
+    fun swapSplitPanes() {
+        val st = _uiState.value
+        val primary = st.noteMeta ?: return
+        val secondary = st.splitSecondaryNote ?: return
+        if (primary.id == secondary.id) return
+        loadNote(secondary.id, forceReload = true)
+        loadSplitSecondaryNote(primary.id)
+    }
+
     fun loadSplitSecondaryNote(noteId: String) {
         closedTabIds.remove(noteId)
         viewModelScope.launch {
@@ -1507,6 +1761,7 @@ class EditorViewModel @Inject constructor(
             val startPdfPath = startPage?.resolvedPdfPath(bundle.meta.pdfFilePath).orEmpty()
             if (startPage != null && startPdfPath.isNotBlank() && startPage.pdfPageIndex >= 0) {
                 prefetchPdfPage(startPdfPath, startPage.pdfPageIndex)
+                prefetchPdfGeometry(startPdfPath, startPage.pdfPageIndex)
                 val nextPage = bundle.pages.getOrNull(startIdx + 1)
                 val nextPath = nextPage?.resolvedPdfPath(bundle.meta.pdfFilePath).orEmpty()
                 if (nextPage != null && nextPath.isNotBlank() && nextPage.pdfPageIndex >= 0) {
@@ -1525,6 +1780,7 @@ class EditorViewModel @Inject constructor(
         val pdfPath = page.resolvedPdfPath(meta.pdfFilePath)
         if (pdfPath.isNotBlank() && page.pdfPageIndex >= 0) {
             prefetchPdfPage(pdfPath, page.pdfPageIndex)
+            prefetchPdfGeometry(pdfPath, page.pdfPageIndex)
             for (delta in intArrayOf(1, -1)) {
                 val adj = st.splitSecondaryPages.getOrNull(clamped + delta) ?: continue
                 val adjPath = adj.resolvedPdfPath(meta.pdfFilePath)
@@ -1533,6 +1789,24 @@ class EditorViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    fun tryFollowSecondaryInternalPdfLink(pageId: String, pageX: Float, pageY: Float): Int? {
+        val st = _uiState.value
+        val page = st.splitSecondaryPages.firstOrNull { it.id == pageId } ?: return null
+        val meta = st.splitSecondaryNote ?: return null
+        val pdfPath = page.resolvedPdfPath(meta.pdfFilePath)
+        if (pdfPath.isBlank() || page.pdfPageIndex < 0) return null
+        val key = "$pdfPath#${page.pdfPageIndex}"
+        val geo = synchronized(pdfBitmapLock) { pdfGeometryCache[key] } ?: return null
+        if (geo.internalLinks.isEmpty()) return null
+        val (baseW, baseH) = page.resolvedSize()
+        val nx = (pageX - page.marginLeftPx) / baseW.coerceAtLeast(1f)
+        val ny = (pageY - page.marginTopPx) / baseH.coerceAtLeast(1f)
+        val link = geo.internalLinks.firstOrNull { it.containsExpanded(nx, ny) } ?: return null
+        return st.splitSecondaryPages.indexOfFirst {
+            it.pdfPageIndex == link.targetPageIndex && it.resolvedPdfPath(meta.pdfFilePath) == pdfPath
+        }.takeIf { it >= 0 } ?: link.targetPageIndex.takeIf { it in st.splitSecondaryPages.indices }
     }
 
     fun onSecondaryViewportChanged(pageIndex: Int, zoom: Float, offsetX: Float, offsetY: Float) {
