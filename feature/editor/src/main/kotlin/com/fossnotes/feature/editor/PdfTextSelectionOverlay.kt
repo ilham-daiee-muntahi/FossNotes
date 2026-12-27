@@ -86,7 +86,7 @@ internal fun PdfTextSelectionOverlay(
     if (canvasView == null || selection.words.isEmpty()) return
     val colors = NoteinTheme.colors
     val density = LocalDensity.current
-    var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val containerCoordsRef = remember { SelectionCoordsRef() }
 
     val (baseW, baseH) = page.resolvedSize()
     val marginL = page.marginLeftPx
@@ -139,7 +139,7 @@ internal fun PdfTextSelectionOverlay(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .onGloballyPositioned { containerCoords = it },
+            .onGloballyPositioned { containerCoordsRef.value = it },
     ) {
         // Click outside selection dismisses cleanly
         Box(
@@ -181,7 +181,7 @@ internal fun PdfTextSelectionOverlay(
                 anchorX = anchor.x,
                 anchorY = anchor.y,
                 isStart = true,
-                containerCoords = containerCoords,
+                containerCoordsRef = containerCoordsRef,
                 accentColor = colors.accentBlue,
                 onDraggedToContainerPoint = { pt ->
                     val hitIdx = screenToWordIndex(pt.x, pt.y - with(density) { 14.dp.toPx() })
@@ -198,7 +198,7 @@ internal fun PdfTextSelectionOverlay(
                 anchorX = anchor.x,
                 anchorY = anchor.y,
                 isStart = false,
-                containerCoords = containerCoords,
+                containerCoordsRef = containerCoordsRef,
                 accentColor = colors.accentBlue,
                 onDraggedToContainerPoint = { pt ->
                     val hitIdx = screenToWordIndex(pt.x, pt.y - with(density) { 14.dp.toPx() })
@@ -216,13 +216,17 @@ internal fun PdfTextSelectionOverlay(
         val maxH = canvasBoxSize.height.toFloat().coerceAtLeast(with(density) { 320.dp.toPx() })
         val estimatedMenuW = with(density) { 340.dp.toPx() }.coerceAtMost(maxW - menuPadPx * 2f)
 
-        val menuX = (((minX + maxX) * 0.5f) - estimatedMenuW * 0.5f)
+        val rawMenuX = (((minX + maxX) * 0.5f) - estimatedMenuW * 0.5f)
+            .takeIf { it.isFinite() } ?: menuPadPx
+        val menuX = rawMenuX
             .coerceIn(menuPadPx, (maxW - estimatedMenuW - menuPadPx).coerceAtLeast(menuPadPx))
-        val menuY = if (minY - menuHeightPx - menuPadPx >= menuPadPx) {
+        val rawMenuY = if (minY - menuHeightPx - menuPadPx >= menuPadPx) {
             minY - menuHeightPx - with(density) { 10.dp.toPx() }
         } else {
-            (maxY + with(density) { 34.dp.toPx() }).coerceIn(menuPadPx, (maxH - menuHeightPx - menuPadPx).coerceAtLeast(menuPadPx))
+            (maxY + with(density) { 34.dp.toPx() })
         }
+        val menuY = (rawMenuY.takeIf { it.isFinite() } ?: menuPadPx)
+            .coerceIn(menuPadPx, (maxH - menuHeightPx - menuPadPx).coerceAtLeast(menuPadPx))
 
         Surface(
             shape = RoundedCornerShape(16.dp),
@@ -322,30 +326,33 @@ internal fun PdfTextSelectionOverlay(
     }
 }
 
+private class SelectionCoordsRef(var value: LayoutCoordinates? = null)
+
 @Composable
 private fun SelectionDragHandle(
     anchorX: Float,
     anchorY: Float,
     isStart: Boolean,
-    containerCoords: LayoutCoordinates?,
+    containerCoordsRef: SelectionCoordsRef,
     accentColor: Color,
     onDraggedToContainerPoint: (Offset) -> Unit,
 ) {
     val density = LocalDensity.current
     val hitSizeDp = 30.dp
     val hitHalfPx = with(density) { (hitSizeDp / 2).toPx() }
-    var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val latestContainer by rememberUpdatedState(containerCoords)
+    val handleCoordsRef = remember { SelectionCoordsRef() }
     val latestOnDrag by rememberUpdatedState(onDraggedToContainerPoint)
 
-    val offsetX = (anchorX - hitHalfPx).roundToInt()
-    val offsetY = (anchorY - with(density) { 2.dp.toPx() }).roundToInt()
+    val safeAnchorX = anchorX.takeIf { it.isFinite() } ?: 0f
+    val safeAnchorY = anchorY.takeIf { it.isFinite() } ?: 0f
+    val offsetX = (safeAnchorX - hitHalfPx).roundToInt()
+    val offsetY = (safeAnchorY - with(density) { 2.dp.toPx() }).roundToInt()
 
     Box(
         modifier = Modifier
             .offset { IntOffset(offsetX, offsetY) }
             .size(hitSizeDp)
-            .onGloballyPositioned { handleCoords = it }
+            .onGloballyPositioned { handleCoordsRef.value = it }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -358,10 +365,12 @@ private fun SelectionDragHandle(
                             break
                         }
                         change.consume()
-                        val c = latestContainer
-                        val h = handleCoords
+                        val c = containerCoordsRef.value
+                        val h = handleCoordsRef.value
                         if (c != null && h != null && c.isAttached && h.isAttached) {
-                            val pt = c.localPositionOf(h, change.position)
+                            val pt = runCatching {
+                                c.localPositionOf(h, change.position)
+                            }.getOrNull() ?: continue
                             latestOnDrag(pt)
                         }
                     }

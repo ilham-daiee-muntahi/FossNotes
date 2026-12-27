@@ -489,7 +489,6 @@ class EditorViewModel @Inject constructor(
             val startPdfPath = startPage?.resolvedPdfPath(bundle.meta.pdfFilePath).orEmpty()
             if (startPage != null && startPdfPath.isNotBlank() && startPage.pdfPageIndex >= 0) {
                 prefetchPdfPage(startPdfPath, startPage.pdfPageIndex)
-                prefetchPdfGeometry(startPdfPath, startPage.pdfPageIndex)
                 // Warm next page in background for smooth initial scroll
                 val nextPage = bundle.pages.getOrNull(startIdx + 1)
                 val nextPath = nextPage?.resolvedPdfPath(bundle.meta.pdfFilePath).orEmpty()
@@ -870,7 +869,6 @@ class EditorViewModel @Inject constructor(
             val cached = pdfTextCache[key]
             _uiState.update { it.copy(currentPageExtractedText = cached.orEmpty()) }
             prefetchPdfPage(pdfPath, page.pdfPageIndex)
-            prefetchPdfGeometry(pdfPath, page.pdfPageIndex)
             // Warm ±1 adjacent PDF page bitmaps via pooled native PdfRenderer
             for (delta in intArrayOf(1, -1)) {
                 val adj = st.pages.getOrNull(pageIndex + delta) ?: continue
@@ -888,28 +886,6 @@ class EditorViewModel @Inject constructor(
             val eldest = pdfGeometryCache.entries.firstOrNull()?.key ?: break
             if (eldest == key) break
             pdfGeometryCache.remove(eldest)
-        }
-    }
-
-    private fun prefetchPdfGeometry(pdfPath: String, pdfPageIndex: Int) {
-        if (pdfPath.isBlank() || pdfPageIndex < 0) return
-        val key = "$pdfPath#$pdfPageIndex"
-        synchronized(pdfBitmapLock) {
-            if (pdfGeometryCache.containsKey(key)) return
-        }
-        val file = File(pdfPath)
-        // Skip background prefetch for huge >80 MB PDFs (still extracted on explicit long-press)
-        if (!file.exists() || file.length() > 80L * 1024L * 1024L) return
-        if (!inFlightGeometryPages.add(key)) return
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val geo = PdfDocumentEngine.extractPageGeometry(context, file, pdfPageIndex)
-                synchronized(pdfBitmapLock) {
-                    putPdfGeometryLocked(key, geo)
-                }
-            } finally {
-                inFlightGeometryPages.remove(key)
-            }
         }
     }
 
@@ -1761,7 +1737,6 @@ class EditorViewModel @Inject constructor(
             val startPdfPath = startPage?.resolvedPdfPath(bundle.meta.pdfFilePath).orEmpty()
             if (startPage != null && startPdfPath.isNotBlank() && startPage.pdfPageIndex >= 0) {
                 prefetchPdfPage(startPdfPath, startPage.pdfPageIndex)
-                prefetchPdfGeometry(startPdfPath, startPage.pdfPageIndex)
                 val nextPage = bundle.pages.getOrNull(startIdx + 1)
                 val nextPath = nextPage?.resolvedPdfPath(bundle.meta.pdfFilePath).orEmpty()
                 if (nextPage != null && nextPath.isNotBlank() && nextPage.pdfPageIndex >= 0) {
@@ -1780,7 +1755,6 @@ class EditorViewModel @Inject constructor(
         val pdfPath = page.resolvedPdfPath(meta.pdfFilePath)
         if (pdfPath.isNotBlank() && page.pdfPageIndex >= 0) {
             prefetchPdfPage(pdfPath, page.pdfPageIndex)
-            prefetchPdfGeometry(pdfPath, page.pdfPageIndex)
             for (delta in intArrayOf(1, -1)) {
                 val adj = st.splitSecondaryPages.getOrNull(clamped + delta) ?: continue
                 val adjPath = adj.resolvedPdfPath(meta.pdfFilePath)

@@ -14,8 +14,8 @@ android {
         applicationId = "com.fossnotes.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.5.0-beta.3"
+        versionCode = 10
+        versionName = "0.5.0-beta.4"
     }
 
     signingConfigs {
@@ -62,6 +62,10 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 dependencies {
@@ -83,4 +87,10 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.timber)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.truth)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

@@ -37,7 +37,7 @@ class GestureRouter(
     var undoGestureEnabled: Boolean = true
     var suppressInkLongPress: Boolean = false
 
-    private val predictor: MotionEventPredictor = MotionEventPredictor.newInstance(hostView)
+    private val predictor: MotionEventPredictor? = runCatching { MotionEventPredictor.newInstance(hostView) }.getOrNull()
     private val host: View = hostView
     private val density: Float = context.resources.displayMetrics.density.coerceAtLeast(1f)
 
@@ -102,7 +102,7 @@ class GestureRouter(
         val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
 
         if (isStylus) {
-            predictor.record(event)
+            predictor?.record(event)
         }
 
         // Handle multi-finger tap undo/redo & pinch-zoom when no stylus stroke is active.
@@ -124,7 +124,7 @@ class GestureRouter(
                     val pointerId = event.getPointerId(pointerIndex)
                     activeToolPointerId = pointerId
                     activeForceEraser = isStylusEraserActive(event, toolType)
-                    val predicted = if (isStylus) predictor.predict() else null
+                    val predicted = if (isStylus) predictor?.predict() else null
                     listener.onToolDown(event, pointerId, predicted, activeForceEraser)
                     predicted?.recycle()
                     if (!activeForceEraser) {
@@ -168,7 +168,7 @@ class GestureRouter(
                 if (activeToolPointerId != MotionEvent.INVALID_POINTER_ID) {
                     val idx = event.findPointerIndex(activeToolPointerId)
                     if (idx >= 0) {
-                        val predicted = if (event.getToolType(idx) == MotionEvent.TOOL_TYPE_STYLUS) predictor.predict() else null
+                        val predicted = if (event.getToolType(idx) == MotionEvent.TOOL_TYPE_STYLUS) predictor?.predict() else null
                         listener.onToolMove(event, activeToolPointerId, predicted, activeForceEraser)
                         predicted?.recycle()
                     }

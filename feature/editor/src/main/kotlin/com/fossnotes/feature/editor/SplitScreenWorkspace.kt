@@ -96,6 +96,10 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+private class SplitCoordsRef(var value: LayoutCoordinates? = null)
+
+private fun Float.finiteOr(fallback: Float): Float = if (isFinite()) this else fallback
+
 /**
  * Toggles Android immersive fullscreen (hiding status & navigation bars with transient swipe-to-peek)
  * while Focus Mode is active, and always restores system bars cleanly on exit or disposal.
@@ -104,22 +108,35 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 internal fun FocusModeSystemBarsEffect(enabled: Boolean) {
     val context = LocalContext.current
     val view = LocalView.current
+    var didHide by remember { mutableStateOf(false) }
 
     DisposableEffect(enabled, view) {
         val window = context.findActivity()?.window
-        val controller = if (window != null) WindowCompat.getInsetsController(window, view) else null
-        if (controller != null) {
-            if (enabled) {
+        if (enabled && window != null && view.isAttachedToWindow) {
+            val hidden = runCatching {
+                val controller = WindowCompat.getInsetsController(window, view)
                 controller.systemBarsBehavior =
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 controller.hide(WindowInsetsCompat.Type.systemBars())
-            } else {
-                controller.show(WindowInsetsCompat.Type.systemBars())
+                true
+            }.getOrDefault(false)
+            if (hidden) {
+                didHide = true
             }
+        } else if (!enabled && didHide && window != null) {
+            runCatching {
+                WindowCompat.getInsetsController(window, view)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+            didHide = false
         }
         onDispose {
-            if (enabled && controller != null) {
-                controller.show(WindowInsetsCompat.Type.systemBars())
+            if (didHide && window != null) {
+                runCatching {
+                    WindowCompat.getInsetsController(window, view)
+                        .show(WindowInsetsCompat.Type.systemBars())
+                }
+                didHide = false
             }
         }
     }
@@ -146,26 +163,28 @@ internal fun DualPaneSplitContainer(
     }
 
     val density = LocalDensity.current
-    var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var liveFraction by remember { mutableFloatStateOf(dividerFraction.coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)) }
+    val containerCoordsRef = remember { SplitCoordsRef() }
+    val safeInitialFrac = dividerFraction.finiteOr(0.5f).coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
+    var liveFraction by remember { mutableFloatStateOf(safeInitialFrac) }
     var isDragging by remember { mutableStateOf(false) }
 
     LaunchedEffect(dividerFraction) {
         if (!isDragging) {
-            liveFraction = dividerFraction.coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
+            liveFraction = dividerFraction.finiteOr(0.5f).coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
         }
     }
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .onGloballyPositioned { containerCoords = it },
+            .onGloballyPositioned { containerCoordsRef.value = it },
     ) {
         val dividerPx = with(density) { SplitDividerThickness.toPx() }
+        val safeLiveFraction = liveFraction.finiteOr(0.5f).coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
         if (orientation == SplitOrientation.HORIZONTAL) {
             val totalWidthPx = constraints.maxWidth.toFloat()
             val usableWidthPx = (totalWidthPx - dividerPx).coerceAtLeast(1f)
-            val primaryWidthDp = with(density) { (usableWidthPx * liveFraction).toDp() }
+            val primaryWidthDp = with(density) { (usableWidthPx * safeLiveFraction).finiteOr(usableWidthPx * 0.5f).toDp() }
 
             Row(modifier = Modifier.fillMaxSize()) {
                 primaryPane(
@@ -175,16 +194,16 @@ internal fun DualPaneSplitContainer(
                 )
                 SplitResizeDivider(
                     orientation = SplitOrientation.HORIZONTAL,
-                    containerCoords = containerCoords,
+                    containerCoordsRef = containerCoordsRef,
                     dividerPx = dividerPx,
                     usableSpanPx = usableWidthPx,
                     isDragging = isDragging,
                     onDragStart = { isDragging = true },
                     onFractionUpdate = { frac ->
-                        liveFraction = frac.coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
+                        liveFraction = frac.finiteOr(0.5f).coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
                     },
                     onDragEnd = { frac ->
-                        liveFraction = frac.coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
+                        liveFraction = frac.finiteOr(0.5f).coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
                         isDragging = false
                         onDividerFractionChanged(liveFraction)
                     },
@@ -202,7 +221,7 @@ internal fun DualPaneSplitContainer(
         } else {
             val totalHeightPx = constraints.maxHeight.toFloat()
             val usableHeightPx = (totalHeightPx - dividerPx).coerceAtLeast(1f)
-            val primaryHeightDp = with(density) { (usableHeightPx * liveFraction).toDp() }
+            val primaryHeightDp = with(density) { (usableHeightPx * safeLiveFraction).finiteOr(usableHeightPx * 0.5f).toDp() }
 
             Column(modifier = Modifier.fillMaxSize()) {
                 primaryPane(
@@ -212,16 +231,16 @@ internal fun DualPaneSplitContainer(
                 )
                 SplitResizeDivider(
                     orientation = SplitOrientation.VERTICAL,
-                    containerCoords = containerCoords,
+                    containerCoordsRef = containerCoordsRef,
                     dividerPx = dividerPx,
                     usableSpanPx = usableHeightPx,
                     isDragging = isDragging,
                     onDragStart = { isDragging = true },
                     onFractionUpdate = { frac ->
-                        liveFraction = frac.coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
+                        liveFraction = frac.finiteOr(0.5f).coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
                     },
                     onDragEnd = { frac ->
-                        liveFraction = frac.coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
+                        liveFraction = frac.finiteOr(0.5f).coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
                         isDragging = false
                         onDividerFractionChanged(liveFraction)
                     },
@@ -243,7 +262,7 @@ internal fun DualPaneSplitContainer(
 @Composable
 private fun SplitResizeDivider(
     orientation: SplitOrientation,
-    containerCoords: LayoutCoordinates?,
+    containerCoordsRef: SplitCoordsRef,
     dividerPx: Float,
     usableSpanPx: Float,
     isDragging: Boolean,
@@ -258,8 +277,7 @@ private fun SplitResizeDivider(
     val handleColor = if (isDragging) colors.accentBlue else colors.textSecondary.copy(alpha = 0.55f)
     val edgeLineColor = colors.popoverDivider
 
-    var dividerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val latestContainer by rememberUpdatedState(containerCoords)
+    val dividerCoordsRef = remember { SplitCoordsRef() }
     val latestUsableSpan by rememberUpdatedState(usableSpanPx)
     val latestDividerPx by rememberUpdatedState(dividerPx)
     val latestIsHoriz by rememberUpdatedState(isHorizontalSplit)
@@ -280,19 +298,21 @@ private fun SplitResizeDivider(
     Box(
         modifier = sizeMod
             .background(barBg)
-            .onGloballyPositioned { dividerCoords = it }
+            .onGloballyPositioned { dividerCoordsRef.value = it }
             .pointerInput(orientation) {
                 detectTapGestures(onDoubleTap = { onDoubleTapReset() })
             }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val cCoords = latestContainer
-                    val dCoords = dividerCoords
+                    val cCoords = containerCoordsRef.value
+                    val dCoords = dividerCoordsRef.value
                     if (cCoords == null || dCoords == null || !cCoords.isAttached || !dCoords.isAttached) {
                         return@awaitEachGesture
                     }
-                    val startInContainer = cCoords.localPositionOf(dCoords, down.position)
+                    val startInContainer = runCatching {
+                        cCoords.localPositionOf(dCoords, down.position)
+                    }.getOrNull() ?: return@awaitEachGesture
                     val touchSlop = viewConfiguration.touchSlop
                     var dragged = false
                     var lastFrac = 0.5f
@@ -307,10 +327,12 @@ private fun SplitResizeDivider(
                             }
                             break
                         }
-                        val curC = latestContainer
-                        val curD = dividerCoords
+                        val curC = containerCoordsRef.value
+                        val curD = dividerCoordsRef.value
                         if (curC == null || curD == null || !curC.isAttached || !curD.isAttached) continue
-                        val curInContainer = curC.localPositionOf(curD, change.position)
+                        val curInContainer = runCatching {
+                            curC.localPositionOf(curD, change.position)
+                        }.getOrNull() ?: continue
                         val dist = (curInContainer - startInContainer).getDistance()
                         if (!dragged && dist > touchSlop * 0.5f) {
                             dragged = true
@@ -321,7 +343,8 @@ private fun SplitResizeDivider(
                             val span = latestUsableSpan.coerceAtLeast(1f)
                             val halfDiv = latestDividerPx * 0.5f
                             val axisPos = if (latestIsHoriz) curInContainer.x else curInContainer.y
-                            lastFrac = ((axisPos - halfDiv) / span).coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
+                            lastFrac = ((axisPos - halfDiv) / span).finiteOr(0.5f)
+                                .coerceIn(MIN_SPLIT_FRACTION, MAX_SPLIT_FRACTION)
                             latestOnUpdate(lastFrac)
                         }
                     }
@@ -602,6 +625,7 @@ internal fun SplitScreenSecondaryCanvasPane(
                     )
                 }
                 secNote != null && secContent != null && state.splitSecondaryPages.isNotEmpty() -> {
+                    val externalOnDualLinkTapped = onDualLinkTapped
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
@@ -664,7 +688,7 @@ internal fun SplitScreenSecondaryCanvasPane(
                                     override fun onShapeUpdated(shape: ShapeItem) = viewModel.saveSecondaryShape(shape)
                                     override fun onStudyTapeToggled(shape: ShapeItem) = viewModel.saveSecondaryShape(shape)
                                     override fun onDeleteShape(shapeId: String) = viewModel.deleteSecondaryShape(shapeId)
-                                    override fun onDualLinkTapped(item: DualLinkItem) = onDualLinkTapped(item)
+                                    override fun onDualLinkTapped(item: DualLinkItem) = externalOnDualLinkTapped(item)
                                     override fun onTryFollowPdfLink(pageId: String, pageX: Float, pageY: Float): Boolean {
                                         val target = viewModel.tryFollowSecondaryInternalPdfLink(pageId, pageX, pageY) ?: return false
                                         val curIdx = viewModel.uiState.value.splitSecondaryPageIndex

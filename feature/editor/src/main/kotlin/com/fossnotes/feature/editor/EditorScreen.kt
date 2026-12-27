@@ -2762,6 +2762,8 @@ fun EditorScreen(
     }
 }
 
+private class ScrollHandleCoordsRef(var value: LayoutCoordinates? = null)
+
 @Composable
 internal fun DraggablePageScrollHandle(
     currentPageIndex: Int,
@@ -2775,8 +2777,8 @@ internal fun DraggablePageScrollHandle(
 ) {
     val colors = NoteinTheme.colors
     val density = LocalDensity.current
-    var trackCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var thumbCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val trackCoordsRef = remember { ScrollHandleCoordsRef() }
+    val thumbCoordsRef = remember { ScrollHandleCoordsRef() }
     var trackHeightPx by remember { mutableIntStateOf(0) }
     var thumbHeightPx by remember { mutableIntStateOf(with(density) { 42.dp.roundToPx() }) }
     var isDragging by remember { mutableStateOf(false) }
@@ -2798,9 +2800,10 @@ internal fun DraggablePageScrollHandle(
     } else {
         (currentPageIndex.toFloat() / (totalPages - 1)).coerceIn(0f, 1f)
     }
-    val thumbOffsetY = (effectiveFraction * usableTrackPx).roundToInt().coerceIn(0, usableTrackPx)
+    val safeFraction = if (effectiveFraction.isFinite()) effectiveFraction.coerceIn(0f, 1f) else 0f
+    val thumbOffsetY = (safeFraction * usableTrackPx).roundToInt().coerceIn(0, usableTrackPx)
     val activePageOneBased = if (isDragging && totalPages > 1) {
-        (dragFraction * (totalPages - 1)).roundToInt().coerceIn(0, totalPages - 1) + 1
+        (safeFraction * (totalPages - 1)).roundToInt().coerceIn(0, totalPages - 1) + 1
     } else {
         (currentPageIndex + 1).coerceIn(1, totalPages.coerceAtLeast(1))
     }
@@ -2814,7 +2817,7 @@ internal fun DraggablePageScrollHandle(
     Box(
         modifier = modifier
             .onSizeChanged { trackHeightPx = it.height }
-            .onGloballyPositioned { trackCoords = it },
+            .onGloballyPositioned { trackCoordsRef.value = it },
         contentAlignment = if (isLeftEdge) Alignment.TopStart else Alignment.TopEnd,
     ) {
         // Subtle vertical scroll rail shown while scrubbing through pages
@@ -2855,7 +2858,7 @@ internal fun DraggablePageScrollHandle(
                 ),
                 shadowElevation = if (isDragging) 8.dp else 4.dp,
                 modifier = Modifier
-                    .onGloballyPositioned { thumbCoords = it }
+                    .onGloballyPositioned { thumbCoordsRef.value = it }
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onTap = { latestOnOverview() },
@@ -2865,12 +2868,14 @@ internal fun DraggablePageScrollHandle(
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
-                            val tCoords = trackCoords
-                            val bCoords = thumbCoords
+                            val tCoords = trackCoordsRef.value
+                            val bCoords = thumbCoordsRef.value
                             if (tCoords == null || bCoords == null || !tCoords.isAttached || !bCoords.isAttached) {
                                 return@awaitEachGesture
                             }
-                            val startYInTrack = tCoords.localPositionOf(bCoords, down.position).y
+                            val startYInTrack = runCatching {
+                                tCoords.localPositionOf(bCoords, down.position).y
+                            }.getOrNull() ?: return@awaitEachGesture
                             val touchSlop = viewConfiguration.touchSlop
                             var dragged = false
                             var lastJumped = latestCurrentIdx
@@ -2884,10 +2889,12 @@ internal fun DraggablePageScrollHandle(
                                     }
                                     break
                                 }
-                                val curTrack = trackCoords
-                                val curThumb = thumbCoords
+                                val curTrack = trackCoordsRef.value
+                                val curThumb = thumbCoordsRef.value
                                 if (curTrack == null || curThumb == null || !curTrack.isAttached || !curThumb.isAttached) continue
-                                val curYInTrack = curTrack.localPositionOf(curThumb, change.position).y
+                                val curYInTrack = runCatching {
+                                    curTrack.localPositionOf(curThumb, change.position).y
+                                }.getOrNull() ?: continue
                                 if (!dragged && kotlin.math.abs(curYInTrack - startYInTrack) > touchSlop * 0.5f) {
                                     dragged = true
                                     isDragging = true
@@ -2898,7 +2905,8 @@ internal fun DraggablePageScrollHandle(
                                     val count = latestTotalPages
                                     if (count > 1) {
                                         val track = latestUsableTrack.coerceAtLeast(1f)
-                                        val frac = ((curYInTrack - latestThumbHeight * 0.5f) / track).coerceIn(0f, 1f)
+                                        val frac = ((curYInTrack - latestThumbHeight * 0.5f) / track)
+                                            .takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
                                         dragFraction = frac
                                         val target = (frac * (count - 1)).roundToInt().coerceIn(0, count - 1)
                                         if (target != lastJumped) {
