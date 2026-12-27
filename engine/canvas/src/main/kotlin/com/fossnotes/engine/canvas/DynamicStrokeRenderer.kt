@@ -95,7 +95,8 @@ object DynamicStrokeRenderer {
         ) {
             return false
         }
-        return BrushDynamics.supportsDynamicRendering(raw.brushFamilyId) || raw.behaviorParams.isNotEmpty()
+        val hasDynamicBehaviorParams = raw.behaviorParams.any { it.key != RawStrokeData.PARAM_DRAWN_ON_DARK }
+        return BrushDynamics.supportsDynamicRendering(raw.brushFamilyId) || hasDynamicBehaviorParams
     }
 
     fun drawCommittedStroke(

@@ -37,7 +37,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BorderColor
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
@@ -50,6 +52,8 @@ import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,7 +61,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,10 +85,13 @@ import com.fossnotes.core.designsystem.tr
 import com.fossnotes.core.model.AddPageMode
 import com.fossnotes.core.model.CanvasClipboardPayload
 import com.fossnotes.core.model.CanvasClipboardStore
+import com.fossnotes.core.model.CanvasInversionMode
 import com.fossnotes.core.model.DualLinkItem
 import com.fossnotes.core.model.ImageItem
+import com.fossnotes.core.model.MiniMapPosition
 import com.fossnotes.core.model.PageModel
 import com.fossnotes.core.model.PageNumberPosition
+import com.fossnotes.core.model.PdfInversionMode
 import com.fossnotes.core.model.QuoteMarkupItem
 import com.fossnotes.core.model.QuoteMarkupKind
 import com.fossnotes.core.model.Rect2D
@@ -92,6 +102,7 @@ import com.fossnotes.core.model.ToolKind
 import com.fossnotes.core.model.ToolbarItemId
 import com.fossnotes.engine.canvas.FossNotesCanvasView
 import com.fossnotes.engine.canvas.MutationDelta
+import com.fossnotes.engine.canvas.PaperStylePainter
 import com.fossnotes.engine.canvas.SelectedRichKind
 import java.io.File
 import java.util.UUID
@@ -170,7 +181,15 @@ internal fun EditorTopHeaderChrome(
             }
 
             if (isLandscape && !state.readingMode) {
-                // Unified landscape order: [Back, Overview, Pen Mode] | [Undo, Redo] | [Scrollable Tools + More] | [Add, Share, More]
+                // Unified landscape order: [Back, Overview, Pen Mode] | [Doc Tab Switcher] | [Undo, Redo] | [Scrollable Tools + More] | [Add, Share, More]
+                Spacer(Modifier.width(4.dp))
+                HeaderDocumentTabSwitcher(
+                    state = state,
+                    context = context,
+                    viewModel = viewModel,
+                    onBack = onBack,
+                    modifier = Modifier.widthIn(max = 164.dp),
+                )
                 Box(
                     modifier = Modifier
                         .padding(horizontal = 4.dp)
@@ -246,7 +265,21 @@ internal fun EditorTopHeaderChrome(
                         .background(if (colors.isDark) Color(0xFF444448) else colors.divider),
                 )
             } else {
-                Spacer(Modifier.weight(1f))
+                // Multi-Document Tab Switcher Pill centered in the top header toolbar
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    HeaderDocumentTabSwitcher(
+                        state = state,
+                        context = context,
+                        viewModel = viewModel,
+                        onBack = onBack,
+                        modifier = Modifier.widthIn(max = 220.dp),
+                    )
+                }
             }
 
             // Right group: Plus (Add), ShareExport, MoreHorizontal
@@ -405,6 +438,243 @@ internal fun EditorTopHeaderChrome(
 }
 
 /**
+ * Compact Multi-Document Tab Switcher pill placed inside the top editor header toolbar
+ * so users can quickly switch between open PDFs and notes, open another document into tabs,
+ * close tabs, or toggle the persistent Tabs Bar.
+ */
+@Composable
+private fun HeaderDocumentTabSwitcher(
+    state: EditorUiState,
+    context: Context,
+    viewModel: EditorViewModel,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = NoteinTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    val activeMeta = state.noteMeta
+    val activeTitle = activeMeta?.title?.ifBlank { tr("Untitled") } ?: tr("Document")
+    val isPdf = activeMeta?.isPdfDocument == true
+    val openCount = state.openTabs.size.coerceAtLeast(if (activeMeta != null) 1 else 0)
+    val openIds = remember(state.openTabs) { state.openTabs.mapTo(HashSet()) { it.id } }
+    val otherRecent = remember(state.allActiveNotes, openIds) {
+        state.allActiveNotes.filter { it.id !in openIds }.take(6)
+    }
+
+    Box(modifier = modifier) {
+        Surface(
+            onClick = { expanded = !expanded },
+            shape = RoundedCornerShape(14.dp),
+            color = if (colors.isDark) Color(0xFF2B2B30) else Color(0xFFEEF1F6),
+            border = BorderStroke(
+                width = if (expanded) 1.dp else 0.75.dp,
+                color = if (expanded) colors.accentBlue else colors.pillBorder,
+            ),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    imageVector = if (isPdf) LucideIcons.FileText else LucideIcons.NotebookPen,
+                    contentDescription = null,
+                    tint = if (isPdf) Color(0xFFE57373) else colors.accentBlue,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = activeTitle,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (openCount > 1) {
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.accentBlue.copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            text = "$openCount",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.accentBlue,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = LucideIcons.ChevronDown,
+                    contentDescription = tr("Switch Document"),
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = colors.surfacePopover,
+            modifier = Modifier
+                .widthIn(min = 230.dp, max = 300.dp)
+                .heightIn(max = 380.dp),
+        ) {
+            Text(
+                text = tr("Open Documents"),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textMuted,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+            state.openTabs.forEach { tab ->
+                val isActive = tab.id == activeMeta?.id
+                DropdownMenuItem(
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(
+                                imageVector = if (tab.isPdfDocument) LucideIcons.FileText else LucideIcons.NotebookPen,
+                                contentDescription = null,
+                                tint = when {
+                                    isActive -> colors.accentBlue
+                                    tab.isPdfDocument -> Color(0xFFE57373)
+                                    else -> colors.textSecondary
+                                },
+                                modifier = Modifier.size(15.dp),
+                            )
+                            if (tab.isLocked) {
+                                Icon(
+                                    imageVector = LucideIcons.Lock,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                            Text(
+                                text = tab.title.ifBlank { tr("Untitled") },
+                                fontSize = 13.sp,
+                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isActive) colors.accentBlue else colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isActive) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = colors.accentBlue,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                            if (state.openTabs.size > 1) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            viewModel.closeTab(
+                                                tabNoteId = tab.id,
+                                                onSwitchToNote = { nextTab ->
+                                                    openOtherNoteWithLockCheck(context, viewModel, nextTab.id, nextTab.title) {
+                                                        viewModel.loadNote(nextTab.id)
+                                                    }
+                                                },
+                                                onNoTabsRemaining = onBack,
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = LucideIcons.X,
+                                        contentDescription = tr("Close Tab"),
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        if (!isActive) {
+                            openOtherNoteWithLockCheck(context, viewModel, tab.id, tab.title) {
+                                viewModel.loadNote(tab.id)
+                            }
+                        }
+                    },
+                )
+            }
+
+            if (otherRecent.isNotEmpty()) {
+                HorizontalDivider(color = colors.popoverDivider, modifier = Modifier.padding(vertical = 4.dp))
+                Text(
+                    text = tr("Other Documents"),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textMuted,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                )
+                otherRecent.forEach { doc ->
+                    DropdownMenuItem(
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(
+                                    imageVector = if (doc.isPdfDocument) LucideIcons.FileText else LucideIcons.NotebookPen,
+                                    contentDescription = null,
+                                    tint = if (doc.isPdfDocument) Color(0xFFE57373) else colors.textSecondary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = doc.title.ifBlank { tr("Untitled") },
+                                    fontSize = 13.sp,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        },
+                        onClick = {
+                            expanded = false
+                            openOtherNoteWithLockCheck(context, viewModel, doc.id, doc.title) {
+                                viewModel.loadNote(doc.id)
+                            }
+                        },
+                    )
+                }
+            }
+
+            HorizontalDivider(color = colors.popoverDivider, modifier = Modifier.padding(vertical = 4.dp))
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = tr(if (state.settings.showTabsBar) "Hide Tabs Bar" else "Show Tabs Bar"),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.accentBlue,
+                    )
+                },
+                onClick = {
+                    expanded = false
+                    viewModel.toggleTabsBar()
+                },
+            )
+        }
+    }
+}
+
+/**
  * Primary live document canvas pane with inline rich-element overlays, region capture,
  * long-press paste menu, PDF text selection overlay, internal link back pill, and draggable page handle.
  */
@@ -465,6 +735,14 @@ internal fun EditorPrimaryCanvasPane(
                             ui.infinitePannedAway = pannedAway
                         }
 
+                        override fun onMiniMapPositionChanged(position: MiniMapPosition) {
+                            viewModel.setMiniMapPosition(position)
+                        }
+
+                        override fun onEraserStrokeCompleted() {
+                            viewModel.onEraserGestureFinished()
+                        }
+
                         override fun onSwipeUpAddPage() {
                             viewModel.addPage { idx -> view.jumpToPage(idx) }
                         }
@@ -475,6 +753,19 @@ internal fun EditorPrimaryCanvasPane(
                         override fun onTapPlaceTextBox(pageId: String, pageX: Float, pageY: Float) {
                             val currentState = viewModel.uiState.value
                             val now = System.currentTimeMillis()
+                            val targetPage = currentState.pages.firstOrNull { it.id == pageId }
+                            val invPol = targetPage?.let {
+                                PaperStylePainter.resolvePageInversion(
+                                    it,
+                                    currentState.settings.effectiveCanvasInversionMode(),
+                                    currentState.settings.effectivePdfInversionMode(),
+                                )
+                            }
+                            val defaultTextColor = if (invPol != null && invPol.isDarkBackground && !invPol.invertRichContent) {
+                                0xFFF2F2F4.toInt()
+                            } else {
+                                0xFF1A1C1E.toInt()
+                            }
                             val fresh = TextBoxItem(
                                 id = UUID.randomUUID().toString(),
                                 pageId = pageId,
@@ -482,6 +773,7 @@ internal fun EditorPrimaryCanvasPane(
                                 text = "",
                                 x = pageX,
                                 y = pageY,
+                                textColorArgb = defaultTextColor,
                                 fontFamily = currentState.settings.lastUsedFontFamily,
                                 createdAt = now,
                                 modifiedAt = now,
@@ -729,6 +1021,9 @@ internal fun EditorPrimaryCanvasPane(
                     adaptiveStrokeWidth = state.settings.adaptiveStrokeWidth,
                     swipeUpToAddPage = state.settings.addPageMode == AddPageMode.SWIPE_UP,
                     showMiniMap = state.settings.showMiniMap,
+                    canvasInversionMode = state.settings.effectiveCanvasInversionMode(),
+                    pdfInversionMode = state.settings.effectivePdfInversionMode(),
+                    miniMapPosition = state.settings.miniMapPosition,
                 )
                 view.setRulerVisible(state.rulerVisible)
             },
@@ -836,6 +1131,19 @@ internal fun EditorPrimaryCanvasPane(
                         sysText != null -> {
                             val now = System.currentTimeMillis()
                             val isInfinite2D = state.pages.firstOrNull()?.paperSpec?.isUnbounded == true
+                            val targetPage = state.pages.firstOrNull { it.id == anchor.pageId }
+                            val invPol = targetPage?.let {
+                                PaperStylePainter.resolvePageInversion(
+                                    it,
+                                    state.settings.effectiveCanvasInversionMode(),
+                                    state.settings.effectivePdfInversionMode(),
+                                )
+                            }
+                            val defaultTextColor = if (invPol != null && invPol.isDarkBackground && !invPol.invertRichContent) {
+                                0xFFF2F2F4.toInt()
+                            } else {
+                                0xFF1A1C1E.toInt()
+                            }
                             val tb = TextBoxItem(
                                 id = UUID.randomUUID().toString(),
                                 pageId = anchor.pageId,
@@ -845,6 +1153,7 @@ internal fun EditorPrimaryCanvasPane(
                                 y = if (isInfinite2D) anchor.pageY - 50f else (anchor.pageY - 50f).coerceAtLeast(20f),
                                 width = 420f,
                                 height = 140f,
+                                textColorArgb = defaultTextColor,
                                 fontFamily = state.settings.lastUsedFontFamily,
                                 createdAt = now,
                                 modifiedAt = now,
@@ -858,6 +1167,19 @@ internal fun EditorPrimaryCanvasPane(
                 },
                 onInsertTextBox = {
                     val now = System.currentTimeMillis()
+                    val targetPage = state.pages.firstOrNull { it.id == anchor.pageId }
+                    val invPol = targetPage?.let {
+                        PaperStylePainter.resolvePageInversion(
+                            it,
+                            state.settings.effectiveCanvasInversionMode(),
+                            state.settings.effectivePdfInversionMode(),
+                        )
+                    }
+                    val defaultTextColor = if (invPol != null && invPol.isDarkBackground && !invPol.invertRichContent) {
+                        0xFFF2F2F4.toInt()
+                    } else {
+                        0xFF1A1C1E.toInt()
+                    }
                     val tb = TextBoxItem(
                         id = UUID.randomUUID().toString(),
                         pageId = anchor.pageId,
@@ -865,6 +1187,7 @@ internal fun EditorPrimaryCanvasPane(
                         text = "",
                         x = anchor.pageX,
                         y = anchor.pageY,
+                        textColorArgb = defaultTextColor,
                         fontFamily = state.settings.lastUsedFontFamily,
                         createdAt = now,
                         modifiedAt = now,
@@ -876,7 +1199,11 @@ internal fun EditorPrimaryCanvasPane(
                 },
                 onInsertImage = {
                     ui.hasMediaPermission = checkMediaImagesPermission(context)
-                    ui.showImageInsertSheet = true
+                    if (ui.hasMediaPermission) {
+                        ui.showImageInsertSheet = true
+                    } else {
+                        ui.showStorageRationale = true
+                    }
                 },
                 onInsertSticker = { ui.showStickerPicker = true },
                 onDismiss = { ui.longPressAnchor = null },
@@ -1062,6 +1389,8 @@ internal fun BoxScope.EditorFloatingOverlaysLayer(
                 onSetLaserMode = viewModel::setLaserMode,
                 onSetLaserColor = viewModel::setLaserColor,
                 onSetLaserFadeSeconds = viewModel::setLaserFadeSeconds,
+                onSelectQuickColor = viewModel::selectQuickColor,
+                onToggleEraserAutoReturn = viewModel::toggleEraserAutoReturn,
             )
         }
         CollapsiblePenBoxDock(
@@ -1083,7 +1412,9 @@ internal fun BoxScope.EditorFloatingOverlaysLayer(
     // Floating Recenter / Fit Content pill for 2D Infinite & Vertical Scroll notes
     val firstPageSpec = state.pages.firstOrNull()?.paperSpec
     if (ui.infinitePannedAway && firstPageSpec?.isInfinite == true && !state.isLoading) {
-        val recenterBottomPad = if (firstPageSpec.isUnbounded && state.settings.showMiniMap) 168.dp else 24.dp
+        val miniAtBottomRight = state.settings.miniMapPosition == MiniMapPosition.BOTTOM_RIGHT ||
+            state.settings.miniMapPosition == MiniMapPosition.BOTTOM
+        val recenterBottomPad = if (firstPageSpec.isUnbounded && state.settings.showMiniMap && miniAtBottomRight) 168.dp else 24.dp
         Surface(
             onClick = { ui.canvasRef?.recenterInfiniteCanvas() },
             shape = RoundedCornerShape(20.dp),
@@ -1409,6 +1740,11 @@ internal fun BoxScope.EditorPopoverMenusLayer(
                     label = if (state.noteMeta?.isLocked == true) "Unlock Note" else "Lock Note",
                     onClick = { ui.showMoreMenu = false; viewModel.toggleNoteLocked() },
                 )
+                PopoverActionRow(
+                    icon = Icons.Default.BugReport,
+                    label = if (state.settings.debugOverlayEnabled) "Hide Debug Overlay" else "Debug Trace Overlay",
+                    onClick = { ui.showMoreMenu = false; viewModel.toggleDebugOverlay() },
+                )
 
                 Spacer(Modifier.height(10.dp))
             }
@@ -1481,8 +1817,8 @@ internal fun BoxScope.EditorPopoverMenusLayer(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(top = 54.dp, end = 16.dp)
-                .width(244.dp)
-                .heightIn(max = 380.dp),
+                .width(256.dp)
+                .heightIn(max = 440.dp),
         ) {
             Column(
                 modifier = Modifier
@@ -1525,13 +1861,81 @@ internal fun BoxScope.EditorPopoverMenusLayer(
                     color = colors.popoverDivider,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                 )
-                PopoverActionRow(
-                    icon = if (state.settings.darkCanvasInversion) Icons.Default.LightMode else Icons.Default.DarkMode,
-                    label = if (state.settings.darkCanvasInversion) "Disable Dark Inversion" else "Dark Canvas Inversion",
+                // Canvas Dark Inversion Mode selector (Off / Background Only / Full)
+                val activeCanvasMode = state.settings.effectiveCanvasInversionMode()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    ui.showToolbarMoreMenu = false
-                    viewModel.toggleDarkInversion()
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (activeCanvasMode != CanvasInversionMode.OFF) Icons.Default.DarkMode else Icons.Default.LightMode,
+                            contentDescription = null,
+                            tint = if (activeCanvasMode != CanvasInversionMode.OFF) colors.accentBlue else colors.textSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = tr("Canvas Inversion"),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textSecondary,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        listOf(
+                            CanvasInversionMode.OFF to "Off",
+                            CanvasInversionMode.BACKGROUND_ONLY to "Background Only",
+                            CanvasInversionMode.FULL_SMART to "Full",
+                        ).forEach { (mode, label) ->
+                            CompactInversionPill(
+                                label = tr(label),
+                                selected = activeCanvasMode == mode,
+                                onClick = { viewModel.setCanvasInversionMode(mode) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    // Separate PDF Inversion Mode selector
+                    val activePdfMode = state.settings.effectivePdfInversionMode()
+                    Text(
+                        text = tr("PDF Inversion"),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf(
+                            PdfInversionMode.FOLLOW_CANVAS to "Follow",
+                            PdfInversionMode.OFF to "Off",
+                            PdfInversionMode.BACKGROUND_ONLY to "Bg",
+                            PdfInversionMode.BACKGROUND_AND_ANNOTATIONS to "All",
+                        ).forEach { (mode, label) ->
+                            CompactInversionPill(
+                                label = tr(label),
+                                selected = activePdfMode == mode,
+                                onClick = { viewModel.setPdfInversionMode(mode) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
+                HorizontalDivider(
+                    color = colors.popoverDivider,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                )
                 PopoverActionRow(Icons.Default.Translate, "Dictionary & Translate") {
                     ui.showToolbarMoreMenu = false
                     ui.showWordStudyDialog = true
@@ -1550,6 +1954,40 @@ internal fun BoxScope.EditorPopoverMenusLayer(
                     onOpenSettings()
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CompactInversionPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = NoteinTheme.colors
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(8.dp),
+        color = if (selected) colors.drawerSelectedItemBg else Color.Transparent,
+        border = BorderStroke(
+            width = if (selected) 1.2.dp else 0.75.dp,
+            color = if (selected) colors.accentBlue else colors.pillBorder,
+        ),
+        modifier = modifier,
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                fontSize = 10.5.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) colors.accentBlue else colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

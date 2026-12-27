@@ -22,7 +22,9 @@ import com.fossnotes.core.model.ActivePdfTextSelection
 import com.fossnotes.core.model.AiChatMessage
 import com.fossnotes.core.model.AudioAttachment
 import com.fossnotes.core.model.AudioStrokeSync
+import com.fossnotes.core.model.CanvasInversionMode
 import com.fossnotes.core.model.CustomSticker
+import com.fossnotes.core.model.DebugTraceLogger
 import com.fossnotes.core.model.DocumentSummary
 import com.fossnotes.core.model.DualLinkItem
 import com.fossnotes.core.model.PdfPageGeometry
@@ -33,6 +35,7 @@ import com.fossnotes.core.model.HighlighterTipStyle
 import com.fossnotes.core.model.ImageItem
 import com.fossnotes.core.model.LaserMode
 import com.fossnotes.core.model.LassoMode
+import com.fossnotes.core.model.MiniMapPosition
 import com.fossnotes.core.model.NoteContent
 import com.fossnotes.core.model.NoteMeta
 import com.fossnotes.core.model.OutlineEntry
@@ -40,6 +43,7 @@ import com.fossnotes.core.model.PageLayer
 import com.fossnotes.core.model.PageModel
 import com.fossnotes.core.model.PageRichElements
 import com.fossnotes.core.model.PaperTheme
+import com.fossnotes.core.model.PdfInversionMode
 import com.fossnotes.core.model.PenPreset
 import com.fossnotes.core.model.PencilMode
 import com.fossnotes.core.model.QuoteMarkupItem
@@ -667,8 +671,41 @@ class EditorViewModel @Inject constructor(
     }
 
     // Tool & Mode actions
-    fun selectTool(tool: ToolKind) = _uiState.update { it.copy(activeTool = tool) }
-    fun selectShapeKind(kind: ShapeKind) = _uiState.update { it.copy(activeShapeKind = kind, activeTool = ToolKind.SHAPE) }
+    private var lastToolBeforeEraser: ToolKind = ToolKind.FOUNTAIN
+    private var lastInkTool: ToolKind = ToolKind.FOUNTAIN
+
+    fun selectTool(tool: ToolKind) {
+        val prev = _uiState.value.activeTool
+        if (tool == ToolKind.ERASER && prev != ToolKind.ERASER) {
+            lastToolBeforeEraser = if (
+                prev.isInkTool || prev == ToolKind.SHAPE || prev == ToolKind.ANNOTATION || prev == ToolKind.STUDY_TAPE
+            ) {
+                prev
+            } else {
+                lastInkTool
+            }
+        }
+        if (tool.isInkTool || tool == ToolKind.SHAPE) {
+            lastInkTool = tool
+        }
+        DebugTraceLogger.log("Editor", "selectTool", "$prev -> $tool")
+        _uiState.update { it.copy(activeTool = tool) }
+    }
+
+    fun onEraserGestureFinished() {
+        val st = _uiState.value
+        if (st.activeTool != ToolKind.ERASER || !st.settings.eraserAutoReturn) return
+        val returnTool = if (lastToolBeforeEraser == ToolKind.ERASER) ToolKind.FOUNTAIN else lastToolBeforeEraser
+        DebugTraceLogger.log("Editor", "eraserAutoReturn", "ERASER -> $returnTool")
+        _uiState.update { it.copy(activeTool = returnTool) }
+    }
+
+    fun selectShapeKind(kind: ShapeKind) {
+        lastInkTool = ToolKind.SHAPE
+        DebugTraceLogger.log("Editor", "selectShapeKind", kind.name)
+        _uiState.update { it.copy(activeShapeKind = kind, activeTool = ToolKind.SHAPE) }
+    }
+
     fun selectAnnotationStyle(kind: QuoteMarkupKind, colorArgb: Int) =
         _uiState.update { it.copy(activeAnnotationKind = kind, activeAnnotationColorArgb = colorArgb, activeTool = ToolKind.ANNOTATION) }
 
@@ -704,9 +741,75 @@ class EditorViewModel @Inject constructor(
     }
 
     fun updateActivePresetColor(colorArgb: Int) {
-        val preset = _uiState.value.activePreset ?: return
+        val st = _uiState.value
+        val preset = st.activePreset ?: return
         val idx = preset.colors.indexOf(colorArgb)
-        val updated = if (idx >= 0) preset.copy(colorIndex = idx, customColorArgb = null) else preset.copy(customColorArgb = colorArgb)
+        val updated = if (idx >= 0) {
+            preset.copy(colorIndex = idx, customColorArgb = null)
+        } else {
+            preset.copy(customColorArgb = colorArgb)
+        }
+        DebugTraceLogger.log("Editor", "updateActivePresetColor", "tool=${preset.toolKind} color=#%08X".format(colorArgb))
+        _uiState.update { cur ->
+            cur.copy(presets = cur.presets.map { if (it.id == updated.id) updated else it })
+        }
+        viewModelScope.launch(Dispatchers.IO) { repository.savePenPreset(updated) }
+    }
+
+    /**
+     * Handles tapping one of the 4 quick color dots in the Pen Box toolbar.
+     * Applies the color optimistically and persists it, automatically switching back
+     * to the last ink tool if an eraser/lasso/non-color tool was active.
+     */
+    fun selectQuickColor(colorArgb: Int) {
+        val st = _uiState.value
+        DebugTraceLogger.log("Editor", "selectQuickColor", "tool=${st.activeTool} color=#%08X".format(colorArgb))
+        when (st.activeTool) {
+            ToolKind.LASER -> {
+                _uiState.update { cur -> cur.copy(settings = cur.settings.copy(laserColorArgb = colorArgb)) }
+                setLaserColor(colorArgb)
+                return
+            }
+            ToolKind.ANNOTATION -> {
+                selectAnnotationStyle(st.activeAnnotationKind, colorArgb)
+                return
+            }
+            else -> Unit
+        }
+        val targetTool = if (st.activePreset != null) {
+            st.activeTool
+        } else {
+            lastInkTool.takeIf { tk -> st.presets.any { it.toolKind == tk } }
+                ?: ToolKind.FOUNTAIN
+        }
+        val targetPreset = st.presets.firstOrNull { it.toolKind == targetTool }
+            ?: PenPreset(
+                id = "preset_${targetTool.name.lowercase()}",
+                toolKind = targetTool,
+                colorIndex = 0,
+                widthIndex = 1,
+                colors = listOf(colorArgb, 0xFF3E7BFA.toInt(), 0xFFE53935.toInt(), 0xFF43A047.toInt()),
+                widths = listOf(2.5f, 4f, 6f, 9f, 14f),
+                customColorArgb = colorArgb,
+            )
+        val idx = targetPreset.colors.indexOf(colorArgb)
+        val updated = if (idx >= 0) {
+            targetPreset.copy(colorIndex = idx, customColorArgb = null)
+        } else {
+            targetPreset.copy(customColorArgb = colorArgb)
+        }
+        if (targetTool.isInkTool || targetTool == ToolKind.SHAPE) {
+            lastInkTool = targetTool
+        }
+        _uiState.update { cur ->
+            val exists = cur.presets.any { it.id == updated.id }
+            val nextPresets = if (exists) {
+                cur.presets.map { if (it.id == updated.id) updated else it }
+            } else {
+                cur.presets + updated
+            }
+            cur.copy(activeTool = targetTool, presets = nextPresets)
+        }
         viewModelScope.launch(Dispatchers.IO) { repository.savePenPreset(updated) }
     }
 
@@ -714,21 +817,33 @@ class EditorViewModel @Inject constructor(
         val preset = _uiState.value.activePreset ?: return
         val updatedWidths = preset.widths.toMutableList()
         if (preset.widthIndex in updatedWidths.indices) updatedWidths[preset.widthIndex] = width
-        viewModelScope.launch(Dispatchers.IO) { repository.savePenPreset(preset.copy(widths = updatedWidths)) }
+        val updated = preset.copy(widths = updatedWidths)
+        _uiState.update { cur ->
+            cur.copy(presets = cur.presets.map { if (it.id == updated.id) updated else it })
+        }
+        viewModelScope.launch(Dispatchers.IO) { repository.savePenPreset(updated) }
     }
 
     fun selectActivePresetWidthIndex(index: Int) {
         val preset = _uiState.value.activePreset ?: return
         if (preset.widths.isEmpty()) return
         val clamped = index.coerceIn(0, preset.widths.lastIndex)
-        viewModelScope.launch(Dispatchers.IO) { repository.savePenPreset(preset.copy(widthIndex = clamped)) }
+        val updated = preset.copy(widthIndex = clamped)
+        _uiState.update { cur ->
+            cur.copy(presets = cur.presets.map { if (it.id == updated.id) updated else it })
+        }
+        viewModelScope.launch(Dispatchers.IO) { repository.savePenPreset(updated) }
     }
 
     fun cycleActivePresetWidthIndex() {
         val preset = _uiState.value.activePreset ?: return
         if (preset.widths.isEmpty()) return
         val next = (preset.widthIndex + 1) % preset.widths.size
-        viewModelScope.launch(Dispatchers.IO) { repository.savePenPreset(preset.copy(widthIndex = next)) }
+        val updated = preset.copy(widthIndex = next)
+        _uiState.update { cur ->
+            cur.copy(presets = cur.presets.map { if (it.id == updated.id) updated else it })
+        }
+        viewModelScope.launch(Dispatchers.IO) { repository.savePenPreset(updated) }
     }
 
     fun addCustomPaletteColor(colorArgb: Int) {
@@ -777,6 +892,9 @@ class EditorViewModel @Inject constructor(
 
     fun applyFavoriteBrushPreset(fav: FavoriteBrushPreset) {
         val preset = _uiState.value.presets.firstOrNull { it.toolKind == fav.toolKind }
+        if (fav.toolKind.isInkTool || fav.toolKind == ToolKind.SHAPE) {
+            lastInkTool = fav.toolKind
+        }
         _uiState.update { it.copy(activeTool = fav.toolKind) }
         viewModelScope.launch(Dispatchers.IO) {
             preferences.setStrokeLineStyle(fav.lineStyle)
@@ -821,7 +939,38 @@ class EditorViewModel @Inject constructor(
     fun showStatusMessage(msg: String) = _uiState.update { it.copy(statusMessage = msg) }
     fun dismissOcrModal() = _uiState.update { it.copy(ocrModalVisible = false, ocrModalLoading = false) }
 
-    fun toggleDarkInversion() = viewModelScope.launch { preferences.setDarkCanvasInversion(!_uiState.value.settings.darkCanvasInversion) }
+    fun toggleDarkInversion() {
+        val current = _uiState.value.settings.effectiveCanvasInversionMode()
+        val next = if (current == CanvasInversionMode.OFF) CanvasInversionMode.BACKGROUND_ONLY else CanvasInversionMode.OFF
+        setCanvasInversionMode(next)
+    }
+
+    fun setCanvasInversionMode(mode: CanvasInversionMode) {
+        DebugTraceLogger.log("Editor", "setCanvasInversionMode", mode.name)
+        viewModelScope.launch { preferences.setCanvasInversionMode(mode) }
+    }
+
+    fun setPdfInversionMode(mode: PdfInversionMode) {
+        DebugTraceLogger.log("Editor", "setPdfInversionMode", mode.name)
+        viewModelScope.launch { preferences.setPdfInversionMode(mode) }
+    }
+
+    fun setMiniMapPosition(position: MiniMapPosition) {
+        DebugTraceLogger.log("Editor", "setMiniMapPosition", position.name)
+        viewModelScope.launch { preferences.setMiniMapPosition(position) }
+    }
+
+    fun toggleEraserAutoReturn() {
+        val next = !_uiState.value.settings.eraserAutoReturn
+        DebugTraceLogger.log("Editor", "toggleEraserAutoReturn", "enabled=$next")
+        viewModelScope.launch { preferences.setEraserAutoReturn(next) }
+    }
+
+    fun toggleDebugOverlay() {
+        val next = !_uiState.value.settings.debugOverlayEnabled
+        viewModelScope.launch { preferences.setDebugOverlayEnabled(next) }
+    }
+
     fun toggleStylusOnly() = viewModelScope.launch { preferences.setStylusOnly(!_uiState.value.settings.stylusOnlyMode) }
     fun setEraserMode(mode: EraserMode) = viewModelScope.launch { preferences.setEraserMode(mode) }
     fun toggleEraseHighlighterOnly() = viewModelScope.launch { preferences.setEraseHighlighterOnly(!_uiState.value.settings.eraseHighlighterOnly) }

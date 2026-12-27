@@ -20,6 +20,8 @@ import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.strokes.Stroke
 import com.fossnotes.core.model.CanvasClipboardPayload
 import com.fossnotes.core.model.CanvasClipboardStore
+import com.fossnotes.core.model.CanvasInversionMode
+import com.fossnotes.core.model.DebugTraceLogger
 import com.fossnotes.core.model.DisplayTransform
 import com.fossnotes.core.model.DualLinkItem
 import com.fossnotes.core.model.EraserMode
@@ -27,9 +29,11 @@ import com.fossnotes.core.model.HighlighterTipStyle
 import com.fossnotes.core.model.ImageItem
 import com.fossnotes.core.model.LaserMode
 import com.fossnotes.core.model.LassoMode
+import com.fossnotes.core.model.MiniMapPosition
 import com.fossnotes.core.model.PageLayer
 import com.fossnotes.core.model.PageModel
 import com.fossnotes.core.model.PageRichElements
+import com.fossnotes.core.model.PdfInversionMode
 import com.fossnotes.core.model.PencilMode
 import com.fossnotes.core.model.Point2D
 import com.fossnotes.core.model.QuoteMarkupItem
@@ -133,6 +137,8 @@ class FossNotesCanvasView(
             image: ImageItem? = null,
         ) {}
         fun onInfinitePannedAwayChanged(pannedAway: Boolean) {}
+        fun onMiniMapPositionChanged(position: MiniMapPosition) {}
+        fun onEraserStrokeCompleted() {}
         fun onTryFollowPdfLink(pageId: String, pageX: Float, pageY: Float): Boolean = false
         fun onPdfZoomTileNeeded(
             page: PageModel,
@@ -200,10 +206,13 @@ class FossNotesCanvasView(
     private var shapeFillEnabled: Boolean = false
     private var shapeStrokeWidth: Float = 2.5f
     private var darkInversionEnabled: Boolean = false
+    private var canvasInversionMode: CanvasInversionMode = CanvasInversionMode.OFF
+    private var pdfInversionMode: PdfInversionMode = PdfInversionMode.FOLLOW_CANVAS
     private var readingModeEnabled: Boolean = false
     private var adaptiveStrokeWidthEnabled: Boolean = false
     private var swipeUpToAddPageEnabled: Boolean = true
     private var showMiniMapEnabled: Boolean = true
+    private var miniMapPosition: MiniMapPosition = MiniMapPosition.BOTTOM_RIGHT
 
     // Laser Pointer state (continuous document world coordinates so trails glide smoothly across PDF pages)
     private data class LaserSample(val worldX: Float, val worldY: Float, val timeMs: Long)
@@ -272,13 +281,17 @@ class FossNotesCanvasView(
     private var dynamicStrokeParams: BrushDynamicsParams = BrushDynamicsParams()
     private var dynamicStrokeStartMs: Long = 0L
     private val dynamicStrokePoints = ArrayList<StrokeSamplePoint>()
+    private val dynamicRawPagePoints = ArrayList<Point2D>()
     private var dynamicStrokeStabilizer: RealTimeStrokeStabilizer? = null
     private var dynamicLastSafeScreenX: Float = 0f
     private var dynamicLastSafeScreenY: Float = 0f
     private var dynamicLastPressure: Float = 0.5f
 
-    // Minimap drag
+    // Minimap pan & header reposition drag
     private var draggingMiniMap = false
+    private var movingMiniMap = false
+    private var miniMapMoveTouchDx = 0f
+    private var miniMapMoveTouchDy = 0f
     private var miniMapRect = RectF()
 
     // Swipe-up-to-add-page overscroll accumulator
@@ -330,6 +343,11 @@ class FossNotesCanvasView(
     private var selectedTextBoxIds: Set<String> = emptySet()
     private var selectedImageIds: Set<String> = emptySet()
     private var lassoDragMode: Int = 0 // 0=none, 1=move, 2=TL, 3=T, 4=TR, 5=R, 6=BR, 7=B, 8=BL, 9=L
+    private var lassoDragActive: Boolean = false
+    private var lassoDragPageId: String? = null
+    private val lassoDragLiveMatrix = Matrix()
+    private var lassoDragCurrentBox: Rect2D? = null
+    private var cachedSelectionPageBounds: Rect2D? = null
     private var dragStartScreen: Point2D? = null
     private var lassoTapStartScreen: Point2D? = null
     private var lassoOrigPageBounds: Rect2D? = null
@@ -342,6 +360,8 @@ class FossNotesCanvasView(
     private var dragAccumDy: Float = 0f
     private var dragLastScaleX: Float = 1f
     private var dragLastScaleY: Float = 1f
+    private var dragAnchorX: Float = 0f
+    private var dragAnchorY: Float = 0f
     private var activeLassoScaleBadge: String? = null
 
     private var lastReportedPageIndex: Int = -1
@@ -357,6 +377,7 @@ class FossNotesCanvasView(
         val brushFamilyId: String,
         val originalColorArgb: Int,
         val toolKind: ToolKind,
+        val drawnOnDark: Boolean = false,
     )
 
     init {
@@ -398,11 +419,7 @@ class FossNotesCanvasView(
                     thicknessPx = 56f * density,
                 )
             }
-            val mapW = 132f * density
-            val mapH = 132f * density
-            val marginR = 14f * density
-            val marginB = 22f * density
-            miniMapRect.set(w - mapW - marginR, h - mapH - marginB, w - marginR, h - marginB)
+            layoutMiniMapRect(w, h)
         }
         dryView.invalidate()
         overlayView.invalidate()
@@ -850,13 +867,29 @@ class FossNotesCanvasView(
         adaptiveStrokeWidth: Boolean,
         swipeUpToAddPage: Boolean,
         showMiniMap: Boolean,
+        canvasInversionMode: CanvasInversionMode = if (darkInversion) CanvasInversionMode.FULL_SMART else CanvasInversionMode.OFF,
+        pdfInversionMode: PdfInversionMode = PdfInversionMode.FOLLOW_CANVAS,
+        miniMapPosition: MiniMapPosition = this.miniMapPosition,
     ) {
-        val needsRedraw = darkInversionEnabled != darkInversion || showMiniMapEnabled != showMiniMap
+        val posChanged = this.miniMapPosition != miniMapPosition
+        val needsRedraw = darkInversionEnabled != darkInversion ||
+            this.canvasInversionMode != canvasInversionMode ||
+            this.pdfInversionMode != pdfInversionMode ||
+            showMiniMapEnabled != showMiniMap ||
+            posChanged
         darkInversionEnabled = darkInversion
+        this.canvasInversionMode = canvasInversionMode
+        this.pdfInversionMode = pdfInversionMode
         readingModeEnabled = readingMode
         adaptiveStrokeWidthEnabled = adaptiveStrokeWidth
         swipeUpToAddPageEnabled = swipeUpToAddPage
         showMiniMapEnabled = showMiniMap
+        if (posChanged && !movingMiniMap) {
+            this.miniMapPosition = miniMapPosition
+            if (width > 0 && height > 0) {
+                layoutMiniMapRect(width, height)
+            }
+        }
         gestureRouter.stylusOnlyMode = stylusOnly
         gestureRouter.undoGestureEnabled = undoGestureEnabled
         gestureRouter.activeTool = if (readingMode) ToolKind.HAND else activeTool
@@ -869,9 +902,30 @@ class FossNotesCanvasView(
     }
 
     fun setDarkInversion(enabled: Boolean) {
-        if (darkInversionEnabled == enabled) return
+        val mode = if (enabled) CanvasInversionMode.FULL_SMART else CanvasInversionMode.OFF
+        if (darkInversionEnabled == enabled && canvasInversionMode == mode) return
         darkInversionEnabled = enabled
+        canvasInversionMode = mode
         dryView.invalidate()
+    }
+
+    fun inversionPolicyForPage(page: PageModel): PageInversionPolicy =
+        PaperStylePainter.resolvePageInversion(page, canvasInversionMode, pdfInversionMode)
+
+    /**
+     * Smoothly pans the canvas upward when an inline-edited TextBox or Table cell sits beneath
+     * the soft keyboard / bottom formatting bar so the user can always see what they are typing.
+     */
+    fun ensureScreenRectVisibleAbove(screenBottomLimitPx: Float, targetRect: RectF) {
+        if (height <= 0 || screenBottomLimitPx <= 0f) return
+        val marginPx = 24f * resources.displayMetrics.density.coerceAtLeast(1f)
+        val overlap = targetRect.bottom - (screenBottomLimitPx - marginPx)
+        if (overlap > 8f) {
+            viewport.panBy(0f, -overlap)
+            dryView.invalidate()
+            overlayView.invalidate()
+            notifyViewportChanged()
+        }
     }
 
     fun setStylusOnly(enabled: Boolean) {
@@ -1175,7 +1229,7 @@ class FossNotesCanvasView(
                 strokes = selStrokes,
                 visibleLayerIds = visibleIds,
                 layerOrder = layers.map { it.id },
-                darkInvert = false,
+                invertExistingInk = false,
                 canvasScale = scale,
             )
         }
@@ -1306,6 +1360,7 @@ class FossNotesCanvasView(
                 selectedShapeIds = addedShapes.mapTo(LinkedHashSet()) { it.id }
                 selectedTextBoxIds = addedTextBoxes.mapTo(LinkedHashSet()) { it.id }
                 selectedImageIds = addedImages.mapTo(LinkedHashSet()) { it.id }
+                cachedSelectionPageBounds = null
                 callbacks?.onSelectionChanged(totalSelectedCount())
                 overlayView.invalidate()
                 true
@@ -1314,6 +1369,8 @@ class FossNotesCanvasView(
     }
 
     fun clearSelection() {
+        val wasDragActive = lassoDragActive
+        val prevDragPage = lassoDragPageId
         selectedPageId = null
         selectedIds = emptySet()
         selectedShapeIds = emptySet()
@@ -1325,6 +1382,11 @@ class FossNotesCanvasView(
         lassoPagePath.clear()
         lassoDragMode = 0
         lassoOrigPageBounds = null
+        lassoDragActive = false
+        lassoDragPageId = null
+        lassoDragCurrentBox = null
+        lassoDragLiveMatrix.reset()
+        cachedSelectionPageBounds = null
         dragAccumDx = 0f
         dragAccumDy = 0f
         dragLastScaleX = 1f
@@ -1335,6 +1397,10 @@ class FossNotesCanvasView(
         dragBeforeShapes.clear()
         dragBeforeTextBoxes.clear()
         dragBeforeImages.clear()
+        if (wasDragActive) {
+            prevDragPage?.let { pageCache.invalidatePage(it) }
+            dryView.invalidate()
+        }
         callbacks?.onSelectionChanged(0)
         overlayView.invalidate()
     }
@@ -1400,7 +1466,7 @@ class FossNotesCanvasView(
                     strokes = pageStrokes,
                     visibleLayerIds = visibleIds,
                     layerOrder = order,
-                    darkInvert = false,
+                    invertExistingInk = false,
                     canvasScale = scale,
                 )
             }
@@ -1429,7 +1495,7 @@ class FossNotesCanvasView(
             pdfPageBitmap = pdfBmp,
             visibleLayerIds = visibleIds,
             layerOrder = order,
-            darkInvert = false,
+            inversionPolicy = PageInversionPolicy.NONE,
             withBackground = withBackground,
             withElements = withElements,
             canvasScale = scale,
@@ -1796,24 +1862,137 @@ class FossNotesCanvasView(
 
     override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = true
 
+    private fun miniMapHeaderHeightPx(density: Float = resources.displayMetrics.density.coerceAtLeast(1f)): Float =
+        20f * density
+
+    private fun layoutMiniMapRect(w: Int, h: Int) {
+        if (w <= 0 || h <= 0) return
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val mapW = 134f * density
+        val mapH = 148f * density
+        val marginSide = 14f * density
+        val marginTop = 18f * density
+        val marginBottom = 22f * density
+        val left: Float
+        val top: Float
+        when (miniMapPosition) {
+            MiniMapPosition.TOP_LEFT -> {
+                left = marginSide
+                top = marginTop
+            }
+            MiniMapPosition.TOP -> {
+                left = (w - mapW) * 0.5f
+                top = marginTop
+            }
+            MiniMapPosition.TOP_RIGHT -> {
+                left = w - mapW - marginSide
+                top = marginTop
+            }
+            MiniMapPosition.LEFT -> {
+                left = marginSide
+                top = (h - mapH) * 0.5f
+            }
+            MiniMapPosition.RIGHT -> {
+                left = w - mapW - marginSide
+                top = (h - mapH) * 0.5f
+            }
+            MiniMapPosition.BOTTOM_LEFT -> {
+                left = marginSide
+                top = h - mapH - marginBottom
+            }
+            MiniMapPosition.BOTTOM -> {
+                left = (w - mapW) * 0.5f
+                top = h - mapH - marginBottom
+            }
+            MiniMapPosition.BOTTOM_RIGHT -> {
+                left = w - mapW - marginSide
+                top = h - mapH - marginBottom
+            }
+        }
+        val clampedL = left.coerceIn(marginSide * 0.5f, (w - mapW - marginSide * 0.5f).coerceAtLeast(0f))
+        val clampedT = top.coerceIn(marginTop * 0.5f, (h - mapH - marginBottom * 0.5f).coerceAtLeast(0f))
+        miniMapRect.set(clampedL, clampedT, clampedL + mapW, clampedT + mapH)
+    }
+
+    private fun snapMiniMapToNearestPosition(): MiniMapPosition {
+        if (width <= 0 || height <= 0) return miniMapPosition
+        val cx = miniMapRect.centerX() / width.toFloat()
+        val cy = miniMapRect.centerY() / height.toFloat()
+        val horiz = when {
+            cx < 0.33f -> 0
+            cx > 0.67f -> 2
+            else -> 1
+        }
+        val vert = when {
+            cy < 0.33f -> 0
+            cy > 0.67f -> 2
+            else -> 1
+        }
+        return when (vert) {
+            0 -> when (horiz) {
+                0 -> MiniMapPosition.TOP_LEFT
+                2 -> MiniMapPosition.TOP_RIGHT
+                else -> MiniMapPosition.TOP
+            }
+            2 -> when (horiz) {
+                0 -> MiniMapPosition.BOTTOM_LEFT
+                2 -> MiniMapPosition.BOTTOM_RIGHT
+                else -> MiniMapPosition.BOTTOM
+            }
+            else -> when (horiz) {
+                0 -> MiniMapPosition.LEFT
+                2 -> MiniMapPosition.RIGHT
+                else -> if (cy < 0.5f) MiniMapPosition.TOP else MiniMapPosition.BOTTOM
+            }
+        }
+    }
+
     private fun handleMiniMapTouch(event: MotionEvent): Boolean {
         val x = event.x
         val y = event.y
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val headerHitH = (miniMapHeaderHeightPx(density) + 6f * density)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (miniMapRect.contains(x, y)) {
+                    if (y <= miniMapRect.top + headerHitH) {
+                        movingMiniMap = true
+                        miniMapMoveTouchDx = x - miniMapRect.left
+                        miniMapMoveTouchDy = y - miniMapRect.top
+                        overlayView.invalidate()
+                        return true
+                    }
                     draggingMiniMap = true
                     panCameraFromMiniMap(x, y)
                     return true
                 }
             }
             MotionEvent.ACTION_MOVE -> {
+                if (movingMiniMap) {
+                    val mapW = miniMapRect.width()
+                    val mapH = miniMapRect.height()
+                    val newLeft = (x - miniMapMoveTouchDx).coerceIn(4f * density, (width - mapW - 4f * density).coerceAtLeast(0f))
+                    val newTop = (y - miniMapMoveTouchDy).coerceIn(4f * density, (height - mapH - 4f * density).coerceAtLeast(0f))
+                    miniMapRect.set(newLeft, newTop, newLeft + mapW, newTop + mapH)
+                    overlayView.invalidate()
+                    return true
+                }
                 if (draggingMiniMap) {
                     panCameraFromMiniMap(x, y)
                     return true
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (movingMiniMap) {
+                    movingMiniMap = false
+                    val snapped = snapMiniMapToNearestPosition()
+                    miniMapPosition = snapped
+                    layoutMiniMapRect(width, height)
+                    overlayView.invalidate()
+                    DebugTraceLogger.log("Canvas", "miniMapMoved", "position=${snapped.name}")
+                    callbacks?.onMiniMapPositionChanged(snapped)
+                    return true
+                }
                 if (draggingMiniMap) {
                     draggingMiniMap = false
                     return true
@@ -1825,8 +2004,11 @@ class FossNotesCanvasView(
 
     private fun panCameraFromMiniMap(sx: Float, sy: Float) {
         val bounds = computeUnboundedWorldBounds()
+        val headerH = miniMapHeaderHeightPx()
+        val bodyTop = miniMapRect.top + headerH
+        val bodyH = (miniMapRect.bottom - bodyTop).coerceAtLeast(1f)
         val fx = ((sx - miniMapRect.left) / miniMapRect.width().coerceAtLeast(1f)).coerceIn(0f, 1f)
-        val fy = ((sy - miniMapRect.top) / miniMapRect.height().coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val fy = ((sy - bodyTop) / bodyH).coerceIn(0f, 1f)
         val worldX = bounds.left + fx * bounds.width
         val worldY = bounds.top + fy * bounds.height
         viewport.centerOnWorldPoint(worldX, worldY)
@@ -2121,8 +2303,9 @@ class FossNotesCanvasView(
             tool.isInkTool -> {
                 val transform = viewport.pageToScreenTransform(pageId) ?: return
                 val page = pages.firstOrNull { it.id == pageId } ?: return
-                val darkInvert = PaperStylePainter.shouldInvertForDarkMode(page.paperTheme.backgroundColorArgb, darkInversionEnabled)
-                val wetColor = if (darkInvert) PaperStylePainter.invertColorPreservingHue(activeColorArgb) else activeColorArgb
+                val drawnOnDark = inversionPolicyForPage(page).isDarkBackground
+                // Active wet ink ALWAYS renders in the exact color selected in the toolbar (never inverted!)
+                val wetColor = activeColorArgb
                 val effectiveSize = if (adaptiveStrokeWidthEnabled) {
                     (activeBrushSize / viewport.zoom.coerceIn(0.4f, 4f)).coerceIn(1.2f, 48f)
                 } else {
@@ -2180,6 +2363,8 @@ class FossNotesCanvasView(
                     dynamicLastSafeScreenY = sy
                     dynamicLastPressure = fp
                     dynamicStrokePoints.clear()
+                    dynamicRawPagePoints.clear()
+                    dynamicRawPagePoints.add(pagePt)
                     dynamicStrokePoints.add(
                         StrokeSamplePoint(
                             x = fx,
@@ -2200,6 +2385,7 @@ class FossNotesCanvasView(
                         val runnable = Runnable {
                             dynamicStrokePageId = null
                             dynamicStrokePoints.clear()
+                            dynamicRawPagePoints.clear()
                             dynamicStrokeStabilizer = null
                             holdEraseActive = true
                             startEraserGesture(pageId, pagePt, sx, sy, forceStrokeOrPixel = true)
@@ -2235,6 +2421,7 @@ class FossNotesCanvasView(
                     brushFamilyId = familyId,
                     originalColorArgb = activeColorArgb,
                     toolKind = tool,
+                    drawnOnDark = drawnOnDark,
                 )
 
                 // Schedule Hold-to-Erase timer if enabled
@@ -2307,11 +2494,15 @@ class FossNotesCanvasView(
                     gestureRouter.cancelLongPressTimer()
                     lassoDragMode = hitMode
                     dragStartScreen = Point2D(sx, sy)
-                    lassoOrigPageBounds = computeSelectionPageBounds()
+                    val origBounds = computeSelectionPageBounds()
+                    lassoOrigPageBounds = origBounds
+                    lassoDragCurrentBox = origBounds
                     dragAccumDx = 0f
                     dragAccumDy = 0f
                     dragLastScaleX = 1f
                     dragLastScaleY = 1f
+                    dragAnchorX = origBounds?.centerX ?: 0f
+                    dragAnchorY = origBounds?.centerY ?: 0f
                     activeLassoScaleBadge = null
                     dragBeforeTransforms.clear()
                     dragCurrentTransforms.clear()
@@ -2332,6 +2523,12 @@ class FossNotesCanvasView(
                             for (tb in rich.textBoxes) if (tb.id in selectedTextBoxIds) dragBeforeTextBoxes[tb.id] = tb
                             for (img in rich.images) if (img.id in selectedImageIds) dragBeforeImages[img.id] = img
                         }
+                        // Activate zero-lag GPU overlay drag: record static background RenderNode ONCE excluding selected items
+                        lassoDragActive = true
+                        lassoDragPageId = pid
+                        lassoDragLiveMatrix.reset()
+                        dryView.invalidate()
+                        overlayView.invalidate()
                     }
                 } else {
                     clearSelection()
@@ -2478,6 +2675,10 @@ class FossNotesCanvasView(
                         dynamicLastSafeScreenY = safeScreen.y
 
                         val pt = viewport.screenToPage(dynPageId, safeScreen.x, safeScreen.y) ?: continue
+                        val lastRaw = dynamicRawPagePoints.lastOrNull()
+                        if (lastRaw == null || hypot((pt.x - lastRaw.x).toDouble(), (pt.y - lastRaw.y).toDouble()) >= 1.5) {
+                            dynamicRawPagePoints.add(pt)
+                        }
                         val remappedP = BrushDynamics.remapStylusPressure(
                             rawPressure = rawP,
                             sensitivity = dynamicStrokeParams.pressureSensitivity,
@@ -2542,47 +2743,21 @@ class FossNotesCanvasView(
                     val zoom = viewport.zoom.coerceAtLeast(0.15f)
 
                     if (lassoDragMode == 1) {
-                        // Translate all selected strokes + rich elements
+                        // Zero-lag GPU translation: only update live overlay matrix (NEVER invalidate page RenderNode per frame!)
                         val totalDx = (sx - start.x) / zoom
                         val totalDy = (sy - start.y) / zoom
                         dragAccumDx = totalDx
                         dragAccumDy = totalDy
                         activeLassoScaleBadge = null
-                        val list = strokesByPage[pid]
-                        if (list != null) {
-                            for (i in list.indices) {
-                                val s = list[i]
-                                val orig = dragBeforeTransforms[s.id] ?: continue
-                                val updated = orig.translated(totalDx, totalDy)
-                                dragCurrentTransforms[s.id] = updated
-                                list[i] = s.copy(transform = updated)
-                            }
-                        }
-                        val rich = richByPage[pid]
-                        if (rich != null && (dragBeforeShapes.isNotEmpty() || dragBeforeTextBoxes.isNotEmpty() || dragBeforeImages.isNotEmpty())) {
-                            richByPage[pid] = rich.copy(
-                                shapes = rich.shapes.map { sh ->
-                                    val orig = dragBeforeShapes[sh.id] ?: return@map sh
-                                    orig.copy(
-                                        startX = orig.startX + totalDx,
-                                        startY = orig.startY + totalDy,
-                                        endX = orig.endX + totalDx,
-                                        endY = orig.endY + totalDy,
-                                    )
-                                },
-                                textBoxes = rich.textBoxes.map { tb ->
-                                    val orig = dragBeforeTextBoxes[tb.id] ?: return@map tb
-                                    orig.copy(x = orig.x + totalDx, y = orig.y + totalDy)
-                                },
-                                images = rich.images.map { img ->
-                                    val orig = dragBeforeImages[img.id] ?: return@map img
-                                    orig.copy(x = orig.x + totalDx, y = orig.y + totalDy)
-                                },
-                            )
-                        }
+                        lassoDragLiveMatrix.setTranslate(totalDx, totalDy)
+                        lassoDragCurrentBox = Rect2D(
+                            origBox.left + totalDx,
+                            origBox.top + totalDy,
+                            origBox.right + totalDx,
+                            origBox.bottom + totalDy,
+                        )
                     } else {
-                        // 8-handle resize: corners (2,4,6,8) scale proportionally via signed diagonal projection;
-                        // edge midpoints (3,5,7,9) stretch horizontally or vertically from the opposite edge.
+                        // Zero-lag 8-handle resize: update live overlay scale matrix only
                         val curPagePt = viewport.screenToPage(pid, sx, sy) ?: return
                         val safeW = origBox.width.coerceAtLeast(16f)
                         val safeH = origBox.height.coerceAtLeast(16f)
@@ -2644,68 +2819,34 @@ class FossNotesCanvasView(
 
                         dragLastScaleX = scaleX
                         dragLastScaleY = scaleY
+                        dragAnchorX = anchorX
+                        dragAnchorY = anchorY
                         activeLassoScaleBadge = if (uniform) {
                             "${(scaleX * 100f).roundToInt()}%"
                         } else {
                             "${(scaleX * 100f).roundToInt()}% × ${(scaleY * 100f).roundToInt()}%"
                         }
-
-                        val list = strokesByPage[pid]
-                        if (list != null) {
-                            for (i in list.indices) {
-                                val s = list[i]
-                                val orig = dragBeforeTransforms[s.id] ?: continue
-                                val updated = orig.scaledXY(scaleX, scaleY, anchorX, anchorY)
-                                dragCurrentTransforms[s.id] = updated
-                                list[i] = s.copy(transform = updated)
-                            }
-                        }
-                        val avgScale = (scaleX + scaleY) * 0.5f
-                        val rich = richByPage[pid]
-                        if (rich != null && (dragBeforeShapes.isNotEmpty() || dragBeforeTextBoxes.isNotEmpty() || dragBeforeImages.isNotEmpty())) {
-                            richByPage[pid] = rich.copy(
-                                shapes = rich.shapes.map { sh ->
-                                    val orig = dragBeforeShapes[sh.id] ?: return@map sh
-                                    orig.copy(
-                                        startX = anchorX + (orig.startX - anchorX) * scaleX,
-                                        startY = anchorY + (orig.startY - anchorY) * scaleY,
-                                        endX = anchorX + (orig.endX - anchorX) * scaleX,
-                                        endY = anchorY + (orig.endY - anchorY) * scaleY,
-                                        strokeWidth = (orig.strokeWidth * avgScale).coerceIn(1f, 36f),
-                                    )
-                                },
-                                textBoxes = rich.textBoxes.map { tb ->
-                                    val orig = dragBeforeTextBoxes[tb.id] ?: return@map tb
-                                    orig.copy(
-                                        x = anchorX + (orig.x - anchorX) * scaleX,
-                                        y = anchorY + (orig.y - anchorY) * scaleY,
-                                        width = (orig.width * scaleX).coerceAtLeast(64f),
-                                        height = (orig.height * scaleY).coerceAtLeast(40f),
-                                        fontSizeSp = (orig.fontSizeSp * avgScale).coerceIn(8f, 96f),
-                                    )
-                                },
-                                images = rich.images.map { img ->
-                                    val orig = dragBeforeImages[img.id] ?: return@map img
-                                    orig.copy(
-                                        x = anchorX + (orig.x - anchorX) * scaleX,
-                                        y = anchorY + (orig.y - anchorY) * scaleY,
-                                        width = (orig.width * scaleX).coerceAtLeast(36f),
-                                        height = (orig.height * scaleY).coerceAtLeast(36f),
-                                    )
-                                },
-                            )
-                        }
+                        lassoDragLiveMatrix.setScale(scaleX, scaleY, anchorX, anchorY)
+                        lassoDragCurrentBox = Rect2D(
+                            anchorX + (origBox.left - anchorX) * scaleX,
+                            anchorY + (origBox.top - anchorY) * scaleY,
+                            anchorX + (origBox.right - anchorX) * scaleX,
+                            anchorY + (origBox.bottom - anchorY) * scaleY,
+                        )
                     }
-                    pageCache.invalidatePage(pid)
-                    dryView.invalidate()
                     overlayView.invalidate()
                 } else {
                     val pid = lassoPageId ?: return
                     if (lassoMode == LassoMode.RECT || lassoMode == LassoMode.SNIP) {
                         lassoRectEndPage = viewport.screenToPage(pid, sx, sy)
                     } else {
-                        lassoScreenPath.add(Point2D(sx, sy))
-                        viewport.screenToPage(pid, sx, sy)?.let { lassoPagePath.add(it) }
+                        // Throttle freehand lasso points to >= 4dp apart so polygon stays lean and responsive
+                        val minStepPx = 4f * resources.displayMetrics.density.coerceAtLeast(1f)
+                        val lastScreen = lassoScreenPath.lastOrNull()
+                        if (lastScreen == null || hypot((sx - lastScreen.x).toDouble(), (sy - lastScreen.y).toDouble()) >= minStepPx) {
+                            lassoScreenPath.add(Point2D(sx, sy))
+                            viewport.screenToPage(pid, sx, sy)?.let { lassoPagePath.add(it) }
+                        }
                     }
                     overlayView.invalidate()
                 }
@@ -2831,16 +2972,111 @@ class FossNotesCanvasView(
                 lastEraserPagePoint = null
                 eraserCursorScreen = null
                 overlayView.invalidate()
+
+                // Auto-return to previously active pen when using the Eraser tool normally
+                if (!forceEraser && !wasHoldErase) {
+                    DebugTraceLogger.log("Canvas", "onEraserStrokeCompleted", "mode=${eraserMode.name}")
+                    callbacks?.onEraserStrokeCompleted()
+                }
             }
 
             tool == ToolKind.LASSO -> {
                 if (lassoDragMode != 0) {
                     val pid = selectedPageId
+                    val mode = lassoDragMode
                     val changed = abs(dragAccumDx) > 0.5f ||
                         abs(dragAccumDy) > 0.5f ||
                         abs(dragLastScaleX - 1f) > 0.005f ||
                         abs(dragLastScaleY - 1f) > 0.005f
                     if (pid != null && changed) {
+                        // Apply final transform ONCE to backing strokes & rich elements
+                        if (mode == 1) {
+                            val totalDx = dragAccumDx
+                            val totalDy = dragAccumDy
+                            val list = strokesByPage[pid]
+                            if (list != null) {
+                                for (i in list.indices) {
+                                    val s = list[i]
+                                    val orig = dragBeforeTransforms[s.id] ?: continue
+                                    val updated = orig.translated(totalDx, totalDy)
+                                    dragCurrentTransforms[s.id] = updated
+                                    list[i] = s.copy(transform = updated)
+                                }
+                            }
+                            val rich = richByPage[pid]
+                            if (rich != null && (dragBeforeShapes.isNotEmpty() || dragBeforeTextBoxes.isNotEmpty() || dragBeforeImages.isNotEmpty())) {
+                                richByPage[pid] = rich.copy(
+                                    shapes = rich.shapes.map { sh ->
+                                        val orig = dragBeforeShapes[sh.id] ?: return@map sh
+                                        orig.copy(
+                                            startX = orig.startX + totalDx,
+                                            startY = orig.startY + totalDy,
+                                            endX = orig.endX + totalDx,
+                                            endY = orig.endY + totalDy,
+                                        )
+                                    },
+                                    textBoxes = rich.textBoxes.map { tb ->
+                                        val orig = dragBeforeTextBoxes[tb.id] ?: return@map tb
+                                        orig.copy(x = orig.x + totalDx, y = orig.y + totalDy)
+                                    },
+                                    images = rich.images.map { img ->
+                                        val orig = dragBeforeImages[img.id] ?: return@map img
+                                        orig.copy(x = orig.x + totalDx, y = orig.y + totalDy)
+                                    },
+                                )
+                            }
+                        } else {
+                            val scaleX = dragLastScaleX
+                            val scaleY = dragLastScaleY
+                            val anchorX = dragAnchorX
+                            val anchorY = dragAnchorY
+                            val avgScale = (scaleX + scaleY) * 0.5f
+                            val list = strokesByPage[pid]
+                            if (list != null) {
+                                for (i in list.indices) {
+                                    val s = list[i]
+                                    val orig = dragBeforeTransforms[s.id] ?: continue
+                                    val updated = orig.scaledXY(scaleX, scaleY, anchorX, anchorY)
+                                    dragCurrentTransforms[s.id] = updated
+                                    list[i] = s.copy(transform = updated)
+                                }
+                            }
+                            val rich = richByPage[pid]
+                            if (rich != null && (dragBeforeShapes.isNotEmpty() || dragBeforeTextBoxes.isNotEmpty() || dragBeforeImages.isNotEmpty())) {
+                                richByPage[pid] = rich.copy(
+                                    shapes = rich.shapes.map { sh ->
+                                        val orig = dragBeforeShapes[sh.id] ?: return@map sh
+                                        orig.copy(
+                                            startX = anchorX + (orig.startX - anchorX) * scaleX,
+                                            startY = anchorY + (orig.startY - anchorY) * scaleY,
+                                            endX = anchorX + (orig.endX - anchorX) * scaleX,
+                                            endY = anchorY + (orig.endY - anchorY) * scaleY,
+                                            strokeWidth = (orig.strokeWidth * avgScale).coerceIn(1f, 36f),
+                                        )
+                                    },
+                                    textBoxes = rich.textBoxes.map { tb ->
+                                        val orig = dragBeforeTextBoxes[tb.id] ?: return@map tb
+                                        orig.copy(
+                                            x = anchorX + (orig.x - anchorX) * scaleX,
+                                            y = anchorY + (orig.y - anchorY) * scaleY,
+                                            width = (orig.width * scaleX).coerceAtLeast(64f),
+                                            height = (orig.height * scaleY).coerceAtLeast(40f),
+                                            fontSizeSp = (orig.fontSizeSp * avgScale).coerceIn(8f, 96f),
+                                        )
+                                    },
+                                    images = rich.images.map { img ->
+                                        val orig = dragBeforeImages[img.id] ?: return@map img
+                                        orig.copy(
+                                            x = anchorX + (orig.x - anchorX) * scaleX,
+                                            y = anchorY + (orig.y - anchorY) * scaleY,
+                                            width = (orig.width * scaleX).coerceAtLeast(36f),
+                                            height = (orig.height * scaleY).coerceAtLeast(36f),
+                                        )
+                                    },
+                                )
+                            }
+                        }
+
                         if (dragBeforeTransforms.isNotEmpty()) {
                             val delta = undoRedo.execute(
                                 CanvasCommand.TransformStrokes(
@@ -2862,6 +3098,11 @@ class FossNotesCanvasView(
                             )
                         }
                     }
+                    lassoDragActive = false
+                    lassoDragPageId = null
+                    lassoDragCurrentBox = null
+                    lassoDragLiveMatrix.reset()
+                    cachedSelectionPageBounds = null
                     lassoDragMode = 0
                     dragStartScreen = null
                     lassoOrigPageBounds = null
@@ -2875,6 +3116,8 @@ class FossNotesCanvasView(
                     dragBeforeShapes.clear()
                     dragBeforeTextBoxes.clear()
                     dragBeforeImages.clear()
+                    if (pid != null) pageCache.invalidatePage(pid)
+                    dryView.invalidate()
                     overlayView.invalidate()
                 } else {
                     val pid = lassoPageId
@@ -2928,6 +3171,7 @@ class FossNotesCanvasView(
                                     selectedShapeIds = emptySet()
                                     selectedTextBoxIds = emptySet()
                                     selectedImageIds = emptySet()
+                                    cachedSelectionPageBounds = null
                                     callbacks?.onSelectionChanged(1)
                                 } else {
                                     clearSelection()
@@ -2948,6 +3192,7 @@ class FossNotesCanvasView(
                                     selectedShapeIds = hitShapes
                                     selectedTextBoxIds = hitTextBoxes
                                     selectedImageIds = hitImages
+                                    cachedSelectionPageBounds = null
                                     callbacks?.onSelectionChanged(count)
                                 }
                             }
@@ -2963,6 +3208,7 @@ class FossNotesCanvasView(
                                     selectedShapeIds = hitShapes
                                     selectedTextBoxIds = hitTextBoxes
                                     selectedImageIds = hitImages
+                                    cachedSelectionPageBounds = null
                                     callbacks?.onSelectionChanged(count)
                                 }
                             }
@@ -3168,7 +3414,15 @@ class FossNotesCanvasView(
         straightHighlightEndPage = null
         dynamicStrokePageId = null
         dynamicStrokePoints.clear()
+        dynamicRawPagePoints.clear()
         dynamicStrokeStabilizer = null
+        if (lassoDragActive) {
+            lassoDragActive = false
+            lassoDragPageId = null
+            lassoDragCurrentBox = null
+            lassoDragLiveMatrix.reset()
+            dryView.invalidate()
+        }
         laserSmoothInitialized = false
         clearDragBox()
         eraserCursorScreen = null
@@ -3221,7 +3475,6 @@ class FossNotesCanvasView(
 
     private fun commitDynamicStroke(upScreenX: Float, upScreenY: Float) {
         val pageId = dynamicStrokePageId ?: return
-        val tool = dynamicStrokeTool
         val familyId = dynamicStrokeFamilyId
         val origColor = dynamicStrokeColorArgb
         val size = dynamicStrokeSize
@@ -3238,24 +3491,28 @@ class FossNotesCanvasView(
             Point2D(upScreenX, upScreenY)
         }
         val upPagePt = viewport.screenToPage(pageId, safeUp.x, safeUp.y)
-        if (upPagePt != null && stabilizer != null) {
-            val nowRel = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
-            val lastTilt = dynamicStrokePoints.lastOrNull()?.tiltRadians ?: 0f
-            val lastOrient = dynamicStrokePoints.lastOrNull()?.orientationRadians ?: 0f
-            for ((fx, fy, fp) in stabilizer.finishToward(upPagePt.x, upPagePt.y, dynamicLastPressure)) {
-                dynamicStrokePoints.add(
-                    StrokeSamplePoint(
-                        x = fx,
-                        y = fy,
-                        elapsedTimeMs = nowRel,
-                        pressure = fp,
-                        tiltRadians = lastTilt,
-                        orientationRadians = lastOrient,
-                    ),
-                )
+        if (upPagePt != null) {
+            dynamicRawPagePoints.add(upPagePt)
+            if (stabilizer != null) {
+                val nowRel = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+                val lastTilt = dynamicStrokePoints.lastOrNull()?.tiltRadians ?: 0f
+                val lastOrient = dynamicStrokePoints.lastOrNull()?.orientationRadians ?: 0f
+                for ((fx, fy, fp) in stabilizer.finishToward(upPagePt.x, upPagePt.y, dynamicLastPressure)) {
+                    dynamicStrokePoints.add(
+                        StrokeSamplePoint(
+                            x = fx,
+                            y = fy,
+                            elapsedTimeMs = nowRel,
+                            pressure = fp,
+                            tiltRadians = lastTilt,
+                            orientationRadians = lastOrient,
+                        ),
+                    )
+                }
             }
         }
 
+        val unsmoothedRawPts = dynamicRawPagePoints.toList()
         val rawPoints = if (params.stability >= 0.15f && dynamicStrokePoints.size >= 4) {
             BrushDynamics.smoothCommittedPoints(dynamicStrokePoints.toList(), params.stability)
         } else {
@@ -3264,12 +3521,21 @@ class FossNotesCanvasView(
 
         dynamicStrokePageId = null
         dynamicStrokePoints.clear()
+        dynamicRawPagePoints.clear()
         dynamicStrokeStabilizer = null
         overlayView.invalidate()
 
         if (rawPoints.isEmpty()) return
 
-        var raw = RawStrokeData(
+        val page = pages.firstOrNull { it.id == pageId }
+        val drawnOnDark = page != null && inversionPolicyForPage(page).isDarkBackground
+        val behaviorMap = if (drawnOnDark) {
+            params.toBehaviorParamsMap() + (RawStrokeData.PARAM_DRAWN_ON_DARK to 1f)
+        } else {
+            params.toBehaviorParamsMap()
+        }
+
+        val raw = RawStrokeData(
             id = UUID.randomUUID().toString(),
             pageId = pageId,
             layerId = activeLayerId.ifEmpty { layers.firstOrNull()?.id.orEmpty() },
@@ -3279,18 +3545,18 @@ class FossNotesCanvasView(
             brushColorArgb = origColor,
             toolType = toolType,
             points = rawPoints,
-            behaviorParams = params.toBehaviorParamsMap(),
+            behaviorParams = behaviorMap,
         )
 
-        // 1. Scribble to Erase
-        if (scribbleToEraseEnabled && tryHandleScribbleErase(raw)) {
+        // 1. Scribble to Erase (evaluate on UNSMOOTHED raw stylus points so stroke stability never dampens zigzags!)
+        if (scribbleToEraseEnabled && tryHandleScribbleErase(raw, unsmoothedRawPts)) {
             pageCache.invalidatePage(pageId)
             dryView.invalidate()
             return
         }
 
         // 2. Auto Shape Recognition
-        if (autoShapeRecognition && raw.points.size >= 6) {
+        if (autoShapeRecognition && raw.points.size >= 8) {
             val worldPts = raw.points.map { Point2D(it.x, it.y) }
             val recognized = ShapeRecognizer.recognize(worldPts)
             if (recognized != null) {
@@ -3336,6 +3602,8 @@ class FossNotesCanvasView(
                 ),
             )
         }
+        val page = pages.firstOrNull { it.id == pageId }
+        val drawnOnDark = page != null && inversionPolicyForPage(page).isDarkBackground
         val raw = RawStrokeData(
             id = UUID.randomUUID().toString(),
             pageId = pageId,
@@ -3350,6 +3618,7 @@ class FossNotesCanvasView(
             brushSize = effectiveSize.coerceAtLeast(6f),
             brushColorArgb = activeColorArgb,
             points = pts,
+            behaviorParams = if (drawnOnDark) mapOf(RawStrokeData.PARAM_DRAWN_ON_DARK to 1f) else emptyMap(),
         )
         val delta = undoRedo.execute(CanvasCommand.AddStroke(raw), strokesByPage)
         handleMutationDelta(delta)
@@ -3384,6 +3653,10 @@ class FossNotesCanvasView(
             highlighterTipStyle = highlighterTipStyle,
         )
         val params = currentBrushDynamicsParams()
+        val page = pages.firstOrNull { it.id == pageId }
+        val drawnOnDark = page != null && inversionPolicyForPage(page).isDarkBackground
+        val baseBehavior = if (BrushDynamics.supportsDynamicRendering(familyId)) params.toBehaviorParamsMap() else emptyMap()
+        val finalBehavior = if (drawnOnDark) baseBehavior + (RawStrokeData.PARAM_DRAWN_ON_DARK to 1f) else baseBehavior
         val raw = RawStrokeData(
             id = UUID.randomUUID().toString(),
             pageId = pageId,
@@ -3393,7 +3666,7 @@ class FossNotesCanvasView(
             brushSize = if (tool == ToolKind.HIGHLIGHTER) effectiveSize.coerceAtLeast(6f) else effectiveSize,
             brushColorArgb = activeColorArgb,
             points = pts,
-            behaviorParams = if (BrushDynamics.supportsDynamicRendering(familyId)) params.toBehaviorParamsMap() else emptyMap(),
+            behaviorParams = finalBehavior,
         )
         val delta = undoRedo.execute(CanvasCommand.AddStroke(raw), strokesByPage)
         handleMutationDelta(delta)
@@ -3511,6 +3784,9 @@ class FossNotesCanvasView(
                 layerId = meta.layerId,
                 brushFamilyId = meta.brushFamilyId,
             ).copy(brushColorArgb = meta.originalColorArgb)
+            if (meta.drawnOnDark) {
+                raw = raw.copy(behaviorParams = raw.behaviorParams + (RawStrokeData.PARAM_DRAWN_ON_DARK to 1f))
+            }
 
             // 1. Scribble to Erase: if user scribbled back-and-forth over existing ink, delete those strokes instead!
             if (scribbleToEraseEnabled && tryHandleScribbleErase(raw)) {
@@ -3521,7 +3797,7 @@ class FossNotesCanvasView(
             // 2. Highlighter Draw Straight Lines snap
             if (meta.toolKind == ToolKind.HIGHLIGHTER && highlighterStraightLine && raw.points.size >= 2) {
                 raw = raw.copy(points = ShapeRecognizer.snapToStraightLine(raw.points))
-            } else if (autoShapeRecognition && raw.points.size >= 6) {
+            } else if (autoShapeRecognition && raw.points.size >= 8) {
                 // 3. Auto Shape Recognition: snap rough hand-drawn shapes into clean vector geometry
                 val worldPts = raw.points.map { Point2D(it.x, it.y) }
                 val recognized = ShapeRecognizer.recognize(worldPts)
@@ -3565,19 +3841,50 @@ class FossNotesCanvasView(
         callbacks?.onHistoryStateChanged(undoRedo.canUndo, undoRedo.canRedo)
     }
 
-    private fun tryHandleScribbleErase(scribble: RawStrokeData): Boolean {
-        val worldPts = scribble.points.map { scribble.transform.mapPoint(it.x, it.y) }
+    private fun tryHandleScribbleErase(
+        scribble: RawStrokeData,
+        rawOverrideWorldPts: List<Point2D>? = null,
+    ): Boolean {
+        val worldPts = if (rawOverrideWorldPts != null && rawOverrideWorldPts.size >= 8) {
+            rawOverrideWorldPts
+        } else {
+            scribble.points.map { scribble.transform.mapPoint(it.x, it.y) }
+        }
         if (!StrokeMaskEngine.isScribbleEraseGesture(worldPts)) return false
-        val list = strokesByPage[scribble.pageId] ?: return false
-        if (list.isEmpty()) return false
+        val hitTol = max(16f, scribble.brushSize * 2.5f)
         val visibleLayers = layers.filter { it.visible }.mapTo(HashSet()) { it.id }
+
+        val list = strokesByPage[scribble.pageId].orEmpty()
         val targets = list.filter { candidate ->
             (visibleLayers.isEmpty() || candidate.layerId.isEmpty() || candidate.layerId in visibleLayers) &&
-                StrokeMaskEngine.scribbleHitsStroke(worldPts, candidate, tolerance = 8f)
+                StrokeMaskEngine.scribbleHitsStroke(worldPts, candidate, tolerance = hitTol)
         }
-        if (targets.isEmpty()) return false
-        val delta = undoRedo.execute(CanvasCommand.DeleteStrokes(targets), strokesByPage)
-        handleMutationDelta(delta)
+        val rich = richByPage[scribble.pageId]
+        val hitShapes = rich?.shapes.orEmpty().filter { sh ->
+            (visibleLayers.isEmpty() || sh.layerId.isEmpty() || sh.layerId in visibleLayers) &&
+                StrokeMaskEngine.scribbleHitsShape(worldPts, sh, tolerance = hitTol)
+        }
+
+        if (targets.isEmpty() && hitShapes.isEmpty()) {
+            DebugTraceLogger.log("Canvas", "tryHandleScribbleErase", "gestureDetected=true hitTargets=0")
+            return false
+        }
+        if (targets.isNotEmpty()) {
+            val delta = undoRedo.execute(CanvasCommand.DeleteStrokes(targets), strokesByPage)
+            handleMutationDelta(delta)
+        }
+        if (hitShapes.isNotEmpty() && rich != null) {
+            val delIds = hitShapes.mapTo(HashSet()) { it.id }
+            richByPage[scribble.pageId] = rich.copy(shapes = rich.shapes.filterNot { it.id in delIds })
+            for (sid in delIds) callbacks?.onDeleteShape(sid)
+            pageCache.invalidatePage(scribble.pageId)
+            dryView.invalidate()
+        }
+        DebugTraceLogger.log(
+            "Canvas",
+            "tryHandleScribbleErase",
+            "erasedStrokes=${targets.size} erasedShapes=${hitShapes.size}",
+        )
         return true
     }
 
@@ -3755,6 +4062,7 @@ class FossNotesCanvasView(
     }
 
     private fun handleMutationDelta(delta: MutationDelta) {
+        cachedSelectionPageBounds = null
         for (s in delta.upserted) pageCache.invalidateStroke(s.id)
         for (id in delta.deletedIds) pageCache.invalidateStroke(id)
         if (delta.deletedIds.isNotEmpty() && selectedIds.isNotEmpty()) {
@@ -3800,8 +4108,10 @@ class FossNotesCanvasView(
     }
 
     private fun computeSelectionPageBounds(): Rect2D? {
+        if (lassoDragActive && lassoDragCurrentBox != null) return lassoDragCurrentBox
         val pid = selectedPageId ?: return null
         if (totalSelectedCount() == 0) return null
+        cachedSelectionPageBounds?.let { return it }
         var union: Rect2D? = null
         if (selectedIds.isNotEmpty()) {
             for (s in strokesByPage[pid].orEmpty()) {
@@ -3843,6 +4153,7 @@ class FossNotesCanvasView(
                 }
             }
         }
+        cachedSelectionPageBounds = union
         return union
     }
 
@@ -4099,10 +4410,8 @@ class FossNotesCanvasView(
                 val page = pages.firstOrNull() ?: return
                 val frame = viewport.getPageWorldFrame(page.id) ?: return
                 val topLeft = viewport.worldToScreen(frame.left, frame.top)
-                val darkInvert = PaperStylePainter.shouldInvertForDarkMode(
-                    page.paperTheme.backgroundColorArgb,
-                    darkInversionEnabled,
-                )
+                val policy = inversionPolicyForPage(page)
+                val excluding = lassoDragActive && lassoDragPageId == page.id
                 pageCache.drawInfinitePage(
                     canvas = canvas,
                     page = page,
@@ -4115,11 +4424,15 @@ class FossNotesCanvasView(
                     currentZoom = viewport.zoom,
                     visibleWorldRect = viewport.visibleWorldRect(),
                     isVerticalScroll = viewport.isVerticalScroll,
-                    darkInvert = darkInvert,
+                    inversionPolicy = policy,
                     audioSyncOffsets = audioSyncOffsets,
                     audioPlayheadMs = audioPlayheadMs,
                     hiddenTextBoxTextId = inlineEditingTextBoxId,
                     hiddenTableCell = inlineEditingTableCell,
+                    excludedStrokeIds = if (excluding) selectedIds else emptySet(),
+                    excludedShapeIds = if (excluding) selectedShapeIds else emptySet(),
+                    excludedTextBoxIds = if (excluding) selectedTextBoxIds else emptySet(),
+                    excludedImageIds = if (excluding) selectedImageIds else emptySet(),
                 )
                 return
             }
@@ -4139,16 +4452,14 @@ class FossNotesCanvasView(
                     shadowPaint,
                 )
 
-                val darkInvert = PaperStylePainter.shouldInvertForDarkMode(
-                    page.paperTheme.backgroundColorArgb,
-                    darkInversionEnabled,
-                )
+                val policy = inversionPolicyForPage(page)
                 val pdfBmp = resolvePdfBitmap(page)
                 val zoomTile = if (viewport.zoom > 1.35f && page.pdfPageIndex >= 0) {
                     pdfZoomTileProvider?.invoke(page)
                 } else {
                     null
                 }
+                val excluding = lassoDragActive && lassoDragPageId == page.id
                 pageCache.drawPage(
                     canvas = canvas,
                     page = page,
@@ -4162,12 +4473,16 @@ class FossNotesCanvasView(
                     screenOffsetX = topLeft.x,
                     screenOffsetY = topLeft.y,
                     currentZoom = viewport.zoom,
-                    darkInvert = darkInvert,
+                    inversionPolicy = policy,
                     bypassRenderNodeCache = bypassCache,
                     audioSyncOffsets = audioSyncOffsets,
                     audioPlayheadMs = audioPlayheadMs,
                     hiddenTextBoxTextId = inlineEditingTextBoxId,
                     hiddenTableCell = inlineEditingTableCell,
+                    excludedStrokeIds = if (excluding) selectedIds else emptySet(),
+                    excludedShapeIds = if (excluding) selectedShapeIds else emptySet(),
+                    excludedTextBoxIds = if (excluding) selectedTextBoxIds else emptySet(),
+                    excludedImageIds = if (excluding) selectedImageIds else emptySet(),
                 )
 
                 canvas.drawRect(topLeft.x, topLeft.y, topLeft.x + screenW, topLeft.y + screenH, borderPaint)
@@ -4263,10 +4578,52 @@ class FossNotesCanvasView(
             style = Paint.Style.FILL
         }
         private val pathScratch = Path()
+        private val pageMatrixScratch = Matrix()
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
+
+            // Zero-lag live Lasso drag layer: render ONLY selected strokes & rich items with live GPU matrix
+            if (lassoDragActive && lassoDragPageId != null) {
+                val dragPid = lassoDragPageId!!
+                val tr = viewport.pageToScreenTransform(dragPid)
+                val page = pages.firstOrNull { it.id == dragPid }
+                if (tr != null && page != null) {
+                    val policy = inversionPolicyForPage(page)
+                    val visibleLayerIds = layers.filter { it.visible }.mapTo(LinkedHashSet()) { it.id }
+                    val layerOrder = layers.map { it.id }
+                    pageMatrixScratch.setValues(tr.toMatrix9())
+                    canvas.save()
+                    canvas.concat(pageMatrixScratch)
+                    canvas.concat(lassoDragLiveMatrix)
+                    if (dragBeforeImages.isNotEmpty() || dragBeforeShapes.isNotEmpty() || dragBeforeTextBoxes.isNotEmpty()) {
+                        for (img in dragBeforeImages.values) {
+                            RichElementPainter.drawImageOrSticker(canvas, img)
+                        }
+                        for (sh in dragBeforeShapes.values) {
+                            RichElementPainter.drawShape(canvas, sh, policy.invertRichContent)
+                        }
+                        for (tb in dragBeforeTextBoxes.values) {
+                            RichElementPainter.drawTextBox(canvas, tb, policy.invertRichContent)
+                        }
+                    }
+                    if (selectedIds.isNotEmpty()) {
+                        val selStrokes = strokesByPage[dragPid].orEmpty().filter { it.id in selectedIds }
+                        if (selStrokes.isNotEmpty()) {
+                            pageCache.drawStrokesList(
+                                canvas = canvas,
+                                strokes = selStrokes,
+                                visibleLayerIds = visibleLayerIds,
+                                layerOrder = layerOrder,
+                                invertExistingInk = policy.invertExistingInk,
+                                canvasScale = viewport.zoom * max(dragLastScaleX, dragLastScaleY),
+                            )
+                        }
+                    }
+                    canvas.restore()
+                }
+            }
 
             // Lasso Free path
             if (lassoScreenPath.size >= 2) {
@@ -4445,14 +4802,12 @@ class FossNotesCanvasView(
                 }
             }
 
-            // Live Straight-Line Highlighter preview (always straight while dragging, any angle!)
+            // Live Straight-Line Highlighter preview (renders in exact selected toolbar color)
             if (straightHighlightPageId != null && straightHighlightStartPage != null && straightHighlightEndPage != null) {
                 val pid = straightHighlightPageId!!
                 val tr = viewport.pageToScreenTransform(pid)
                 if (tr != null) {
-                    val page = pages.firstOrNull { it.id == pid }
-                    val darkInvert = page != null && PaperStylePainter.shouldInvertForDarkMode(page.paperTheme.backgroundColorArgb, darkInversionEnabled)
-                    val baseColor = if (darkInvert) PaperStylePainter.invertColorPreservingHue(activeColorArgb) else activeColorArgb
+                    val baseColor = activeColorArgb
                     val inAlpha = Color.alpha(baseColor)
                     val hlAlpha = if (inAlpha >= 245) 110 else inAlpha.coerceIn(25, 220)
                     val p0 = tr.mapPoint(straightHighlightStartPage!!.x, straightHighlightStartPage!!.y)
@@ -4489,14 +4844,12 @@ class FossNotesCanvasView(
                 }
             }
 
-            // Ruler straightedge preview line
+            // Ruler straightedge preview line (renders in exact selected toolbar color)
             if (rulerLinePageId != null && rulerLineStartPage != null && rulerLineEndPage != null) {
                 val pid = rulerLinePageId!!
                 val tr = viewport.pageToScreenTransform(pid)
                 if (tr != null) {
-                    val page = pages.firstOrNull { it.id == pid }
-                    val darkInvert = page != null && PaperStylePainter.shouldInvertForDarkMode(page.paperTheme.backgroundColorArgb, darkInversionEnabled)
-                    val baseColor = if (darkInvert) PaperStylePainter.invertColorPreservingHue(activeColorArgb) else activeColorArgb
+                    val baseColor = activeColorArgb
                     val p0 = tr.mapPoint(rulerLineStartPage!!.x, rulerLineStartPage!!.y)
                     val p1 = tr.mapPoint(rulerLineEndPage!!.x, rulerLineEndPage!!.y)
                     val isHl = rulerLineTool == ToolKind.HIGHLIGHTER
@@ -4595,7 +4948,7 @@ class FossNotesCanvasView(
                 drawRulerAndProtractor(canvas, density)
             }
 
-            // Infinite Canvas Mini Map (2D Infinite only)
+            // Infinite Canvas Mini Map (2D Infinite only; draggable via top grip bar to Top/Bottom/Left/Right/corners)
             if (viewport.isUnbounded && showMiniMapEnabled && width > 240 && height > 280) {
                 drawMiniMap(canvas)
             }
@@ -4797,18 +5150,46 @@ class FossNotesCanvasView(
             val bounds = computeUnboundedWorldBounds()
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
             val corner = 10f * density
+            val headerH = miniMapHeaderHeightPx(density)
+            val bodyRect = RectF(miniMapRect.left, miniMapRect.top + headerH, miniMapRect.right, miniMapRect.bottom)
+
             val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE61F2329.toInt() }
-            val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF5A6577.toInt()
-                style = Paint.Style.STROKE
-                strokeWidth = 1.5f * density
+            val headerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (movingMiniMap) 0xFF28416E.toInt() else 0xFF2A2F38.toInt()
             }
+            val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (movingMiniMap) 0xFF81A6FF.toInt() else 0xFF5A6577.toInt()
+                style = Paint.Style.STROKE
+                strokeWidth = (if (movingMiniMap) 2.2f else 1.5f) * density
+            }
+
             canvas.drawRoundRect(miniMapRect, corner, corner, bg)
             canvas.save()
-            canvas.clipRect(miniMapRect)
+            val clipPath = Path().apply { addRoundRect(miniMapRect, corner, corner, Path.Direction.CW) }
+            canvas.clipPath(clipPath)
 
-            val scaleX = miniMapRect.width() / bounds.width.coerceAtLeast(1f)
-            val scaleY = miniMapRect.height() / bounds.height.coerceAtLeast(1f)
+            // Draggable top grip header bar (drag to snap minimap to Top/Bottom/Left/Right/corners)
+            canvas.drawRect(miniMapRect.left, miniMapRect.top, miniMapRect.right, bodyRect.top, headerBg)
+            val gripW = 28f * density
+            val gripH = 3.5f * density
+            val gripCx = miniMapRect.centerX()
+            val gripCy = miniMapRect.top + headerH * 0.5f
+            val gripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (movingMiniMap) 0xFFFFFFFF.toInt() else 0xAA9AA5B4.toInt()
+            }
+            canvas.drawRoundRect(
+                gripCx - gripW * 0.5f,
+                gripCy - gripH * 0.5f,
+                gripCx + gripW * 0.5f,
+                gripCy + gripH * 0.5f,
+                gripH * 0.5f,
+                gripH * 0.5f,
+                gripPaint,
+            )
+
+            canvas.clipRect(bodyRect)
+            val scaleX = bodyRect.width() / bounds.width.coerceAtLeast(1f)
+            val scaleY = bodyRect.height() / bounds.height.coerceAtLeast(1f)
 
             val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xFF90CAF9.toInt()
@@ -4818,8 +5199,8 @@ class FossNotesCanvasView(
             if (pid != null) {
                 for (s in strokesByPage[pid].orEmpty()) {
                     val b = s.computeWorldBounds()
-                    val mx = miniMapRect.left + (b.centerX - bounds.left) * scaleX
-                    val my = miniMapRect.top + (b.centerY - bounds.top) * scaleY
+                    val mx = bodyRect.left + (b.centerX - bounds.left) * scaleX
+                    val my = bodyRect.top + (b.centerY - bounds.top) * scaleY
                     canvas.drawCircle(mx, my, 2f * density, dotPaint)
                 }
                 val rich = richByPage[pid]
@@ -4829,25 +5210,25 @@ class FossNotesCanvasView(
                         style = Paint.Style.FILL
                     }
                     for (tb in rich.textBoxes) {
-                        val rx = miniMapRect.left + (tb.x - bounds.left) * scaleX
-                        val ry = miniMapRect.top + (tb.y - bounds.top) * scaleY
+                        val rx = bodyRect.left + (tb.x - bounds.left) * scaleX
+                        val ry = bodyRect.top + (tb.y - bounds.top) * scaleY
                         canvas.drawRect(rx, ry, rx + (tb.width * scaleX).coerceAtLeast(3f), ry + (tb.height * scaleY).coerceAtLeast(2f), richPaint)
                     }
                     for (img in rich.images) {
-                        val rx = miniMapRect.left + (img.x - bounds.left) * scaleX
-                        val ry = miniMapRect.top + (img.y - bounds.top) * scaleY
+                        val rx = bodyRect.left + (img.x - bounds.left) * scaleX
+                        val ry = bodyRect.top + (img.y - bounds.top) * scaleY
                         canvas.drawRect(rx, ry, rx + (img.width * scaleX).coerceAtLeast(3f), ry + (img.height * scaleY).coerceAtLeast(2f), richPaint)
                     }
                 }
             }
 
-            // Draw active viewport rectangle (clamped inside MiniMap)
+            // Draw active viewport rectangle (clamped inside MiniMap body)
             val vis = viewport.visibleWorldRect()
             val vr = RectF(
-                (miniMapRect.left + (vis.left - bounds.left) * scaleX).coerceIn(miniMapRect.left, miniMapRect.right),
-                (miniMapRect.top + (vis.top - bounds.top) * scaleY).coerceIn(miniMapRect.top, miniMapRect.bottom),
-                (miniMapRect.left + (vis.right - bounds.left) * scaleX).coerceIn(miniMapRect.left, miniMapRect.right),
-                (miniMapRect.top + (vis.bottom - bounds.top) * scaleY).coerceIn(miniMapRect.top, miniMapRect.bottom),
+                (bodyRect.left + (vis.left - bounds.left) * scaleX).coerceIn(bodyRect.left, bodyRect.right),
+                (bodyRect.top + (vis.top - bounds.top) * scaleY).coerceIn(bodyRect.top, bodyRect.bottom),
+                (bodyRect.left + (vis.right - bounds.left) * scaleX).coerceIn(bodyRect.left, bodyRect.right),
+                (bodyRect.top + (vis.bottom - bounds.top) * scaleY).coerceIn(bodyRect.top, bodyRect.bottom),
             )
             val vpPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xFF3E7BFA.toInt()

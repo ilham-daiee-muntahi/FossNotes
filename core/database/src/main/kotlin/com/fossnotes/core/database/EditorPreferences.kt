@@ -12,12 +12,16 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.fossnotes.core.model.AddPageMode
 import com.fossnotes.core.model.AppDisplayTheme
+import com.fossnotes.core.model.CanvasInversionMode
+import com.fossnotes.core.model.DebugTraceLogger
 import com.fossnotes.core.model.EraserMode
 import com.fossnotes.core.model.HighlighterTipStyle
 import com.fossnotes.core.model.LaserMode
 import com.fossnotes.core.model.LassoMode
 import com.fossnotes.core.model.LibrarySortBy
+import com.fossnotes.core.model.MiniMapPosition
 import com.fossnotes.core.model.PageNumberPosition
+import com.fossnotes.core.model.PdfInversionMode
 import com.fossnotes.core.model.PencilMode
 import com.fossnotes.core.model.StrokeLineStyle
 import com.fossnotes.core.model.TextSelectionMode
@@ -33,6 +37,8 @@ private val Context.editorDataStore: DataStore<Preferences> by preferencesDataSt
 data class EditorSettings(
     val stylusOnlyMode: Boolean = false,
     val darkCanvasInversion: Boolean = false,
+    val canvasInversionMode: CanvasInversionMode = CanvasInversionMode.OFF,
+    val pdfInversionMode: PdfInversionMode = PdfInversionMode.FOLLOW_CANVAS,
     // Eraser settings
     val eraserMode: EraserMode = EraserMode.STROKE,
     val eraseHighlighterOnly: Boolean = false,
@@ -41,6 +47,7 @@ data class EditorSettings(
     val holdToErase: Boolean = false,
     val holdToEraseSensitivity: Float = 0.5f,
     val scribbleToErase: Boolean = false,
+    val eraserAutoReturn: Boolean = true,
     // Writing / Drawing / Highlighting settings
     val strokeLineStyle: StrokeLineStyle = StrokeLineStyle.SOLID,
     val fountainPressureSensitivity: Float = 1.0f,
@@ -88,6 +95,7 @@ data class EditorSettings(
     val dragResistance: Float = 0.35f,
     val adaptiveStrokeWidth: Boolean = false,
     val showMiniMap: Boolean = true,
+    val miniMapPosition: MiniMapPosition = MiniMapPosition.BOTTOM_RIGHT,
     val showTabsBar: Boolean = false,
     // Tools, guides, display & language
     val instantDictionaryEnabled: Boolean = true,
@@ -130,6 +138,7 @@ data class EditorSettings(
     val libraryGridMode: Boolean = true,
     val librarySortBy: LibrarySortBy = LibrarySortBy.MODIFIED_DESC,
     val lastUsedFontFamily: String = "sans-serif",
+    val debugOverlayEnabled: Boolean = false,
 ) {
     val isGoogleDriveConnected: Boolean
         get() = googleAccessToken.isNotBlank() || googleRefreshToken.isNotBlank()
@@ -142,6 +151,20 @@ data class EditorSettings(
             "SYNC_FOLDER" -> isSyncFolderConnected
             else -> isGoogleDriveConnected
         }
+
+    fun effectiveCanvasInversionMode(): CanvasInversionMode =
+        if (canvasInversionMode != CanvasInversionMode.OFF) canvasInversionMode
+        else if (darkCanvasInversion) CanvasInversionMode.FULL_SMART
+        else CanvasInversionMode.OFF
+
+    fun effectivePdfInversionMode(): PdfInversionMode = when (pdfInversionMode) {
+        PdfInversionMode.FOLLOW_CANVAS -> when (effectiveCanvasInversionMode()) {
+            CanvasInversionMode.OFF -> PdfInversionMode.OFF
+            CanvasInversionMode.BACKGROUND_ONLY -> PdfInversionMode.BACKGROUND_ONLY
+            CanvasInversionMode.FULL_SMART -> PdfInversionMode.BACKGROUND_AND_ANNOTATIONS
+        }
+        else -> pdfInversionMode
+    }
 }
 
 @Singleton
@@ -151,6 +174,8 @@ class EditorPreferences @Inject constructor(
     private object Keys {
         val STYLUS_ONLY = booleanPreferencesKey("stylus_only_mode")
         val DARK_INVERSION = booleanPreferencesKey("dark_canvas_inversion")
+        val CANVAS_INVERSION_MODE = stringPreferencesKey("canvas_inversion_mode")
+        val PDF_INVERSION_MODE = stringPreferencesKey("pdf_inversion_mode")
         val ERASER_MODE = stringPreferencesKey("eraser_mode")
         val ERASE_HIGHLIGHTER_ONLY = booleanPreferencesKey("erase_highlighter_only")
         val ERASE_TAPE_ONLY = booleanPreferencesKey("erase_tape_only")
@@ -158,6 +183,7 @@ class EditorPreferences @Inject constructor(
         val HOLD_TO_ERASE = booleanPreferencesKey("hold_to_erase")
         val HOLD_TO_ERASE_SENSITIVITY = floatPreferencesKey("hold_to_erase_sensitivity")
         val SCRIBBLE_TO_ERASE = booleanPreferencesKey("scribble_to_erase")
+        val ERASER_AUTO_RETURN = booleanPreferencesKey("eraser_auto_return")
 
         val STROKE_LINE_STYLE = stringPreferencesKey("stroke_line_style")
         val FOUNTAIN_PRESSURE = floatPreferencesKey("fountain_pressure_sensitivity")
@@ -195,6 +221,7 @@ class EditorPreferences @Inject constructor(
         val DRAG_RESISTANCE = floatPreferencesKey("drag_resistance")
         val ADAPTIVE_STROKE_WIDTH = booleanPreferencesKey("adaptive_stroke_width")
         val SHOW_MINI_MAP = booleanPreferencesKey("show_mini_map")
+        val MINI_MAP_POSITION = stringPreferencesKey("mini_map_position")
         val SHOW_TABS_BAR = booleanPreferencesKey("show_tabs_bar")
 
         val INSTANT_DICTIONARY = booleanPreferencesKey("instant_dictionary_enabled")
@@ -244,6 +271,7 @@ class EditorPreferences @Inject constructor(
         val LIBRARY_GRID_MODE = booleanPreferencesKey("library_grid_mode")
         val LIBRARY_SORT_BY = stringPreferencesKey("library_sort_by")
         val LAST_USED_FONT_FAMILY = stringPreferencesKey("last_used_font_family")
+        val DEBUG_OVERLAY_ENABLED = booleanPreferencesKey("debug_overlay_enabled")
     }
 
     val settingsFlow: Flow<EditorSettings> = context.editorDataStore.data.map { prefs ->
@@ -265,9 +293,21 @@ class EditorPreferences @Inject constructor(
             ?.mapNotNull { it.trim().toIntOrNull() }
             .orEmpty()
 
+        val legacyDark = prefs[Keys.DARK_INVERSION] ?: false
+        val parsedCanvasInversion = prefs[Keys.CANVAS_INVERSION_MODE]
+            ?.let { runCatching { CanvasInversionMode.valueOf(it) }.getOrNull() }
+            ?: if (legacyDark) CanvasInversionMode.FULL_SMART else CanvasInversionMode.OFF
+        val parsedPdfInversion = prefs[Keys.PDF_INVERSION_MODE]
+            ?.let { runCatching { PdfInversionMode.valueOf(it) }.getOrNull() }
+            ?: PdfInversionMode.FOLLOW_CANVAS
+        val debugEnabled = prefs[Keys.DEBUG_OVERLAY_ENABLED] ?: false
+        DebugTraceLogger.enabled = debugEnabled
+
         EditorSettings(
             stylusOnlyMode = prefs[Keys.STYLUS_ONLY] ?: false,
-            darkCanvasInversion = prefs[Keys.DARK_INVERSION] ?: false,
+            darkCanvasInversion = parsedCanvasInversion != CanvasInversionMode.OFF,
+            canvasInversionMode = parsedCanvasInversion,
+            pdfInversionMode = parsedPdfInversion,
             eraserMode = prefs[Keys.ERASER_MODE]?.let { runCatching { EraserMode.valueOf(it) }.getOrNull() }
                 ?: EraserMode.STROKE,
             eraseHighlighterOnly = prefs[Keys.ERASE_HIGHLIGHTER_ONLY] ?: false,
@@ -276,6 +316,7 @@ class EditorPreferences @Inject constructor(
             holdToErase = prefs[Keys.HOLD_TO_ERASE] ?: false,
             holdToEraseSensitivity = prefs[Keys.HOLD_TO_ERASE_SENSITIVITY] ?: 0.5f,
             scribbleToErase = prefs[Keys.SCRIBBLE_TO_ERASE] ?: false,
+            eraserAutoReturn = prefs[Keys.ERASER_AUTO_RETURN] ?: true,
             strokeLineStyle = prefs[Keys.STROKE_LINE_STYLE]?.let { runCatching { StrokeLineStyle.valueOf(it) }.getOrNull() }
                 ?: StrokeLineStyle.SOLID,
             fountainPressureSensitivity = prefs[Keys.FOUNTAIN_PRESSURE] ?: 1.0f,
@@ -332,6 +373,8 @@ class EditorPreferences @Inject constructor(
             dragResistance = prefs[Keys.DRAG_RESISTANCE] ?: 0.35f,
             adaptiveStrokeWidth = prefs[Keys.ADAPTIVE_STROKE_WIDTH] ?: false,
             showMiniMap = prefs[Keys.SHOW_MINI_MAP] ?: true,
+            miniMapPosition = prefs[Keys.MINI_MAP_POSITION]?.let { runCatching { MiniMapPosition.valueOf(it) }.getOrNull() }
+                ?: MiniMapPosition.BOTTOM_RIGHT,
             showTabsBar = prefs[Keys.SHOW_TABS_BAR] ?: false,
             instantDictionaryEnabled = prefs[Keys.INSTANT_DICTIONARY] ?: true,
             autoShapeSnap = prefs[Keys.AUTO_SHAPE_SNAP] ?: true,
@@ -372,6 +415,7 @@ class EditorPreferences @Inject constructor(
             librarySortBy = prefs[Keys.LIBRARY_SORT_BY]?.let { runCatching { LibrarySortBy.valueOf(it) }.getOrNull() }
                 ?: LibrarySortBy.MODIFIED_DESC,
             lastUsedFontFamily = prefs[Keys.LAST_USED_FONT_FAMILY] ?: "sans-serif",
+            debugOverlayEnabled = debugEnabled,
         )
     }
 
@@ -388,7 +432,22 @@ class EditorPreferences @Inject constructor(
     }
 
     suspend fun setDarkCanvasInversion(enabled: Boolean) {
-        context.editorDataStore.edit { it[Keys.DARK_INVERSION] = enabled }
+        val mode = if (enabled) CanvasInversionMode.FULL_SMART else CanvasInversionMode.OFF
+        context.editorDataStore.edit {
+            it[Keys.DARK_INVERSION] = enabled
+            it[Keys.CANVAS_INVERSION_MODE] = mode.name
+        }
+    }
+
+    suspend fun setCanvasInversionMode(mode: CanvasInversionMode) {
+        context.editorDataStore.edit {
+            it[Keys.CANVAS_INVERSION_MODE] = mode.name
+            it[Keys.DARK_INVERSION] = mode != CanvasInversionMode.OFF
+        }
+    }
+
+    suspend fun setPdfInversionMode(mode: PdfInversionMode) {
+        context.editorDataStore.edit { it[Keys.PDF_INVERSION_MODE] = mode.name }
     }
 
     suspend fun setEraserMode(mode: EraserMode) {
@@ -417,6 +476,10 @@ class EditorPreferences @Inject constructor(
 
     suspend fun setScribbleToErase(enabled: Boolean) {
         context.editorDataStore.edit { it[Keys.SCRIBBLE_TO_ERASE] = enabled }
+    }
+
+    suspend fun setEraserAutoReturn(enabled: Boolean) {
+        context.editorDataStore.edit { it[Keys.ERASER_AUTO_RETURN] = enabled }
     }
 
     suspend fun setStrokeLineStyle(style: StrokeLineStyle) {
@@ -773,5 +836,14 @@ class EditorPreferences @Inject constructor(
 
     suspend fun setLastUsedFontFamily(fontFamily: String) {
         context.editorDataStore.edit { it[Keys.LAST_USED_FONT_FAMILY] = fontFamily.ifBlank { "sans-serif" } }
+    }
+
+    suspend fun setMiniMapPosition(position: MiniMapPosition) {
+        context.editorDataStore.edit { it[Keys.MINI_MAP_POSITION] = position.name }
+    }
+
+    suspend fun setDebugOverlayEnabled(enabled: Boolean) {
+        DebugTraceLogger.enabled = enabled
+        context.editorDataStore.edit { it[Keys.DEBUG_OVERLAY_ENABLED] = enabled }
     }
 }

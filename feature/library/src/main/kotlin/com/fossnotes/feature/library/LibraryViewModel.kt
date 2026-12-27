@@ -14,17 +14,21 @@ import com.fossnotes.core.database.StrokeEntity
 import com.fossnotes.core.database.TrashedPageEntry
 import com.fossnotes.core.model.AddPageMode
 import com.fossnotes.core.model.AppDisplayTheme
+import com.fossnotes.core.model.CanvasInversionMode
+import com.fossnotes.core.model.DebugTraceLogger
 import com.fossnotes.core.model.Folder
 import com.fossnotes.core.model.ImageItem
 import com.fossnotes.core.model.Label
 import com.fossnotes.core.model.LibraryItemTypeFilter
 import com.fossnotes.core.model.LibrarySortBy
+import com.fossnotes.core.model.MiniMapPosition
 import com.fossnotes.core.model.NoteMeta
 import com.fossnotes.core.model.PageNumberPosition
 import com.fossnotes.core.model.PaperOrientation
 import com.fossnotes.core.model.PaperSpec
 import com.fossnotes.core.model.PaperStyle
 import com.fossnotes.core.model.PaperTheme
+import com.fossnotes.core.model.PdfInversionMode
 import com.fossnotes.core.model.TextSelectionMode
 import com.fossnotes.core.model.ToolbarItemId
 import com.fossnotes.core.sync.AutoBackupStatusInfo
@@ -884,6 +888,25 @@ class LibraryViewModel @Inject constructor(
     fun setShowAlignmentGuides(enabled: Boolean) = viewModelScope.launch { preferences.setShowAlignmentGuides(enabled) }
     fun setDisplayTheme(theme: AppDisplayTheme) = viewModelScope.launch { preferences.setDisplayTheme(theme) }
     fun setDarkCanvasInversion(enabled: Boolean) = viewModelScope.launch { preferences.setDarkCanvasInversion(enabled) }
+    fun setCanvasInversionMode(mode: CanvasInversionMode) = viewModelScope.launch {
+        DebugTraceLogger.log("Settings", "setCanvasInversionMode", mode.name)
+        preferences.setCanvasInversionMode(mode)
+    }
+    fun setPdfInversionMode(mode: PdfInversionMode) = viewModelScope.launch {
+        DebugTraceLogger.log("Settings", "setPdfInversionMode", mode.name)
+        preferences.setPdfInversionMode(mode)
+    }
+    fun setMiniMapPosition(position: MiniMapPosition) = viewModelScope.launch {
+        DebugTraceLogger.log("Settings", "setMiniMapPosition", position.name)
+        preferences.setMiniMapPosition(position)
+    }
+    fun setEraserAutoReturn(enabled: Boolean) = viewModelScope.launch {
+        DebugTraceLogger.log("Settings", "setEraserAutoReturn", "enabled=$enabled")
+        preferences.setEraserAutoReturn(enabled)
+    }
+    fun setDebugOverlayEnabled(enabled: Boolean) = viewModelScope.launch {
+        preferences.setDebugOverlayEnabled(enabled)
+    }
     fun setAppLanguageTag(tag: String) = viewModelScope.launch { preferences.setAppLanguageTag(tag) }
     fun setStylusOnly(enabled: Boolean) = viewModelScope.launch { preferences.setStylusOnly(enabled) }
     fun setUndoGestureEnabled(enabled: Boolean) = viewModelScope.launch { preferences.setUndoGestureEnabled(enabled) }

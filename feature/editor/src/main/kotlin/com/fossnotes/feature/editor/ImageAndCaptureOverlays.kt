@@ -121,7 +121,7 @@ fun StorageAccessRationaleDialog(
         title = { Text(tr("About storage access"), color = colors.textPrimary, fontWeight = FontWeight.SemiBold) },
         text = {
             Text(
-                text = "FossNotes uses photo library access to display your recent images for quick insertion into notes and PDFs. You can also choose individual photos using the system picker.",
+                text = tr("FossNotes needs photo storage permission to browse and insert images into your notes and PDFs."),
                 color = colors.textSecondary,
                 fontSize = 13.sp,
             )
@@ -133,7 +133,7 @@ fun StorageAccessRationaleDialog(
             ) { Text(tr("Allow")) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(tr("Not now"), color = colors.textSecondary) }
+            TextButton(onClick = onDismiss) { Text(tr("Cancel"), color = colors.textSecondary) }
         },
     )
 }

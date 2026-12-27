@@ -63,17 +63,20 @@ object RichElementPainter {
         darkInvert: Boolean,
         hiddenTextBoxTextId: String? = null,
         hiddenTableCell: Triple<String, Int, Int>? = null,
+        excludedShapeIds: Set<String> = emptySet(),
+        excludedTextBoxIds: Set<String> = emptySet(),
+        excludedImageIds: Set<String> = emptySet(),
     ) {
         for (q in elements.quotes) {
             drawQuote(canvas, q)
         }
         for (img in elements.images) {
-            if (isLayerVisible(img.layerId, visibleLayerIds)) {
+            if (img.id !in excludedImageIds && isLayerVisible(img.layerId, visibleLayerIds)) {
                 drawImageOrSticker(canvas, img)
             }
         }
         for (shape in elements.shapes) {
-            if (isLayerVisible(shape.layerId, visibleLayerIds)) {
+            if (shape.id !in excludedShapeIds && isLayerVisible(shape.layerId, visibleLayerIds)) {
                 drawShape(canvas, shape, darkInvert)
             }
         }
@@ -88,7 +91,7 @@ object RichElementPainter {
             }
         }
         for (tb in elements.textBoxes) {
-            if (isLayerVisible(tb.layerId, visibleLayerIds)) {
+            if (tb.id !in excludedTextBoxIds && isLayerVisible(tb.layerId, visibleLayerIds)) {
                 drawTextBox(canvas, tb, darkInvert, hideText = hiddenTextBoxTextId == tb.id)
             }
         }
@@ -588,17 +591,17 @@ object RichElementPainter {
             }
             canvas.drawRoundRect(rect, 10f, 10f, bgPaint)
         }
-        val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (tb.attachmentFilePath.isNotBlank()) 0xAA3E7BFA.toInt()
-            else if (tb.text.isBlank()) 0x884A78C2.toInt()
-            else 0x334A78C2
-            style = Paint.Style.STROKE
-            strokeWidth = if (tb.attachmentFilePath.isNotBlank()) 2f else 1.5f
-            if (tb.attachmentFilePath.isBlank()) {
-                pathEffect = DashPathEffect(floatArrayOf(8f, 6f), 0f)
+        if (tb.attachmentFilePath.isNotBlank() || tb.text.isBlank()) {
+            val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (tb.attachmentFilePath.isNotBlank()) 0xAA3E7BFA.toInt() else 0x884A78C2.toInt()
+                style = Paint.Style.STROKE
+                strokeWidth = if (tb.attachmentFilePath.isNotBlank()) 2f else 1.5f
+                if (tb.attachmentFilePath.isBlank()) {
+                    pathEffect = DashPathEffect(floatArrayOf(8f, 6f), 0f)
+                }
             }
+            canvas.drawRoundRect(rect, 10f, 10f, framePaint)
         }
-        canvas.drawRoundRect(rect, 10f, 10f, framePaint)
 
         if (hideText) return
 

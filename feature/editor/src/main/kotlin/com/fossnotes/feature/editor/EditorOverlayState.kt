@@ -190,8 +190,14 @@ internal fun rememberEditorActivityLaunchers(
         }
     }
     val storagePermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        ui.hasMediaPermission = granted || checkMediaImagesPermission(context)
-        ui.showImageInsertSheet = true
+        val hasPerm = granted || checkMediaImagesPermission(context)
+        ui.hasMediaPermission = hasPerm
+        if (hasPerm) {
+            ui.showImageInsertSheet = true
+        } else {
+            ui.longPressAnchor = null
+            viewModel.showStatusMessage("Storage permission is required to access photos")
+        }
     }
     val mediaProjectionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {

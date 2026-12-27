@@ -330,12 +330,12 @@ object StrokeMaskEngine {
     }
 
     /**
-     * Detects an intentional back-and-forth scribble gesture ("Scribble to Erase") while rejecting
-     * ordinary cursive/connected handwriting (e.g. "Respirat", "Nervo", Bangla script) that has
-     * many vertical up-down reversals while progressing monotonically across the line.
+     * Detects an intentional back-and-forth or dense looping scribble gesture ("Scribble to Erase")
+     * across horizontal, vertical, and diagonal (45°/135°) axes while rejecting ordinary cursive or
+     * connected handwriting (e.g. "Respirat", "Nervo", Bangla script) that marches across the line.
      */
-    fun isScribbleEraseGesture(points: List<Point2D>, minReversals: Int = 4): Boolean {
-        if (points.size < 10) return false
+    fun isScribbleEraseGesture(points: List<Point2D>, minReversals: Int = 3): Boolean {
+        if (points.size < 5) return false
         var minX = Float.MAX_VALUE
         var minY = Float.MAX_VALUE
         var maxX = -Float.MAX_VALUE
@@ -357,51 +357,73 @@ object StrokeMaskEngine {
         val boxW = (maxX - minX).coerceAtLeast(1f)
         val boxH = (maxY - minY).coerceAtLeast(1f)
         val diag = hypot(boxW.toDouble(), boxH.toDouble()).toFloat()
-        if (diag < 24f || totalPathLen < diag * 3.4f) return false
+        if (diag < 18f || totalPathLen < diag * 2.15f) return false
 
-        fun axisMatchesScribble(isX: Boolean): Boolean {
-            val axisSpan = if (isX) boxW else boxH
-            val perpSpan = if (isX) boxH else boxW
-            // Reject monotonic handwriting progressing along the perpendicular axis (e.g., wide cursive word with tall loops)
-            if (axisSpan < 20f || perpSpan > axisSpan * 1.25f) return false
+        // Test 4 canonical projection axes: 0° (horizontal), 90° (vertical), 45° and 135° (diagonal)
+        val invSqrt2 = 0.70710677f
+        val axesCos = floatArrayOf(1f, 0f, invSqrt2, -invSqrt2)
+        val axesSin = floatArrayOf(0f, 1f, invSqrt2, invSqrt2)
 
-            val minStep = max(axisSpan * 0.35f, 18f)
+        fun axisMatchesScribble(cosA: Float, sinA: Float): Boolean {
+            var minU = Float.MAX_VALUE
+            var maxU = -Float.MAX_VALUE
+            var minV = Float.MAX_VALUE
+            var maxV = -Float.MAX_VALUE
+            val uVals = FloatArray(points.size)
+            val vVals = FloatArray(points.size)
+            for (i in points.indices) {
+                val p = points[i]
+                val u = p.x * cosA + p.y * sinA
+                val v = -p.x * sinA + p.y * cosA
+                uVals[i] = u
+                vVals[i] = v
+                if (u < minU) minU = u
+                if (u > maxU) maxU = u
+                if (v < minV) minV = v
+                if (v > maxV) maxV = v
+            }
+            val uSpan = (maxU - minU).coerceAtLeast(1f)
+            val vSpan = (maxV - minV).coerceAtLeast(1f)
+            // Reject monotonic handwriting progressing far along the perpendicular axis
+            if (uSpan < 16f || vSpan > uSpan * 1.45f) return false
+
+            val minStep = max(uSpan * 0.25f, 10f)
             var reversals = 0
             var lastDir = 0
-            var extreme = if (isX) points[0].x else points[0].y
+            var extreme = uVals[0]
             var legStart = extreme
             var legSpanSum = 0f
             var legCount = 0
 
-            for (i in 1 until points.size) {
-                val v = if (isX) points[i].x else points[i].y
+            for (i in 1 until uVals.size) {
+                val u = uVals[i]
                 if (lastDir == 0) {
-                    val delta = v - extreme
+                    val delta = u - extreme
                     if (abs(delta) >= minStep) {
                         lastDir = if (delta > 0f) 1 else -1
-                        extreme = v
+                        extreme = u
                     }
                 } else if (lastDir > 0) {
-                    if (v > extreme) {
-                        extreme = v
-                    } else if (extreme - v >= minStep) {
+                    if (u > extreme) {
+                        extreme = u
+                    } else if (extreme - u >= minStep) {
                         legSpanSum += abs(extreme - legStart)
                         legCount++
                         legStart = extreme
                         reversals++
                         lastDir = -1
-                        extreme = v
+                        extreme = u
                     }
                 } else {
-                    if (v < extreme) {
-                        extreme = v
-                    } else if (v - extreme >= minStep) {
+                    if (u < extreme) {
+                        extreme = u
+                    } else if (u - extreme >= minStep) {
                         legSpanSum += abs(extreme - legStart)
                         legCount++
                         legStart = extreme
                         reversals++
                         lastDir = 1
-                        extreme = v
+                        extreme = u
                     }
                 }
             }
@@ -412,29 +434,109 @@ object StrokeMaskEngine {
             if (reversals < minReversals || legCount < minReversals + 1) return false
 
             val avgLegSpan = legSpanSum / legCount
-            if (avgLegSpan < axisSpan * 0.45f) return false
+            if (avgLegSpan < uSpan * 0.36f) return false
 
             // First half and second half must retrace over the same oscillating span (not march forward like handwriting)
-            val mid = points.size / 2
-            var firstMin = Float.MAX_VALUE
-            var firstMax = -Float.MAX_VALUE
-            var secondMin = Float.MAX_VALUE
-            var secondMax = -Float.MAX_VALUE
+            val mid = uVals.size / 2
+            var firstMinU = Float.MAX_VALUE
+            var firstMaxU = -Float.MAX_VALUE
+            var secondMinU = Float.MAX_VALUE
+            var secondMaxU = -Float.MAX_VALUE
+            var firstMinV = Float.MAX_VALUE
+            var firstMaxV = -Float.MAX_VALUE
+            var secondMinV = Float.MAX_VALUE
+            var secondMaxV = -Float.MAX_VALUE
             for (i in 0 until mid) {
-                val v = if (isX) points[i].x else points[i].y
-                if (v < firstMin) firstMin = v
-                if (v > firstMax) firstMax = v
+                val u = uVals[i]
+                val v = vVals[i]
+                if (u < firstMinU) firstMinU = u
+                if (u > firstMaxU) firstMaxU = u
+                if (v < firstMinV) firstMinV = v
+                if (v > firstMaxV) firstMaxV = v
             }
-            for (i in mid until points.size) {
-                val v = if (isX) points[i].x else points[i].y
-                if (v < secondMin) secondMin = v
-                if (v > secondMax) secondMax = v
+            for (i in mid until uVals.size) {
+                val u = uVals[i]
+                val v = vVals[i]
+                if (u < secondMinU) secondMinU = u
+                if (u > secondMaxU) secondMaxU = u
+                if (v < secondMinV) secondMinV = v
+                if (v > secondMaxV) secondMaxV = v
             }
-            val overlap = (min(firstMax, secondMax) - max(firstMin, secondMin)).coerceAtLeast(0f)
-            return overlap >= axisSpan * 0.50f
+            val uOverlap = (min(firstMaxU, secondMaxU) - max(firstMinU, secondMinU)).coerceAtLeast(0f)
+            if (uOverlap < uSpan * 0.38f) return false
+
+            // When the scribble is almost square (vSpan close to uSpan), ensure it isn't steadily marching one-way
+            if (vSpan > uSpan * 0.80f) {
+                val vOverlap = (min(firstMaxV, secondMaxV) - max(firstMinV, secondMinV)).coerceAtLeast(0f)
+                if (vOverlap < vSpan * 0.18f && totalPathLen < diag * 3.0f) return false
+            }
+            return true
         }
 
-        return axisMatchesScribble(isX = true) || axisMatchesScribble(isX = false)
+        for (a in axesCos.indices) {
+            if (axisMatchesScribble(axesCos[a], axesSin[a])) {
+                com.fossnotes.core.model.DebugTraceLogger.log(
+                    "Ink",
+                    "isScribbleEraseGesture",
+                    "matched=axis#$a pts=${points.size} pathRatio=${"%.2f".format(totalPathLen / diag)}",
+                )
+                return true
+            }
+        }
+
+        // Secondary detector: dense self-intersecting scribble (e.g. tight circular cross-out over a short word)
+        if (totalPathLen >= diag * 2.8f) {
+            val mid = points.size / 2
+            var fMinX = Float.MAX_VALUE
+            var fMaxX = -Float.MAX_VALUE
+            var fMinY = Float.MAX_VALUE
+            var fMaxY = -Float.MAX_VALUE
+            var sMinX = Float.MAX_VALUE
+            var sMaxX = -Float.MAX_VALUE
+            var sMinY = Float.MAX_VALUE
+            var sMaxY = -Float.MAX_VALUE
+            for (i in 0 until mid) {
+                val p = points[i]
+                if (p.x < fMinX) fMinX = p.x; if (p.x > fMaxX) fMaxX = p.x
+                if (p.y < fMinY) fMinY = p.y; if (p.y > fMaxY) fMaxY = p.y
+            }
+            for (i in mid until points.size) {
+                val p = points[i]
+                if (p.x < sMinX) sMinX = p.x; if (p.x > sMaxX) sMaxX = p.x
+                if (p.y < sMinY) sMinY = p.y; if (p.y > sMaxY) sMaxY = p.y
+            }
+            val xOverlap = (min(fMaxX, sMaxX) - max(fMinX, sMinX)).coerceAtLeast(0f)
+            val yOverlap = (min(fMaxY, sMaxY) - max(fMinY, sMinY)).coerceAtLeast(0f)
+            if (xOverlap >= boxW * 0.42f && yOverlap >= boxH * 0.42f) {
+                val step = max(1, points.size / 40)
+                val sampled = ArrayList<Point2D>(44)
+                var idx = 0
+                while (idx < points.size) {
+                    sampled.add(points[idx])
+                    idx += step
+                }
+                if (sampled.last() != points.last()) sampled.add(points.last())
+                var crossings = 0
+                for (i in 0 until sampled.size - 1) {
+                    val a1 = sampled[i]
+                    val a2 = sampled[i + 1]
+                    for (j in i + 2 until sampled.size - 1) {
+                        if (segmentsIntersect(a1, a2, sampled[j], sampled[j + 1])) {
+                            crossings++
+                            if (crossings >= 3) {
+                                com.fossnotes.core.model.DebugTraceLogger.log(
+                                    "Ink",
+                                    "isScribbleEraseGesture",
+                                    "matched=selfIntersect pts=${points.size} pathRatio=${"%.2f".format(totalPathLen / diag)}",
+                                )
+                                return true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return false
     }
 
     /**
@@ -444,7 +546,7 @@ object StrokeMaskEngine {
     fun scribbleHitsStroke(
         scribbleWorldPts: List<Point2D>,
         candidate: RawStrokeData,
-        tolerance: Float = 8f,
+        tolerance: Float = 14f,
     ): Boolean {
         if (scribbleWorldPts.size < 2 || isFullyErased(candidate.masks)) return false
         val scribbleBounds = Rect2D.fromPoints(scribbleWorldPts).expanded(tolerance)
@@ -455,6 +557,25 @@ object StrokeMaskEngine {
         while (i < scribbleWorldPts.size - 1) {
             val nextIdx = min(i + step, scribbleWorldPts.size - 1)
             if (hitTestWholeStroke(candidate, scribbleWorldPts[i], scribbleWorldPts[nextIdx], tolerance)) {
+                return true
+            }
+            i = nextIdx
+        }
+        return false
+    }
+
+    /** Tests whether a scribble-to-erase polyline crosses a vector [ShapeItem]. */
+    fun scribbleHitsShape(
+        scribbleWorldPts: List<Point2D>,
+        shape: ShapeItem,
+        tolerance: Float = 14f,
+    ): Boolean {
+        if (scribbleWorldPts.size < 2) return false
+        val step = max(1, scribbleWorldPts.size / 36)
+        var i = 0
+        while (i < scribbleWorldPts.size - 1) {
+            val nextIdx = min(i + step, scribbleWorldPts.size - 1)
+            if (hitTestShape(shape, scribbleWorldPts[i], scribbleWorldPts[nextIdx], tolerance)) {
                 return true
             }
             i = nextIdx

@@ -6,8 +6,10 @@ import android.content.Context
 import android.graphics.RectF
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -72,6 +74,9 @@ fun InlineOnDocumentRichOverlays(
 ) {
     val colors = NoteinTheme.colors
     val context = LocalContext.current
+    val densityGlobal = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(densityGlobal)
+    val formatBarReservePx = with(densityGlobal) { 64.dp.toPx() }
 
     // 1. On-Document Inline Text Box Editor (live formatted typing directly on the page)
     if (
@@ -95,17 +100,24 @@ fun InlineOnDocumentRichOverlays(
             LaunchedEffect(activeTb.id) {
                 focusRequester.requestFocus()
             }
+            LaunchedEffect(activeTb.id, imeBottomPx) {
+                if (imeBottomPx > 0 && canvasBoxSize.height > 0) {
+                    val visibleBottom = (canvasBoxSize.height - imeBottomPx - formatBarReservePx).coerceAtLeast(80f)
+                    canvasRef?.ensureScreenRectVisibleAbove(visibleBottom, tbBounds)
+                }
+            }
             LaunchedEffect(activeTb.text) {
                 if (tfValue.text != activeTb.text) {
                     tfValue = TextFieldValue(activeTb.text, TextRange(activeTb.text.length))
                 }
             }
             val pageForTb = state.pages.firstOrNull { it.id == activeTb.pageId }
-            val darkInvert = pageForTb != null && PaperStylePainter.shouldInvertForDarkMode(
-                pageForTb.paperTheme.backgroundColorArgb,
-                state.settings.darkCanvasInversion,
-            )
-            val resolvedColorArgb = if (darkInvert) {
+            val invertRich = pageForTb != null && PaperStylePainter.resolvePageInversion(
+                pageForTb,
+                state.settings.effectiveCanvasInversionMode(),
+                state.settings.effectivePdfInversionMode(),
+            ).invertRichContent
+            val resolvedColorArgb = if (invertRich) {
                 PaperStylePainter.invertColorPreservingHue(activeTb.textColorArgb)
             } else {
                 activeTb.textColorArgb
@@ -196,17 +208,24 @@ fun InlineOnDocumentRichOverlays(
             LaunchedEffect(cellKey) {
                 focusRequester.requestFocus()
             }
+            LaunchedEffect(cellKey, imeBottomPx) {
+                if (imeBottomPx > 0 && canvasBoxSize.height > 0) {
+                    val visibleBottom = (canvasBoxSize.height - imeBottomPx - formatBarReservePx).coerceAtLeast(80f)
+                    canvasRef?.ensureScreenRectVisibleAbove(visibleBottom, cellRect)
+                }
+            }
             LaunchedEffect(currentCellText) {
                 if (cellTf.text != currentCellText) {
                     cellTf = TextFieldValue(currentCellText, TextRange(currentCellText.length))
                 }
             }
             val pageForTbl = state.pages.firstOrNull { it.id == activeTbl.pageId }
-            val darkInvert = pageForTbl != null && PaperStylePainter.shouldInvertForDarkMode(
-                pageForTbl.paperTheme.backgroundColorArgb,
-                state.settings.darkCanvasInversion,
-            )
-            val resolvedColorArgb = if (darkInvert) {
+            val invertRich = pageForTbl != null && PaperStylePainter.resolvePageInversion(
+                pageForTbl,
+                state.settings.effectiveCanvasInversionMode(),
+                state.settings.effectivePdfInversionMode(),
+            ).invertRichContent
+            val resolvedColorArgb = if (invertRich) {
                 PaperStylePainter.invertColorPreservingHue(activeTbl.textColorArgb)
             } else {
                 activeTbl.textColorArgb

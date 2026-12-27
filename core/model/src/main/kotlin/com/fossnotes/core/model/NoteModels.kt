@@ -246,6 +246,9 @@ data class RawStrokeData(
     fun isHighlighter(): Boolean =
         brushFamilyId == BRUSH_HIGHLIGHTER || brushFamilyId == BRUSH_HIGHLIGHTER_ROUND
 
+    fun isDrawnOnDark(): Boolean =
+        (behaviorParams[PARAM_DRAWN_ON_DARK] ?: 0f) >= 0.5f
+
     fun computeLocalBounds(): Rect2D {
         if (points.isEmpty()) return Rect2D.EMPTY
         var minX = points[0].x
@@ -277,5 +280,8 @@ data class RawStrokeData(
         const val BRUSH_HIGHLIGHTER = "fossnotes-highlighter-v1"
         const val BRUSH_HIGHLIGHTER_ROUND = "fossnotes-highlighter-round-v1"
         const val BRUSH_DASHED = "fossnotes-dashed-v1"
+
+        /** Persisted in behaviorParams (value = 1f) for strokes authored on a dark-inverted background. */
+        const val PARAM_DRAWN_ON_DARK = "drawn_on_dark"
     }
 }

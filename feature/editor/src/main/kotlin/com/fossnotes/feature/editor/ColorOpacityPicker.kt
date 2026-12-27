@@ -505,7 +505,8 @@ private fun HsvColorWheelPicker(
                     val dy = pos.y - cy
                     val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtMost(radius)
                     val angleDeg = ((atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat() + 360f) % 360f
-                    val sat = (dist / radius).coerceIn(0f, 1f)
+                    val rawSat = (dist / radius).coerceIn(0f, 1f)
+                    val sat = if (rawSat < 0.08f) 0f else rawSat
                     onPickHsv(angleDeg, sat)
                 }
                 detectTapGestures { pos -> emit(pos) }
@@ -521,7 +522,8 @@ private fun HsvColorWheelPicker(
                     val dy = pos.y - cy
                     val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtMost(radius)
                     val angleDeg = ((atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat() + 360f) % 360f
-                    val sat = (dist / radius).coerceIn(0f, 1f)
+                    val rawSat = (dist / radius).coerceIn(0f, 1f)
+                    val sat = if (rawSat < 0.08f) 0f else rawSat
                     onPickHsv(angleDeg, sat)
                 }
             },

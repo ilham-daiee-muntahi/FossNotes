@@ -31,12 +31,51 @@ object LassoHitTester {
         return inside
     }
 
+    fun simplifyLassoPolygon(polygon: List<Point2D>): List<Point2D> {
+        if (polygon.size <= 32) return polygon
+        val bounds = Rect2D.fromPoints(polygon)
+        val diag = kotlin.math.hypot(bounds.width.toDouble(), bounds.height.toDouble()).toFloat()
+        val minDist = max(4f, diag * 0.012f)
+        val minDistSq = minDist * minDist
+        val out = ArrayList<Point2D>(min(polygon.size, 96))
+        var last = polygon[0]
+        out.add(last)
+        for (i in 1 until polygon.size) {
+            val pt = polygon[i]
+            val dx = pt.x - last.x
+            val dy = pt.y - last.y
+            if (dx * dx + dy * dy >= minDistSq) {
+                out.add(pt)
+                last = pt
+            }
+        }
+        if (out.size < 3) return polygon
+        return out
+    }
+
     fun findSelectedStrokeIds(
         strokes: List<RawStrokeData>,
         lassoPolygon: List<Point2D>,
     ): Set<String> {
         if (lassoPolygon.size < 3 || strokes.isEmpty()) return emptySet()
-        val polyBounds = Rect2D.fromPoints(lassoPolygon)
+        val poly = simplifyLassoPolygon(lassoPolygon)
+        val polyBounds = Rect2D.fromPoints(poly)
+        val nEdges = poly.size
+        val eMinX = FloatArray(nEdges)
+        val eMaxX = FloatArray(nEdges)
+        val eMinY = FloatArray(nEdges)
+        val eMaxY = FloatArray(nEdges)
+        var prevIdx = nEdges - 1
+        for (i in 0 until nEdges) {
+            val a = poly[prevIdx]
+            val b = poly[i]
+            eMinX[i] = min(a.x, b.x)
+            eMaxX[i] = max(a.x, b.x)
+            eMinY[i] = min(a.y, b.y)
+            eMaxY[i] = max(a.y, b.y)
+            prevIdx = i
+        }
+
         val selected = LinkedHashSet<String>()
         for (stroke in strokes) {
             if (StrokeMaskEngine.isFullyErased(stroke.masks)) continue
@@ -44,32 +83,44 @@ object LassoHitTester {
             val visibleSubs = StrokeMaskEngine.extractVisibleSubStrokes(stroke)
             var totalSamples = 0
             var insideSamples = 0
-            var intersectsPolygonEdge = false
-            for (sub in visibleSubs) {
+            var matched = false
+            outer@ for (sub in visibleSubs) {
+                val stride = if (sub.size > 64) 2 else 1
                 var prevWorld: Point2D? = null
-                for (pt in sub) {
+                var i = 0
+                while (i < sub.size) {
+                    val pt = sub[i]
                     val world = stroke.transform.mapPoint(pt.x, pt.y)
                     totalSamples++
-                    if (pointInPolygon(world, lassoPolygon)) {
+                    if (polyBounds.contains(world.x, world.y) && pointInPolygon(world, poly)) {
                         insideSamples++
-                    }
-                    if (!intersectsPolygonEdge && prevWorld != null) {
-                        if (segmentIntersectsPolygon(prevWorld, world, lassoPolygon)) {
-                            intersectsPolygonEdge = true
+                        if (insideSamples >= 2) {
+                            matched = true
+                            break@outer
                         }
                     }
+                    if (prevWorld != null &&
+                        segmentIntersectsPolygonFast(prevWorld, world, poly, eMinX, eMaxX, eMinY, eMaxY)
+                    ) {
+                        matched = true
+                        break@outer
+                    }
                     prevWorld = world
+                    i = if (i + stride >= sub.size && i < sub.lastIndex) sub.lastIndex else i + stride
                 }
             }
-            val matchedBySamples = totalSamples > 0 && insideSamples > 0 && (
-                totalSamples <= 3 ||
-                    insideSamples * 4 >= totalSamples ||
-                    insideSamples >= 2
-                )
-            if (matchedBySamples || intersectsPolygonEdge) {
+            if (!matched && totalSamples in 1..3 && insideSamples > 0) {
+                matched = true
+            }
+            if (matched) {
                 selected.add(stroke.id)
             }
         }
+        com.fossnotes.core.model.DebugTraceLogger.log(
+            "Lasso",
+            "findSelectedStrokeIds",
+            "polyPts=${lassoPolygon.size}->${poly.size} strokes=${strokes.size} matched=${selected.size}",
+        )
         return selected
     }
 
@@ -103,16 +154,54 @@ object LassoHitTester {
         return selected
     }
 
-    private fun segmentIntersectsPolygon(a: Point2D, b: Point2D, polygon: List<Point2D>): Boolean {
+    private fun segmentIntersectsPolygonFast(
+        a: Point2D,
+        b: Point2D,
+        polygon: List<Point2D>,
+        eMinX: FloatArray,
+        eMaxX: FloatArray,
+        eMinY: FloatArray,
+        eMaxY: FloatArray,
+    ): Boolean {
+        val segMinX = min(a.x, b.x)
+        val segMaxX = max(a.x, b.x)
+        val segMinY = min(a.y, b.y)
+        val segMaxY = max(a.y, b.y)
         var j = polygon.size - 1
         for (i in polygon.indices) {
-            if (StrokeMaskEngine.segmentToSegmentDistance(a, b, polygon[j], polygon[i]) <= 1e-3f) {
-                return true
+            if (segMaxX >= eMinX[i] && segMinX <= eMaxX[i] && segMaxY >= eMinY[i] && segMinY <= eMaxY[i]) {
+                if (segmentsIntersectFast(a, b, polygon[j], polygon[i])) {
+                    return true
+                }
             }
             j = i
         }
         return false
     }
+
+    private fun segmentsIntersectFast(p1: Point2D, p2: Point2D, p3: Point2D, p4: Point2D): Boolean {
+        val d1 = cross(p3, p4, p1)
+        val d2 = cross(p3, p4, p2)
+        val d3 = cross(p1, p2, p3)
+        val d4 = cross(p1, p2, p4)
+        if (((d1 > 0f && d2 < 0f) || (d1 < 0f && d2 > 0f)) &&
+            ((d3 > 0f && d4 < 0f) || (d3 < 0f && d4 > 0f))
+        ) {
+            return true
+        }
+        if (d1 == 0f && onSegment(p3, p4, p1)) return true
+        if (d2 == 0f && onSegment(p3, p4, p2)) return true
+        if (d3 == 0f && onSegment(p1, p2, p3)) return true
+        if (d4 == 0f && onSegment(p1, p2, p4)) return true
+        return false
+    }
+
+    private fun cross(a: Point2D, b: Point2D, c: Point2D): Float =
+        (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+
+    private fun onSegment(a: Point2D, b: Point2D, p: Point2D): Boolean =
+        p.x >= min(a.x, b.x) - 1e-4f && p.x <= max(a.x, b.x) + 1e-4f &&
+            p.y >= min(a.y, b.y) - 1e-4f && p.y <= max(a.y, b.y) + 1e-4f
 
     private fun rectMatchesPolygon(rect: Rect2D, polygon: List<Point2D>, polyBounds: Rect2D): Boolean {
         if (!rect.intersects(polyBounds)) return false

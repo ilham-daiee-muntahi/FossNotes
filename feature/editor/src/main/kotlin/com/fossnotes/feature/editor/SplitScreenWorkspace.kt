@@ -709,6 +709,8 @@ internal fun SplitScreenSecondaryCanvasPane(
                                     ) {
                                         viewModel.trySelectPdfWordAt(pageId, pageX, pageY, isSecondaryPane = true) {}
                                     }
+
+                                    override fun onEraserStrokeCompleted() = viewModel.onEraserGestureFinished()
                                 }
                             }
                         },
@@ -774,6 +776,8 @@ internal fun SplitScreenSecondaryCanvasPane(
                                 adaptiveStrokeWidth = state.settings.adaptiveStrokeWidth,
                                 swipeUpToAddPage = state.settings.addPageMode == AddPageMode.SWIPE_UP,
                                 showMiniMap = false,
+                                canvasInversionMode = state.settings.effectiveCanvasInversionMode(),
+                                pdfInversionMode = state.settings.effectivePdfInversionMode(),
                             )
                         },
                     )

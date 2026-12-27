@@ -211,4 +211,53 @@ class StrokeMaskEngineTest {
         val masks = StrokeMaskEngine.eraseWithCapsule(stroke, Point2D(150f, 50f), Point2D(200f, 50f), radius = 10f)
         assertThat(masks).isNull()
     }
+
+    @Test
+    fun isScribbleEraseGesture_detectsDiagonalAndQuickThreeReversalScratchOut() {
+        // 45-degree diagonal back-and-forth scribble
+        val diag45 = listOf(
+            Point2D(0f, 0f), Point2D(50f, 50f),
+            Point2D(8f, 22f), Point2D(58f, 72f),
+            Point2D(14f, 44f), Point2D(66f, 94f),
+            Point2D(22f, 64f), Point2D(72f, 112f),
+        )
+        // Quick 3-reversal horizontal scratch-out over a word
+        val quick3 = listOf(
+            Point2D(10f, 40f), Point2D(90f, 43f),
+            Point2D(14f, 48f), Point2D(88f, 52f),
+            Point2D(12f, 56f),
+        )
+        // Dense self-intersecting scribble loop over a small letter
+        val denseCross = listOf(
+            Point2D(20f, 20f), Point2D(70f, 50f), Point2D(22f, 52f),
+            Point2D(68f, 22f), Point2D(24f, 36f), Point2D(72f, 38f),
+            Point2D(20f, 48f), Point2D(66f, 24f),
+        )
+        assertThat(StrokeMaskEngine.isScribbleEraseGesture(diag45)).isTrue()
+        assertThat(StrokeMaskEngine.isScribbleEraseGesture(quick3)).isTrue()
+        assertThat(StrokeMaskEngine.isScribbleEraseGesture(denseCross)).isTrue()
+    }
+
+    @Test
+    fun scribbleHitsShape_detectsCrossedShapeAndIgnoresDistantShape() {
+        val nearRect = ShapeItem(
+            id = "near",
+            pageId = "p1",
+            layerId = "l1",
+            kind = ShapeKind.RECTANGLE,
+            startX = 40f,
+            startY = 40f,
+            endX = 140f,
+            endY = 120f,
+            strokeColorArgb = 0xFF000000.toInt(),
+        )
+        val farRect = nearRect.copy(id = "far", startX = 400f, startY = 400f, endX = 500f, endY = 500f)
+        val scribble = listOf(
+            Point2D(20f, 60f), Point2D(120f, 65f),
+            Point2D(25f, 75f), Point2D(125f, 80f),
+            Point2D(22f, 90f),
+        )
+        assertThat(StrokeMaskEngine.scribbleHitsShape(scribble, nearRect)).isTrue()
+        assertThat(StrokeMaskEngine.scribbleHitsShape(scribble, farRect)).isFalse()
+    }
 }

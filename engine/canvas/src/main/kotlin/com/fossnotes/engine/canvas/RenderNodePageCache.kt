@@ -49,8 +49,9 @@ class RenderNodePageCache(
         val cachedZoom: Float,
         val contentVersion: Long,
         val layerMask: Long,
-        val darkInvert: Boolean,
+        val inversionKey: Int,
         val pdfBitmapIdentity: Int,
+        val exclusionHash: Int,
     )
 
     private val lru = object : LinkedHashMap<String, CachedEntry>(16, 0.75f, true) {
@@ -76,6 +77,9 @@ class RenderNodePageCache(
         CanvasStrokeRenderer.create(BrushRegistry.textureBitmapStore())
     }
     private val bitmapFilterPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val pdfDarkInvertPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = PaperStylePainter.createPdfDarkInvertColorFilter()
+    }
     private val marginZonePaintLight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFEEF1F6.toInt()
         style = Paint.Style.FILL
@@ -130,12 +134,16 @@ class RenderNodePageCache(
         screenOffsetX: Float,
         screenOffsetY: Float,
         currentZoom: Float,
-        darkInvert: Boolean,
+        inversionPolicy: PageInversionPolicy = PageInversionPolicy.NONE,
         bypassRenderNodeCache: Boolean = false,
         audioSyncOffsets: Map<String, Long>? = null,
         audioPlayheadMs: Long = -1L,
         hiddenTextBoxTextId: String? = null,
         hiddenTableCell: Triple<String, Int, Int>? = null,
+        excludedStrokeIds: Set<String> = emptySet(),
+        excludedShapeIds: Set<String> = emptySet(),
+        excludedTextBoxIds: Set<String> = emptySet(),
+        excludedImageIds: Set<String> = emptySet(),
     ) {
         val (pageW, pageH) = page.resolvedSizeWithMargins()
         val safePdfBmp = pdfPageBitmap?.takeIf { !it.isRecycled }
@@ -160,12 +168,16 @@ class RenderNodePageCache(
                 pdfZoomTile = safeZoomTile,
                 visibleLayerIds = visibleLayerIds,
                 layerOrder = layerOrder,
-                darkInvert = darkInvert,
+                inversionPolicy = inversionPolicy,
                 audioSyncOffsets = audioSyncOffsets,
                 audioPlayheadMs = audioPlayheadMs,
                 canvasScale = currentZoom,
                 hiddenTextBoxTextId = hiddenTextBoxTextId,
                 hiddenTableCell = hiddenTableCell,
+                excludedStrokeIds = excludedStrokeIds,
+                excludedShapeIds = excludedShapeIds,
+                excludedTextBoxIds = excludedTextBoxIds,
+                excludedImageIds = excludedImageIds,
             )
             canvas.restore()
             return
@@ -174,14 +186,21 @@ class RenderNodePageCache(
         val bucket = quantizeZoom(currentZoom)
         val version = pageVersions[page.id] ?: 0L
         val pdfIdentity = if (safePdfBmp != null) System.identityHashCode(safePdfBmp) else 0
+        val invKey = inversionPolicy.cacheKey
+        val exclHash = if (excludedStrokeIds.isEmpty() && excludedShapeIds.isEmpty() && excludedTextBoxIds.isEmpty() && excludedImageIds.isEmpty()) {
+            0
+        } else {
+            ((excludedStrokeIds.hashCode() * 31 + excludedShapeIds.hashCode()) * 31 + excludedTextBoxIds.hashCode()) * 31 + excludedImageIds.hashCode()
+        }
         var entry = lru[page.id]
 
         val needsRecord = entry == null ||
             !entry.node.hasDisplayList() ||
             entry.contentVersion != version ||
             entry.layerMask != layerVisibilityMask ||
-            entry.darkInvert != darkInvert ||
+            entry.inversionKey != invKey ||
             entry.pdfBitmapIdentity != pdfIdentity ||
+            entry.exclusionHash != exclHash ||
             entry.cachedZoom != bucket
 
         if (needsRecord) {
@@ -204,8 +223,12 @@ class RenderNodePageCache(
                     pdfZoomTile = null,
                     visibleLayerIds = visibleLayerIds,
                     layerOrder = layerOrder,
-                    darkInvert = darkInvert,
+                    inversionPolicy = inversionPolicy,
                     canvasScale = bucket,
+                    excludedStrokeIds = excludedStrokeIds,
+                    excludedShapeIds = excludedShapeIds,
+                    excludedTextBoxIds = excludedTextBoxIds,
+                    excludedImageIds = excludedImageIds,
                 )
             } finally {
                 node.endRecording()
@@ -215,8 +238,9 @@ class RenderNodePageCache(
                 cachedZoom = bucket,
                 contentVersion = version,
                 layerMask = layerVisibilityMask,
-                darkInvert = darkInvert,
+                inversionKey = invKey,
                 pdfBitmapIdentity = pdfIdentity,
+                exclusionHash = exclHash,
             )
             lru[page.id] = entry
         }
@@ -246,11 +270,15 @@ class RenderNodePageCache(
         currentZoom: Float,
         visibleWorldRect: com.fossnotes.core.model.Rect2D,
         isVerticalScroll: Boolean,
-        darkInvert: Boolean,
+        inversionPolicy: PageInversionPolicy = PageInversionPolicy.NONE,
         audioSyncOffsets: Map<String, Long>? = null,
         audioPlayheadMs: Long = -1L,
         hiddenTextBoxTextId: String? = null,
         hiddenTableCell: Triple<String, Int, Int>? = null,
+        excludedStrokeIds: Set<String> = emptySet(),
+        excludedShapeIds: Set<String> = emptySet(),
+        excludedTextBoxIds: Set<String> = emptySet(),
+        excludedImageIds: Set<String> = emptySet(),
     ) {
         val (pageW, _) = page.resolvedSizeWithMargins()
         val cullRect = visibleWorldRect.expanded(240f)
@@ -269,13 +297,13 @@ class RenderNodePageCache(
                 worldRight = pageW,
                 worldBottom = stripBottom,
                 theme = page.paperTheme,
-                darkInvert = darkInvert,
+                darkInvert = inversionPolicy.invertPaperBg,
                 zoom = currentZoom,
                 isVerticalScroll = true,
                 verticalPageWidth = pageW,
             )
             val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (darkInvert) 0x554A5568 else 0x33000000
+                color = if (inversionPolicy.isDarkBackground) 0x554A5568 else 0x33000000
                 style = Paint.Style.STROKE
                 strokeWidth = (1.5f / currentZoom.coerceAtLeast(0.1f)).coerceIn(1f, 3f)
             }
@@ -292,7 +320,7 @@ class RenderNodePageCache(
                 worldRight = cullRect.right,
                 worldBottom = cullRect.bottom,
                 theme = page.paperTheme,
-                darkInvert = darkInvert,
+                darkInvert = inversionPolicy.invertPaperBg,
                 zoom = currentZoom,
                 isVerticalScroll = false,
             )
@@ -302,9 +330,12 @@ class RenderNodePageCache(
             canvas = canvas,
             elements = richElements,
             visibleLayerIds = visibleLayerIds,
-            darkInvert = darkInvert,
+            darkInvert = inversionPolicy.invertRichContent,
             hiddenTextBoxTextId = hiddenTextBoxTextId,
             hiddenTableCell = hiddenTableCell,
+            excludedShapeIds = excludedShapeIds,
+            excludedTextBoxIds = excludedTextBoxIds,
+            excludedImageIds = excludedImageIds,
         )
 
         val visibleStrokes = if (strokes.size > 40) {
@@ -317,10 +348,11 @@ class RenderNodePageCache(
             strokes = visibleStrokes,
             visibleLayerIds = visibleLayerIds,
             layerOrder = layerOrder,
-            darkInvert = darkInvert,
+            invertExistingInk = inversionPolicy.invertExistingInk,
             audioSyncOffsets = audioSyncOffsets,
             audioPlayheadMs = audioPlayheadMs,
             canvasScale = currentZoom,
+            excludedStrokeIds = excludedStrokeIds,
         )
         canvas.restore()
     }
@@ -336,7 +368,7 @@ class RenderNodePageCache(
         pdfZoomTile: PdfZoomTile? = null,
         visibleLayerIds: Set<String>,
         layerOrder: List<String>,
-        darkInvert: Boolean,
+        inversionPolicy: PageInversionPolicy = PageInversionPolicy.NONE,
         withBackground: Boolean = true,
         withElements: Boolean = true,
         audioSyncOffsets: Map<String, Long>? = null,
@@ -344,23 +376,28 @@ class RenderNodePageCache(
         canvasScale: Float = 1f,
         hiddenTextBoxTextId: String? = null,
         hiddenTableCell: Triple<String, Int, Int>? = null,
+        excludedStrokeIds: Set<String> = emptySet(),
+        excludedShapeIds: Set<String> = emptySet(),
+        excludedTextBoxIds: Set<String> = emptySet(),
+        excludedImageIds: Set<String> = emptySet(),
     ) {
         if (withBackground) {
             val (baseW, baseH) = page.resolvedSize()
             if (page.hasExtendedMargins()) {
                 // Distinct softly-tinted extended margin canvas surrounding the inner page
-                canvas.drawRect(0f, 0f, pageW, pageH, if (darkInvert) marginZonePaintDark else marginZonePaintLight)
+                canvas.drawRect(0f, 0f, pageW, pageH, if (inversionPolicy.isDarkBackground) marginZonePaintDark else marginZonePaintLight)
                 canvas.save()
                 canvas.translate(page.marginLeftPx, page.marginTopPx)
                 canvas.clipRect(0f, 0f, baseW, baseH)
-                PaperStylePainter.drawPaperBackground(canvas, baseW, baseH, page.paperTheme, darkInvert)
+                PaperStylePainter.drawPaperBackground(canvas, baseW, baseH, page.paperTheme, inversionPolicy.invertPaperBg)
                 canvas.restore()
             } else {
-                PaperStylePainter.drawPaperBackground(canvas, pageW, pageH, page.paperTheme, darkInvert)
+                PaperStylePainter.drawPaperBackground(canvas, pageW, pageH, page.paperTheme, inversionPolicy.invertPaperBg)
             }
 
             val safeTile = pdfZoomTile?.takeIf { !it.bitmap.isRecycled && it.pdfPageIndex == page.pdfPageIndex }
             if ((pdfPageBitmap != null && !pdfPageBitmap.isRecycled) || safeTile != null) {
+                val pdfPaint = if (inversionPolicy.invertPdfBg) pdfDarkInvertPaint else bitmapFilterPaint
                 val cx = page.marginLeftPx + baseW * 0.5f
                 val cy = page.marginTopPx + baseH * 0.5f
                 val rot = page.rotation
@@ -372,7 +409,7 @@ class RenderNodePageCache(
                             page.marginLeftPx + baseW,
                             page.marginTopPx + baseH,
                         )
-                        canvas.drawBitmap(pdfPageBitmap, null, dest, bitmapFilterPaint)
+                        canvas.drawBitmap(pdfPageBitmap, null, dest, pdfPaint)
                     }
                     if (safeTile != null) {
                         val tileDest = RectF(
@@ -381,7 +418,7 @@ class RenderNodePageCache(
                             page.marginLeftPx + safeTile.normRight * baseW,
                             page.marginTopPx + safeTile.normBottom * baseH,
                         )
-                        canvas.drawBitmap(safeTile.bitmap, null, tileDest, bitmapFilterPaint)
+                        canvas.drawBitmap(safeTile.bitmap, null, tileDest, pdfPaint)
                     }
                 } else {
                     val (unrotW, unrotH) = page.paperSpec.resolvedSize(page.orientation, PageRotation.DEG_0)
@@ -390,7 +427,7 @@ class RenderNodePageCache(
                     canvas.rotate(rot.degrees.toFloat())
                     if (pdfPageBitmap != null && !pdfPageBitmap.isRecycled) {
                         val dest = RectF(-unrotW * 0.5f, -unrotH * 0.5f, unrotW * 0.5f, unrotH * 0.5f)
-                        canvas.drawBitmap(pdfPageBitmap, null, dest, bitmapFilterPaint)
+                        canvas.drawBitmap(pdfPageBitmap, null, dest, pdfPaint)
                     }
                     if (safeTile != null) {
                         val tileDest = RectF(
@@ -399,7 +436,7 @@ class RenderNodePageCache(
                             -unrotW * 0.5f + safeTile.normRight * unrotW,
                             -unrotH * 0.5f + safeTile.normBottom * unrotH,
                         )
-                        canvas.drawBitmap(safeTile.bitmap, null, tileDest, bitmapFilterPaint)
+                        canvas.drawBitmap(safeTile.bitmap, null, tileDest, pdfPaint)
                     }
                     canvas.restore()
                 }
@@ -410,7 +447,7 @@ class RenderNodePageCache(
                     page.marginTopPx,
                     page.marginLeftPx + baseW,
                     page.marginTopPx + baseH,
-                    if (darkInvert) marginGuidePaintDark else marginGuidePaintLight,
+                    if (inversionPolicy.isDarkBackground) marginGuidePaintDark else marginGuidePaintLight,
                 )
             }
         }
@@ -421,19 +458,23 @@ class RenderNodePageCache(
             canvas = canvas,
             elements = richElements,
             visibleLayerIds = visibleLayerIds,
-            darkInvert = darkInvert,
+            darkInvert = inversionPolicy.invertRichContent,
             hiddenTextBoxTextId = hiddenTextBoxTextId,
             hiddenTableCell = hiddenTableCell,
+            excludedShapeIds = excludedShapeIds,
+            excludedTextBoxIds = excludedTextBoxIds,
+            excludedImageIds = excludedImageIds,
         )
         drawStrokesList(
             canvas = canvas,
             strokes = strokes,
             visibleLayerIds = visibleLayerIds,
             layerOrder = layerOrder,
-            darkInvert = darkInvert,
+            invertExistingInk = inversionPolicy.invertExistingInk,
             audioSyncOffsets = audioSyncOffsets,
             audioPlayheadMs = audioPlayheadMs,
             canvasScale = canvasScale,
+            excludedStrokeIds = excludedStrokeIds,
         )
     }
 
@@ -442,16 +483,20 @@ class RenderNodePageCache(
         strokes: List<RawStrokeData>,
         visibleLayerIds: Set<String> = emptySet(),
         layerOrder: List<String> = emptyList(),
-        darkInvert: Boolean = false,
+        invertExistingInk: Boolean = false,
         audioSyncOffsets: Map<String, Long>? = null,
         audioPlayheadMs: Long = -1L,
         canvasScale: Float = 1f,
+        excludedStrokeIds: Set<String> = emptySet(),
     ) {
         val orderMap = HashMap<String, Int>(layerOrder.size)
         layerOrder.forEachIndexed { idx, id -> orderMap[id] = idx }
 
         val grouped = strokes
-            .filter { visibleLayerIds.isEmpty() || it.layerId.isEmpty() || it.layerId in visibleLayerIds }
+            .filter {
+                it.id !in excludedStrokeIds &&
+                    (visibleLayerIds.isEmpty() || it.layerId.isEmpty() || it.layerId in visibleLayerIds)
+            }
             .sortedWith(compareBy({ orderMap[it.layerId] ?: Int.MAX_VALUE }, { it.creationTimeMs }))
 
         val localMatrix = Matrix()
@@ -460,7 +505,10 @@ class RenderNodePageCache(
         val syncActive = audioSyncOffsets != null && audioSyncOffsets.isNotEmpty() && audioPlayheadMs >= 0L
 
         for (raw in grouped) {
-            var effectiveColor = if (darkInvert) {
+            // Only invert pre-existing strokes authored on light backgrounds; strokes drawn while dark-inverted
+            // keep the exact color selected in the toolbar.
+            val shouldInvertStroke = invertExistingInk && !raw.isDrawnOnDark()
+            var effectiveColor = if (shouldInvertStroke) {
                 PaperStylePainter.invertColorPreservingHue(raw.brushColorArgb)
             } else {
                 raw.brushColorArgb

@@ -2,12 +2,43 @@ package com.fossnotes.engine.canvas
 
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import androidx.core.graphics.ColorUtils
+import com.fossnotes.core.model.CanvasInversionMode
+import com.fossnotes.core.model.PageModel
 import com.fossnotes.core.model.PaperStyle
 import com.fossnotes.core.model.PaperTheme
+import com.fossnotes.core.model.PdfInversionMode
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
-/** Clean-room vector painter for notebook paper styles + HSL dark-mode color inversion. */
+/**
+ * Separated per-page inversion policy so canvas paper, PDF pages/tiles, pre-existing strokes,
+ * and rich elements can be inverted independently without corrupting active pen colors.
+ */
+data class PageInversionPolicy(
+    val invertPaperBg: Boolean = false,
+    val invertPdfBg: Boolean = false,
+    val invertExistingInk: Boolean = false,
+    val invertRichContent: Boolean = false,
+) {
+    val isDarkBackground: Boolean get() = invertPaperBg || invertPdfBg
+
+    val cacheKey: Int
+        get() = (if (invertPaperBg) 1 else 0) or
+            (if (invertPdfBg) 2 else 0) or
+            (if (invertExistingInk) 4 else 0) or
+            (if (invertRichContent) 8 else 0)
+
+    companion object {
+        val NONE = PageInversionPolicy()
+    }
+}
+
+/** Clean-room vector painter for notebook paper styles + chroma-safe dark-mode color & PDF inversion. */
 object PaperStylePainter {
 
     fun shouldInvertForDarkMode(paperBgColorArgb: Int, darkInversionEnabled: Boolean): Boolean {
@@ -17,13 +48,104 @@ object PaperStylePainter {
         return hsl[2] >= 0.5f
     }
 
+    /**
+     * Resolves independent inversion flags for a notebook or PDF page based on the user's
+     * [CanvasInversionMode] and [PdfInversionMode].
+     */
+    fun resolvePageInversion(
+        page: PageModel,
+        canvasMode: CanvasInversionMode,
+        pdfMode: PdfInversionMode,
+    ): PageInversionPolicy {
+        val isLightPaper = shouldInvertForDarkMode(page.paperTheme.backgroundColorArgb, true)
+        if (page.pdfPageIndex >= 0) {
+            val effectivePdf = when (pdfMode) {
+                PdfInversionMode.FOLLOW_CANVAS -> when (canvasMode) {
+                    CanvasInversionMode.OFF -> PdfInversionMode.OFF
+                    CanvasInversionMode.BACKGROUND_ONLY -> PdfInversionMode.BACKGROUND_ONLY
+                    CanvasInversionMode.FULL_SMART -> PdfInversionMode.BACKGROUND_AND_ANNOTATIONS
+                }
+                else -> pdfMode
+            }
+            return when (effectivePdf) {
+                PdfInversionMode.OFF, PdfInversionMode.FOLLOW_CANVAS -> PageInversionPolicy.NONE
+                PdfInversionMode.BACKGROUND_ONLY -> PageInversionPolicy(
+                    invertPaperBg = isLightPaper,
+                    invertPdfBg = true,
+                    invertExistingInk = false,
+                    invertRichContent = false,
+                )
+                PdfInversionMode.BACKGROUND_AND_ANNOTATIONS -> PageInversionPolicy(
+                    invertPaperBg = isLightPaper,
+                    invertPdfBg = true,
+                    invertExistingInk = true,
+                    invertRichContent = true,
+                )
+            }
+        }
+
+        return when (canvasMode) {
+            CanvasInversionMode.OFF -> PageInversionPolicy.NONE
+            CanvasInversionMode.BACKGROUND_ONLY -> PageInversionPolicy(
+                invertPaperBg = isLightPaper,
+                invertPdfBg = false,
+                invertExistingInk = false,
+                invertRichContent = false,
+            )
+            CanvasInversionMode.FULL_SMART -> PageInversionPolicy(
+                invertPaperBg = isLightPaper,
+                invertPdfBg = false,
+                invertExistingInk = isLightPaper,
+                invertRichContent = isLightPaper,
+            )
+        }
+    }
+
+    /**
+     * Inverts perceived lightness while preserving RGB chroma and hue.
+     * Critically prevents near-white or neutral colors (whose HSL saturation explodes near L=1)
+     * from turning green or tinted when lightness is inverted.
+     */
     fun invertColorPreservingHue(colorArgb: Int): Int {
+        val alpha = Color.alpha(colorArgb)
+        val r = Color.red(colorArgb) / 255f
+        val g = Color.green(colorArgb) / 255f
+        val b = Color.blue(colorArgb) / 255f
+        val chroma = max(r, max(g, b)) - min(r, min(g, b))
+
         val hsl = FloatArray(3)
         ColorUtils.colorToHSL(colorArgb, hsl)
-        hsl[2] = (1f - hsl[2]).coerceIn(0.08f, 0.94f)
-        val alpha = Color.alpha(colorArgb)
+        val newL = (1f - hsl[2]).coerceIn(0.08f, 0.94f)
+
+        if (chroma < 0.06f) {
+            // Pure neutral / near-white / near-black: keep completely achromatic (S = 0)
+            hsl[1] = 0f
+        } else {
+            // Preserve RGB chroma across the lightness flip so pale tints never over-saturate
+            val maxPossibleChroma = (1f - abs(2f * newL - 1f)).coerceAtLeast(0.001f)
+            hsl[1] = (chroma / maxPossibleChroma).coerceIn(0f, hsl[1])
+        }
+        hsl[2] = newL
         val rgb = ColorUtils.HSLToColor(hsl)
         return Color.argb(alpha, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+    }
+
+    /**
+     * GPU-accelerated hue-preserving luminance-inversion filter for PDF pages and zoomed PDF tiles.
+     * Maps pure white (#FFFFFF) -> sleek dark slate (#161616) and black text (#000000) -> crisp
+     * off-white (#ECECEC) while preserving reds, blues, greens, and diagram hues.
+     */
+    fun createPdfDarkInvertColorFilter(): ColorMatrixColorFilter {
+        // out_c = 22 + 0.84 * (255 + c - (2/3)*(R + G + B)) = 236.2 + 0.28*c - 0.56*other1 - 0.56*other2
+        val matrix = ColorMatrix(
+            floatArrayOf(
+                0.28f, -0.56f, -0.56f, 0f, 236.2f,
+                -0.56f, 0.28f, -0.56f, 0f, 236.2f,
+                -0.56f, -0.56f, 0.28f, 0f, 236.2f,
+                0f, 0f, 0f, 1f, 0f,
+            ),
+        )
+        return ColorMatrixColorFilter(matrix)
     }
 
     fun drawPaperBackground(

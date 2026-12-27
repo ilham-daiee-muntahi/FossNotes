@@ -68,4 +68,45 @@ class ShapeRecognizerTest {
         assertThat(snapped.first().y).isWithin(0.01f).of(100f)
         assertThat(snapped.last().y).isWithin(0.01f).of(100f)
     }
+
+    @Test
+    fun recognize_detectsCleanTriangle() {
+        val pts = buildList {
+            for (i in 0..8) add(Point2D(200f - i * 15f, 100f + i * 25f))
+            for (i in 1..10) add(Point2D(80f + i * 24f, 300f))
+            for (i in 1..8) add(Point2D(320f - i * 15f, 300f - i * 25f))
+        }
+        val result = ShapeRecognizer.recognize(pts)
+        assertThat(result).isNotNull()
+        assertThat(result!!.kind).isEqualTo(ShapeKind.TRIANGLE)
+    }
+
+    @Test
+    fun recognize_rejectsNormalHandwrittenLettersWithoutFalseSnapping() {
+        // Small handwritten letter 'o' (~32px tall) should never snap to ellipse/triangle/rectangle
+        val smallO = (0..24).map { i ->
+            val a = Math.toRadians(i * 15.0)
+            Point2D(100f + 16f * cos(a).toFloat(), 100f + 18f * sin(a).toFloat())
+        }
+        assertThat(ShapeRecognizer.recognize(smallO)).isNull()
+
+        // Handwritten letter 'a' / curved loop with a descending tail (historically snapped to triangle)
+        val letterA = listOf(
+            Point2D(140f, 110f), Point2D(120f, 105f), Point2D(102f, 120f),
+            Point2D(100f, 145f), Point2D(118f, 155f), Point2D(140f, 138f),
+            Point2D(144f, 115f), Point2D(144f, 156f), Point2D(156f, 160f),
+        )
+        assertThat(ShapeRecognizer.recognize(letterA)).isNull()
+
+        // Handwritten capital 'A'-like chevron without closed straight bottom bar
+        val openChevron = listOf(
+            Point2D(100f, 200f), Point2D(125f, 150f), Point2D(150f, 105f),
+            Point2D(175f, 150f), Point2D(198f, 198f), Point2D(180f, 170f),
+        )
+        assertThat(ShapeRecognizer.recognize(openChevron)).isNull()
+
+        // Short vertical stem like letter 'l' or '1' (< 80px)
+        val shortStem = (0..8).map { i -> Point2D(50f, 100f + i * 6f) }
+        assertThat(ShapeRecognizer.recognize(shortStem)).isNull()
+    }
 }

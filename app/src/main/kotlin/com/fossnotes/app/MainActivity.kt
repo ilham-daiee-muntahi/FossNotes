@@ -7,10 +7,14 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -20,12 +24,15 @@ import com.fossnotes.core.database.EditorPreferences
 import com.fossnotes.core.database.EditorSettings
 import com.fossnotes.core.designsystem.FossNotesTheme
 import com.fossnotes.core.model.AppDisplayTheme
+import com.fossnotes.core.model.DebugTraceLogger
 import com.fossnotes.core.sync.GoogleDriveOAuthManager
 import com.fossnotes.feature.editor.EditorScreen
 import com.fossnotes.feature.library.BookshelfScreen
 import com.fossnotes.feature.library.DashboardScreen
 import com.fossnotes.feature.library.SettingsScreen
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -37,29 +44,53 @@ class MainActivity : FragmentActivity() {
     @Inject
     lateinit var googleDriveOAuthManager: GoogleDriveOAuthManager
 
+    @Inject
+    lateinit var sharedImportHandler: SharedImportHandler
+
+    private val pendingOpenNoteId = MutableStateFlow<String?>(null)
+
+    private fun handleIncomingIntent(incoming: Intent?) {
+        if (incoming == null) return
+        val dataUri = incoming.data
+        if (dataUri != null && dataUri.scheme == "com.fossnotes.app") {
+            googleDriveOAuthManager.handleRedirectUri(dataUri)
+            return
+        }
+        if (sharedImportHandler.isImportableIntent(incoming)) {
+            val copy = Intent(incoming)
+            incoming.action = null
+            lifecycleScope.launch {
+                val noteId = sharedImportHandler.importFromIntent(copy)
+                if (!noteId.isNullOrBlank()) {
+                    pendingOpenNoteId.value = noteId
+                }
+            }
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        intent.data?.let { uri ->
-            googleDriveOAuthManager.handleRedirectUri(uri)
-        }
+        handleIncomingIntent(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        intent?.data?.let { uri ->
-            googleDriveOAuthManager.handleRedirectUri(uri)
-        }
+        handleIncomingIntent(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         setContent {
             val settings by editorPreferences.settingsFlow.collectAsState(initial = EditorSettings())
+            val pendingNoteId by pendingOpenNoteId.collectAsState()
             val darkTheme = when (settings.displayTheme) {
                 AppDisplayTheme.SYSTEM -> isSystemInDarkTheme()
                 AppDisplayTheme.LIGHT -> false
                 AppDisplayTheme.DARK -> true
+            }
+            LaunchedEffect(settings.debugOverlayEnabled) {
+                DebugTraceLogger.enabled = settings.debugOverlayEnabled
             }
             LaunchedEffect(darkTheme) {
                 val barStyle = if (darkTheme) {
@@ -71,32 +102,49 @@ class MainActivity : FragmentActivity() {
             }
             FossNotesTheme(darkTheme = darkTheme, languageTag = settings.appLanguageTag) {
                 val navController = rememberNavController()
-                NavHost(navController = navController, startDestination = "library") {
-                    composable("library") {
-                        BookshelfScreen(
-                            onFossNotes = { noteId -> navController.navigate("editor/$noteId") },
-                            onOpenSettings = { navController.navigate("settings") },
-                            onOpenDashboard = { navController.navigate("dashboard") },
-                        )
+                LaunchedEffect(pendingNoteId) {
+                    val targetId = pendingNoteId ?: return@LaunchedEffect
+                    pendingOpenNoteId.value = null
+                    navController.navigate("editor/$targetId")
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    NavHost(navController = navController, startDestination = "library") {
+                        composable("library") {
+                            BookshelfScreen(
+                                onFossNotes = { noteId -> navController.navigate("editor/$noteId") },
+                                onOpenSettings = { navController.navigate("settings") },
+                                onOpenDashboard = { navController.navigate("dashboard") },
+                            )
+                        }
+                        composable("settings") {
+                            SettingsScreen(onBack = { navController.popBackStack() })
+                        }
+                        composable("dashboard") {
+                            DashboardScreen(
+                                onBack = { navController.popBackStack() },
+                                onOpenSettings = { navController.navigate("settings") },
+                            )
+                        }
+                        composable(
+                            route = "editor/{noteId}",
+                            arguments = listOf(navArgument("noteId") { type = NavType.StringType }),
+                        ) { backStackEntry ->
+                            val noteId = backStackEntry.arguments?.getString("noteId").orEmpty()
+                            EditorScreen(
+                                noteId = noteId,
+                                onBack = { navController.popBackStack() },
+                                onOpenSettings = { navController.navigate("settings") },
+                            )
+                        }
                     }
-                    composable("settings") {
-                        SettingsScreen(onBack = { navController.popBackStack() })
-                    }
-                    composable("dashboard") {
-                        DashboardScreen(
-                            onBack = { navController.popBackStack() },
-                            onOpenSettings = { navController.navigate("settings") },
-                        )
-                    }
-                    composable(
-                        route = "editor/{noteId}",
-                        arguments = listOf(navArgument("noteId") { type = NavType.StringType }),
-                    ) { backStackEntry ->
-                        val noteId = backStackEntry.arguments?.getString("noteId").orEmpty()
-                        EditorScreen(
-                            noteId = noteId,
-                            onBack = { navController.popBackStack() },
-                            onOpenSettings = { navController.navigate("settings") },
+
+                    if (settings.debugOverlayEnabled) {
+                        DebugTraceOverlay(
+                            onDisableOverlay = {
+                                lifecycleScope.launch {
+                                    editorPreferences.setDebugOverlayEnabled(false)
+                                }
+                            },
                         )
                     }
                 }

@@ -130,6 +130,8 @@ data class ToolPopoverCallbacks(
     val onSetLaserMode: (LaserMode) -> Unit = {},
     val onSetLaserColor: (Int) -> Unit = {},
     val onSetLaserFadeSeconds: (Float) -> Unit = {},
+    val onSelectQuickColor: (Int) -> Unit = onSelectColor,
+    val onToggleEraserAutoReturn: () -> Unit = {},
 )
 
 private val LaserNeonColors = listOf(
@@ -561,6 +563,11 @@ fun ToolSettingsPopover(
                         checked = settings.scribbleToErase,
                         onCheckedChange = { callbacks.onToggleScribbleToErase() },
                     )
+                    PopoverToggleRow(
+                        label = "Auto-Return to Last Tool",
+                        checked = settings.eraserAutoReturn,
+                        onCheckedChange = { callbacks.onToggleEraserAutoReturn() },
+                    )
                     HorizontalDivider(color = colors.popoverDivider)
                     Button(
                         onClick = callbacks.onClearCurrentPage,
@@ -917,13 +924,15 @@ private fun CalligraphyLivePreview(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ShapeCategoryGrid(
+internal fun ShapeCategoryGrid(
     title: String,
     shapes: List<ShapeKind>,
     activeKind: ShapeKind,
     onSelect: (ShapeKind) -> Unit,
+    tileSizeDp: Int = 46,
 ) {
     val colors = NoteinTheme.colors
+    val idleTileBg = if (colors.isDark) Color(0xFF1D1D21) else Color(0xFFF1F3F7)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(tr(title), fontSize = 11.sp, color = colors.textSecondary, fontWeight = FontWeight.Medium)
         FlowRow(
@@ -934,9 +943,9 @@ private fun ShapeCategoryGrid(
                 val selected = activeKind == kind
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
+                        .size(tileSizeDp.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) colors.drawerSelectedItemBg else Color(0xFF1D1D21))
+                        .background(if (selected) colors.drawerSelectedItemBg else idleTileBg)
                         .border(
                             width = if (selected) 1.5.dp else 1.dp,
                             color = if (selected) colors.accentBlue else colors.pillBorder,
@@ -945,7 +954,10 @@ private fun ShapeCategoryGrid(
                         .clickable { onSelect(kind) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Canvas(modifier = Modifier.size(28.dp)) {
+                    Canvas(
+                        modifier = Modifier.size((tileSizeDp - 18).coerceAtLeast(22).dp),
+                        contentDescription = tr(kind.displayName),
+                    ) {
                         drawShapeThumbnail(kind, if (selected) colors.accentBlue else colors.iconPrimary)
                     }
                 }
@@ -954,7 +966,7 @@ private fun ShapeCategoryGrid(
     }
 }
 
-private fun DrawScope.drawShapeThumbnail(kind: ShapeKind, tint: Color) {
+internal fun DrawScope.drawShapeThumbnail(kind: ShapeKind, tint: Color) {
     val w = size.width
     val h = size.height
     val stroke = Stroke(width = 2.4f, cap = StrokeCap.Round, join = StrokeJoin.Round)

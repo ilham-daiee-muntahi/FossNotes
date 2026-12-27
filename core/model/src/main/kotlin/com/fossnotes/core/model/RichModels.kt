@@ -342,6 +342,33 @@ enum class AppDisplayTheme(val displayName: String) {
 }
 
 @Serializable
+enum class CanvasInversionMode(val displayName: String) {
+    OFF("Off"),
+    BACKGROUND_ONLY("Background Only"),
+    FULL_SMART("Background + Existing Ink"),
+}
+
+@Serializable
+enum class PdfInversionMode(val displayName: String) {
+    FOLLOW_CANVAS("Follow Canvas"),
+    OFF("Off"),
+    BACKGROUND_ONLY("PDF Background Only"),
+    BACKGROUND_AND_ANNOTATIONS("PDF + Existing Ink"),
+}
+
+@Serializable
+enum class MiniMapPosition(val displayName: String) {
+    TOP_LEFT("Top Left"),
+    TOP("Top"),
+    TOP_RIGHT("Top Right"),
+    LEFT("Left"),
+    RIGHT("Right"),
+    BOTTOM_LEFT("Bottom Left"),
+    BOTTOM("Bottom"),
+    BOTTOM_RIGHT("Bottom Right"),
+}
+
+@Serializable
 enum class LibrarySortBy(val displayName: String, val shortLabel: String) {
     MODIFIED_DESC("Date Modified (Newest)", "Modified ↓"),
     MODIFIED_ASC("Date Modified (Oldest)", "Modified ↑"),

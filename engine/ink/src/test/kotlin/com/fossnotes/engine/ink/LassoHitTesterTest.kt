@@ -132,4 +132,39 @@ class LassoHitTesterTest {
         val miss = LassoHitTester.findTopmostStrokeAtPoint(listOf(bottom, top), Point2D(150f, 250f), hitRadius = 12f)
         assertThat(miss).isNull()
     }
+
+    @Test
+    fun simplifyLassoPolygon_compactsDenseLoopAndSelectsAccuratelyAcrossManyStrokes() {
+        // Dense 400-vertex square loop around [100..220, 100..220]
+        val denseLoop = buildList {
+            for (i in 0 until 100) add(Point2D(100f + i * 1.2f, 100f))
+            for (i in 0 until 100) add(Point2D(220f, 100f + i * 1.2f))
+            for (i in 0 until 100) add(Point2D(220f - i * 1.2f, 220f))
+            for (i in 0 until 100) add(Point2D(100f, 220f - i * 1.2f))
+        }
+        val simplified = LassoHitTester.simplifyLassoPolygon(denseLoop)
+        assertThat(simplified.size).isLessThan(160)
+        assertThat(simplified.size).isAtLeast(4)
+
+        val strokes = (0 until 500).map { i ->
+            val inside = i < 20
+            val baseX = if (inside) 130f + (i % 5) * 10f else 400f + (i % 20) * 15f
+            val baseY = if (inside) 130f + (i / 5) * 12f else 400f + (i / 20) * 15f
+            RawStrokeData(
+                id = "st_$i",
+                pageId = "p1",
+                layerId = "l1",
+                creationTimeMs = i.toLong(),
+                brushFamilyId = RawStrokeData.BRUSH_FOUNTAIN,
+                brushSize = 4f,
+                brushColorArgb = 0xFF000000.toInt(),
+                points = (0..12).map { j -> StrokeSamplePoint(baseX + j * 2f, baseY + j, j * 5L) },
+            )
+        }
+        val selected = LassoHitTester.findSelectedStrokeIds(strokes, denseLoop)
+        assertThat(selected).hasSize(20)
+        assertThat(selected).contains("st_0")
+        assertThat(selected).contains("st_19")
+        assertThat(selected).doesNotContain("st_20")
+    }
 }

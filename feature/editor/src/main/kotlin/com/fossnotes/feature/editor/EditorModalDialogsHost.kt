@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Visibility
@@ -113,6 +115,10 @@ internal fun EditorToolAndPageSheetsHost(
                         Text(tr("Erase Highlighter Only"), color = colors.textPrimary)
                         Switch(checked = state.settings.eraseHighlighterOnly, onCheckedChange = { viewModel.toggleEraseHighlighterOnly() })
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text(tr("Auto-Return to Last Tool"), color = colors.textPrimary)
+                        Switch(checked = state.settings.eraserAutoReturn, onCheckedChange = { viewModel.toggleEraserAutoReturn() })
+                    }
                     StrokeWidthSlider(
                         label = "Eraser Radius",
                         value = state.settings.eraserRadiusPx,
@@ -142,23 +148,67 @@ internal fun EditorToolAndPageSheetsHost(
         }
     }
 
-    // Shape Kind Picker Sheet
+    // Shape Kind Picker Sheet (Visual Shape Icons)
     if (ui.showShapePickerSheet) {
+        val lineShapes = remember {
+            listOf(ShapeKind.LINE, ShapeKind.ARROW, ShapeKind.DOUBLE_ARROW, ShapeKind.CURVED_LINE)
+        }
+        val flatShapes = remember {
+            listOf(
+                ShapeKind.ELLIPSE, ShapeKind.PLUS, ShapeKind.TRIANGLE, ShapeKind.RECTANGLE,
+                ShapeKind.DIAMOND, ShapeKind.PENTAGON, ShapeKind.TRAPEZOID, ShapeKind.CLOUD,
+                ShapeKind.STAR, ShapeKind.HEART,
+            )
+        }
+        val solid3DShapes = remember {
+            listOf(
+                ShapeKind.CUBE_3D, ShapeKind.CYLINDER_3D, ShapeKind.CONE_3D,
+                ShapeKind.HEMISPHERE_TOP_3D, ShapeKind.HEMISPHERE_BOTTOM_3D,
+            )
+        }
         ModalBottomSheet(
             onDismissRequest = { ui.showShapePickerSheet = false },
             containerColor = colors.surfacePopover,
         ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Text(tr("Select Shape"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ShapeKind.entries.forEach { kind ->
-                        FilterChip(
-                            selected = state.activeShapeKind == kind,
-                            onClick = { viewModel.selectShapeKind(kind); ui.showShapePickerSheet = false },
-                            label = { Text(tr(kind.displayName)) },
-                        )
-                    }
-                }
+                ShapeCategoryGrid(
+                    title = "Lines & Arrows",
+                    shapes = lineShapes,
+                    activeKind = state.activeShapeKind,
+                    tileSizeDp = 52,
+                    onSelect = { kind ->
+                        viewModel.selectShapeKind(kind)
+                        ui.showShapePickerSheet = false
+                    },
+                )
+                ShapeCategoryGrid(
+                    title = "2D Shapes",
+                    shapes = flatShapes,
+                    activeKind = state.activeShapeKind,
+                    tileSizeDp = 52,
+                    onSelect = { kind ->
+                        viewModel.selectShapeKind(kind)
+                        ui.showShapePickerSheet = false
+                    },
+                )
+                ShapeCategoryGrid(
+                    title = "3D Solids",
+                    shapes = solid3DShapes,
+                    activeKind = state.activeShapeKind,
+                    tileSizeDp = 52,
+                    onSelect = { kind ->
+                        viewModel.selectShapeKind(kind)
+                        ui.showShapePickerSheet = false
+                    },
+                )
+                Spacer(Modifier.height(12.dp))
             }
         }
     }
@@ -430,8 +480,7 @@ internal fun EditorInsertAndUtilityDialogsHost(
         StorageAccessRationaleDialog(
             onDismiss = {
                 ui.showStorageRationale = false
-                // Tapping "Not now" opens the system photo picker directly (requires no storage permission)
-                launchers.launchImagePicker()
+                ui.longPressAnchor = null
             },
             onContinue = {
                 ui.showStorageRationale = false

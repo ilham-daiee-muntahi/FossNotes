@@ -168,6 +168,7 @@ private val DarkColors = darkColorScheme(
 object InkColorPalette {
     val STANDARD = listOf(
         0xFF1A1C1E.toInt(),
+        0xFFFFFFFF.toInt(),
         0xFF4C6EF5.toInt(),
         0xFF1565C0.toInt(),
         0xFFD93829.toInt(),
