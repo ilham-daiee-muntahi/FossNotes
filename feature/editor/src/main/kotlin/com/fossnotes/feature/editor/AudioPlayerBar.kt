@@ -377,20 +377,27 @@ fun FloatingAudioPlayerBar(
 }
 
 /**
- * Draggable Recording Capsule shown while recording voice notes with live stroke-sync elapsed timer.
+ * Draggable Recording Pill Bar supporting both Ready (idle) and Active Recording states.
+ * Pressing the toolbar Record button opens this floating pill first; recording begins only
+ * when the user presses the Record button inside the pill.
  */
 @Composable
 fun FloatingAudioRecordingBar(
+    isRecording: Boolean,
     elapsedMs: Long,
+    onStartRecording: () -> Unit,
     onStop: () -> Unit,
+    onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = NoteinTheme.colors
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
 
     Surface(
         shape = RoundedCornerShape(24.dp),
-        color = Color(0xFFB71C1C),
+        color = if (isRecording) Color(0xFFB71C1C) else colors.surfacePopover.copy(alpha = 0.97f),
+        border = if (isRecording) null else BorderStroke(1.dp, colors.pillBorder),
         shadowElevation = 10.dp,
         modifier = modifier
             .offset { IntOffset(dragOffsetX.roundToInt(), dragOffsetY.roundToInt()) }
@@ -403,39 +410,88 @@ fun FloatingAudioRecordingBar(
             },
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFFFF8A80)),
+            Icon(
+                imageVector = Icons.Default.DragIndicator,
+                contentDescription = "Drag recording bar",
+                tint = if (isRecording) Color.White.copy(alpha = 0.7f) else colors.textMuted,
+                modifier = Modifier.size(16.dp),
             )
-            Column {
-                Text(
-                    text = tr("Recording · Syncing Ink"),
+            if (isRecording) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFFF8A80)),
+                )
+                Column {
+                    Text(
+                        text = tr("Recording · Syncing Ink"),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = formatAudioTime(elapsedMs),
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 11.sp,
+                    )
+                }
+                Spacer(Modifier.width(2.dp))
+                Surface(
+                    shape = CircleShape,
                     color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = formatAudioTime(elapsedMs),
-                    color = Color.White.copy(alpha = 0.85f),
-                    fontSize = 11.sp,
-                )
-            }
-            Spacer(Modifier.width(4.dp))
-            Surface(
-                shape = CircleShape,
-                color = Color.White,
-                modifier = Modifier
-                    .size(32.dp)
-                    .clickable(onClick = onStop),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Stop, contentDescription = "Stop recording", tint = Color(0xFFB71C1C), modifier = Modifier.size(18.dp))
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clickable(onClick = onStop),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Stop, contentDescription = "Stop recording", tint = Color(0xFFB71C1C), modifier = Modifier.size(18.dp))
+                    }
+                }
+            } else {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFFD32F2F),
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clickable(onClick = onStartRecording),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(Color.White),
+                        )
+                    }
+                }
+                Column {
+                    Text(
+                        text = tr("Tap to Record"),
+                        color = colors.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "00:00 · ${tr("Syncs with Ink")}",
+                        color = colors.textSecondary,
+                        fontSize = 10.5.sp,
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close recorder bar",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
                 }
             }
         }

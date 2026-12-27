@@ -53,6 +53,7 @@ import com.fossnotes.core.model.Rect2D
 import com.fossnotes.core.model.ShapeItem
 import com.fossnotes.core.model.ShapeKind
 import com.fossnotes.core.model.StrokeLineStyle
+import com.fossnotes.core.model.StylusButtonAction
 import com.fossnotes.core.model.TableItem
 import com.fossnotes.core.model.TextBoxItem
 import com.fossnotes.core.model.ToolKind
@@ -742,6 +743,10 @@ class EditorViewModel @Inject constructor(
 
     fun updateActivePresetColor(colorArgb: Int) {
         val st = _uiState.value
+        if (st.activeTool == ToolKind.STUDY_TAPE) {
+            setStudyTapeColor(colorArgb)
+            return
+        }
         val preset = st.activePreset ?: return
         val idx = preset.colors.indexOf(colorArgb)
         val updated = if (idx >= 0) {
@@ -756,6 +761,114 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) { repository.savePenPreset(updated) }
     }
 
+    fun setStudyTapeColor(colorArgb: Int) {
+        DebugTraceLogger.log("Editor", "setStudyTapeColor", "color=#%08X".format(colorArgb))
+        _uiState.update { cur ->
+            cur.copy(settings = cur.settings.copy(studyTapeColorArgb = colorArgb))
+        }
+        viewModelScope.launch { preferences.setStudyTapeColor(colorArgb) }
+    }
+
+    fun updateQuickColorSlot(
+        isHighlighter: Boolean,
+        slotIndex: Int,
+        colorArgb: Int,
+        currentSlots: List<Int>,
+    ) {
+        val slots = currentSlots.take(4).toMutableList()
+        while (slots.size < 4) {
+            slots.add(if (isHighlighter) 0x66FFEB3B else 0xFF000000.toInt())
+        }
+        val safeIdx = slotIndex.coerceIn(0, 3)
+        slots[safeIdx] = colorArgb
+        DebugTraceLogger.log("Editor", "updateQuickColorSlot", "hl=$isHighlighter idx=$safeIdx color=#%08X".format(colorArgb))
+        _uiState.update { cur ->
+            val nextSettings = if (isHighlighter) {
+                cur.settings.copy(quickHighlighterColors = slots)
+            } else {
+                cur.settings.copy(quickPenColors = slots)
+            }
+            cur.copy(settings = nextSettings)
+        }
+        viewModelScope.launch {
+            if (isHighlighter) {
+                preferences.setQuickHighlighterColors(slots)
+            } else {
+                preferences.setQuickPenColors(slots)
+            }
+        }
+        selectQuickColor(colorArgb)
+    }
+
+    fun resetQuickColors(isHighlighter: Boolean) {
+        _uiState.update { cur ->
+            val nextSettings = if (isHighlighter) {
+                cur.settings.copy(quickHighlighterColors = emptyList())
+            } else {
+                cur.settings.copy(quickPenColors = emptyList())
+            }
+            cur.copy(settings = nextSettings, statusMessage = "Quick colors reset to defaults")
+        }
+        viewModelScope.launch {
+            if (isHighlighter) {
+                preferences.setQuickHighlighterColors(emptyList())
+            } else {
+                preferences.setQuickPenColors(emptyList())
+            }
+        }
+    }
+
+    fun setAiConfig(baseUrl: String, apiKey: String, model: String) {
+        val cleanUrl = baseUrl.trim().ifBlank { "https://api.openai.com/v1" }
+        val cleanKey = apiKey.trim()
+        val cleanModel = model.trim().ifBlank { "gpt-4o-mini" }
+        _uiState.update { cur ->
+            cur.copy(
+                settings = cur.settings.copy(
+                    aiBaseUrl = cleanUrl,
+                    aiApiKey = cleanKey,
+                    aiModel = cleanModel,
+                ),
+                statusMessage = "AI provider settings saved",
+            )
+        }
+        viewModelScope.launch {
+            preferences.setAiConfig(cleanUrl, cleanKey, cleanModel)
+        }
+    }
+
+    fun onStylusButtonTrigger(action: StylusButtonAction) {
+        val st = _uiState.value
+        DebugTraceLogger.log("Editor", "onStylusButtonTrigger", action.name)
+        when (action) {
+            StylusButtonAction.TOGGLE_ERASER -> {
+                if (st.activeTool == ToolKind.ERASER) {
+                    val back = if (lastToolBeforeEraser == ToolKind.ERASER) ToolKind.FOUNTAIN else lastToolBeforeEraser
+                    selectTool(back)
+                } else {
+                    selectTool(ToolKind.ERASER)
+                }
+            }
+            StylusButtonAction.COLOR_CYCLE -> {
+                val isHl = st.activeTool == ToolKind.HIGHLIGHTER
+                val slots = if (isHl) {
+                    st.settings.quickHighlighterColors.takeIf { it.size == 4 }
+                        ?: listOf(0x66FFEB3B, 0x664CAF50, 0x66FF80AB, 0x6640C4FF)
+                } else {
+                    st.settings.quickPenColors.takeIf { it.size == 4 }
+                        ?: listOf(0xFF000000.toInt(), 0xFF3E7BFA.toInt(), 0xFFE53935.toInt(), 0xFF43A047.toInt())
+                }
+                val curColor = st.activePreset?.activeColorArgb ?: slots.first()
+                val curIdx = slots.indexOfFirst {
+                    if (isHl) it == curColor else (it and 0x00FFFFFF) == (curColor and 0x00FFFFFF)
+                }
+                val nextColor = slots[(curIdx + 1) % slots.size]
+                selectQuickColor(nextColor)
+            }
+            else -> Unit
+        }
+    }
+
     /**
      * Handles tapping one of the 4 quick color dots in the Pen Box toolbar.
      * Applies the color optimistically and persists it, automatically switching back
@@ -768,6 +881,16 @@ class EditorViewModel @Inject constructor(
             ToolKind.LASER -> {
                 _uiState.update { cur -> cur.copy(settings = cur.settings.copy(laserColorArgb = colorArgb)) }
                 setLaserColor(colorArgb)
+                return
+            }
+            ToolKind.STUDY_TAPE -> {
+                val curAlpha = android.graphics.Color.alpha(st.settings.studyTapeColorArgb)
+                val targetColor = if (android.graphics.Color.alpha(colorArgb) < 255) {
+                    colorArgb
+                } else {
+                    (colorArgb and 0x00FFFFFF) or (curAlpha shl 24)
+                }
+                setStudyTapeColor(targetColor)
                 return
             }
             ToolKind.ANNOTATION -> {
@@ -2718,6 +2841,12 @@ class EditorViewModel @Inject constructor(
                     break
                 }
             }
+        }
+    }
+
+    fun startAudioRecording() {
+        if (!audioEngine.isRecording) {
+            toggleAudioRecording()
         }
     }
 

@@ -30,10 +30,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,8 +62,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.fossnotes.core.designsystem.InkColorPalette
 import com.fossnotes.core.designsystem.LucideIcons
 import com.fossnotes.core.designsystem.NoteinTheme
+import com.fossnotes.core.designsystem.tr
 import com.fossnotes.core.model.CanvasInversionMode
 import com.fossnotes.core.model.FavoriteBrushPreset
 import com.fossnotes.core.model.PenPreset
@@ -89,6 +93,7 @@ private val DockTools: List<ToolKind> = listOf(
     ToolKind.BALLPOINT,
     ToolKind.PENCIL,
     ToolKind.HIGHLIGHTER,
+    ToolKind.STUDY_TAPE,
     ToolKind.ERASER,
     ToolKind.LASSO,
     ToolKind.SHAPE,
@@ -101,6 +106,7 @@ private fun lucideIconForDockTool(tool: ToolKind): ImageVector = when (tool) {
     ToolKind.BALLPOINT -> LucideIcons.PenLine
     ToolKind.PENCIL -> LucideIcons.Pencil
     ToolKind.HIGHLIGHTER -> LucideIcons.Highlighter
+    ToolKind.STUDY_TAPE -> LucideIcons.StudyTape
     ToolKind.ERASER -> LucideIcons.Eraser
     ToolKind.LASSO -> LucideIcons.Lasso
     ToolKind.SHAPE -> LucideIcons.Shapes
@@ -114,6 +120,7 @@ private fun hasInkAccentBar(tool: ToolKind): Boolean = when (tool) {
     ToolKind.BALLPOINT,
     ToolKind.PENCIL,
     ToolKind.HIGHLIGHTER,
+    ToolKind.STUDY_TAPE,
     ToolKind.SHAPE,
     ToolKind.LASER,
     -> true
@@ -259,57 +266,71 @@ fun CollapsiblePenBoxDock(
     }
 
     val activePreset: PenPreset? = state.activePreset
+    // Display the true selected color without substituting black with gray
     fun presetColorFor(tool: ToolKind, fallback: Int): Color {
         val argb = state.presets.firstOrNull { it.toolKind == tool }?.activeColorArgb ?: fallback
-        val r = AndroidColor.red(argb)
-        val g = AndroidColor.green(argb)
-        val b = AndroidColor.blue(argb)
-        val lum = 0.299f * r + 0.587f * g + 0.114f * b
-        return if (colors.isDark && lum < 45f) Color(0xFFB8C0CC) else Color(argb).copy(alpha = 1f)
+        return Color(argb).copy(alpha = 1f)
     }
 
-    val indicatorColorArgb = remember(state.activeTool, state.presets, state.settings.laserColorArgb) {
+    var editingQuickSlot by remember { mutableStateOf<Pair<Boolean, Int>?>(null) }
+
+    val indicatorColorArgb = remember(
+        state.activeTool,
+        state.presets,
+        state.settings.laserColorArgb,
+        state.settings.studyTapeColorArgb,
+    ) {
         when (state.activeTool) {
             ToolKind.ERASER -> 0xFFF2918B.toInt()
             ToolKind.LASSO -> 0xFFD0D4DC.toInt()
             ToolKind.LASER -> state.settings.laserColorArgb
+            ToolKind.STUDY_TAPE -> state.settings.studyTapeColorArgb
             ToolKind.SHAPE -> state.presets.firstOrNull { it.toolKind == ToolKind.SHAPE }?.activeColorArgb
                 ?: state.presets.firstOrNull { it.toolKind == ToolKind.FOUNTAIN }?.activeColorArgb
                 ?: 0xFF3E7BFA.toInt()
             else -> state.presets.firstOrNull { it.toolKind == state.activeTool }?.activeColorArgb
-                ?: 0xFFE5E7EB.toInt()
+                ?: 0xFF000000.toInt()
         }
     }
     val indicatorOpacityPct = ((AndroidColor.alpha(indicatorColorArgb) / 255f) * 100f).roundToInt().coerceIn(0, 100)
 
-    // 4 quick-switch color dots right on the Pen Box rail
+    // 4 quick-switch color dots right on the Pen Box rail (customizable via long-press or popover!)
     val isDarkCanvas = state.settings.effectiveCanvasInversionMode() != CanvasInversionMode.OFF
-    val quickColorSwatches = remember(state.activeTool, activePreset, state.settings.customPaletteColors, colors.isDark, isDarkCanvas) {
+    val quickColorSwatches = remember(
+        state.activeTool,
+        state.settings.quickPenColors,
+        state.settings.quickHighlighterColors,
+        colors.isDark,
+        isDarkCanvas,
+    ) {
         when (state.activeTool) {
-            ToolKind.HIGHLIGHTER -> (activePreset?.colors ?: listOf(
-                0x66FFEB3B,
-                0x664CAF50,
-                0x66FF80AB,
-                0x6640C4FF,
-            )).distinct().take(4)
+            ToolKind.HIGHLIGHTER -> resolveQuickColorSlots(
+                isHighlighter = true,
+                savedPenSlots = state.settings.quickPenColors,
+                savedHighlighterSlots = state.settings.quickHighlighterColors,
+                isDarkUiOrCanvas = colors.isDark || isDarkCanvas,
+            )
+            ToolKind.STUDY_TAPE -> listOf(
+                0xF0FFCA28.toInt(),
+                0xF042A5F5.toInt(),
+                0xF066BB6A.toInt(),
+                0xF0F06292.toInt(),
+            )
             ToolKind.LASER -> listOf(
                 0xFFFF1744.toInt(),
                 0xFF3E7BFA.toInt(),
                 0xFF00E676.toInt(),
                 0xFFFFEA00.toInt(),
             )
-            else -> {
-                val defaults = listOf(
-                    if (isDarkCanvas || colors.isDark) 0xFFFFFFFF.toInt() else 0xFF1A1C1E.toInt(),
-                    0xFF3E7BFA.toInt(),
-                    0xFFE53935.toInt(),
-                    0xFF43A047.toInt(),
-                )
-                val combined = state.settings.customPaletteColors.take(2) + defaults + (activePreset?.colors ?: emptyList())
-                combined.distinct().take(4)
-            }
+            else -> resolveQuickColorSlots(
+                isHighlighter = false,
+                savedPenSlots = state.settings.quickPenColors,
+                savedHighlighterSlots = state.settings.quickHighlighterColors,
+                isDarkUiOrCanvas = colors.isDark || isDarkCanvas,
+            )
         }
     }
+    val canCustomizeCurrentQuickSlots = state.activeTool != ToolKind.LASER && state.activeTool != ToolKind.STUDY_TAPE
 
     val thicknessReadout = remember(
         state.activeTool,
@@ -318,12 +339,14 @@ fun CollapsiblePenBoxDock(
         state.settings.shapeStrokeWidth,
         state.settings.lassoMode,
         state.settings.laserFadeSeconds,
+        state.settings.studyTapeColorArgb,
     ) {
         when (state.activeTool) {
             ToolKind.FOUNTAIN -> String.format(Locale.US, "%.1f", ((activePreset?.activeWidth ?: 4f) / 8f).coerceIn(0.1f, 10f))
             ToolKind.CALLIGRAPHY -> String.format(Locale.US, "%.1f", ((activePreset?.activeWidth ?: 8f) / 5.3f).coerceIn(0.2f, 10f))
             ToolKind.BALLPOINT, ToolKind.PENCIL -> String.format(Locale.US, "%.1f", ((activePreset?.activeWidth ?: 2.4f) / 12f).coerceIn(0.1f, 6f))
             ToolKind.HIGHLIGHTER -> String.format(Locale.US, "%.1f", ((activePreset?.activeWidth ?: 16f) / 16f).coerceIn(0.5f, 4f))
+            ToolKind.STUDY_TAPE -> "${((AndroidColor.alpha(state.settings.studyTapeColorArgb) / 255f) * 100f).roundToInt().coerceIn(5, 100)}%"
             ToolKind.ERASER -> "${(((state.settings.eraserRadiusPx - 10f) / 10f + 1f).toInt()).coerceIn(1, 6)}"
             ToolKind.SHAPE -> String.format(Locale.US, "%.1f", (state.settings.shapeStrokeWidth / 12f).coerceIn(0.1f, 5f))
             ToolKind.LASSO -> state.settings.lassoMode.displayName.take(4)
@@ -408,7 +431,11 @@ fun CollapsiblePenBoxDock(
             ) {
                 ToolSettingsPopover(
                     state = state,
-                    callbacks = popoverCallbacks,
+                    callbacks = popoverCallbacks.copy(
+                        onEditQuickColorSlot = { isHl, slotIdx ->
+                            editingQuickSlot = isHl to slotIdx
+                        },
+                    ),
                 )
             }
         }
@@ -536,11 +563,12 @@ fun CollapsiblePenBoxDock(
                 }
 
                 fun accentColorFor(tool: ToolKind): Color = when (tool) {
-                    ToolKind.FOUNTAIN -> presetColorFor(ToolKind.FOUNTAIN, 0xFFE5E7EB.toInt())
+                    ToolKind.FOUNTAIN -> presetColorFor(ToolKind.FOUNTAIN, 0xFF000000.toInt())
                     ToolKind.CALLIGRAPHY -> presetColorFor(ToolKind.CALLIGRAPHY, 0xFF3E7BFA.toInt())
                     ToolKind.BALLPOINT -> presetColorFor(ToolKind.BALLPOINT, 0xFF4C6EF5.toInt())
                     ToolKind.PENCIL -> presetColorFor(ToolKind.PENCIL, 0xFF8D6E63.toInt())
                     ToolKind.HIGHLIGHTER -> presetColorFor(ToolKind.HIGHLIGHTER, 0xFFF5BE18.toInt())
+                    ToolKind.STUDY_TAPE -> Color(state.settings.studyTapeColorArgb).copy(alpha = 1f)
                     ToolKind.ERASER -> Color(0xFFF2918B)
                     ToolKind.LASSO -> Color(0xFFD0D4DC)
                     ToolKind.SHAPE -> presetColorFor(ToolKind.SHAPE, 0xFF3E7BFA.toInt())
@@ -618,8 +646,8 @@ fun CollapsiblePenBoxDock(
                                         .background(colors.popoverDivider),
                                 )
 
-                                // 4 Quick Favorite Color Dots
-                                quickColorSwatches.forEach { swatchArgb ->
+                                // 4 Quick Favorite Color Dots (tap to apply, long-press to customize slot)
+                                quickColorSwatches.forEachIndexed { slotIdx, swatchArgb ->
                                     val isCurrentColor = if (state.activeTool == ToolKind.HIGHLIGHTER) {
                                         swatchArgb == indicatorColorArgb
                                     } else {
@@ -634,6 +662,11 @@ fun CollapsiblePenBoxDock(
                                         touchSize = 24.dp,
                                         dotSize = 18.dp,
                                         onClick = { onTapQuickColor(swatchArgb) },
+                                        onLongClick = if (canCustomizeCurrentQuickSlots) {
+                                            { editingQuickSlot = (state.activeTool == ToolKind.HIGHLIGHTER) to slotIdx }
+                                        } else {
+                                            null
+                                        },
                                     )
                                 }
 
@@ -745,18 +778,19 @@ fun CollapsiblePenBoxDock(
                                     color = colors.popoverDivider,
                                 )
 
-                                // 4 Quick Favorite Color Dots in a compact 2×2 grid on the vertical rail
+                                // 4 Quick Favorite Color Dots in a compact 2×2 grid (tap = select, long-press = customize)
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                     modifier = Modifier.padding(vertical = 2.dp),
                                 ) {
-                                    quickColorSwatches.chunked(2).forEach { rowColors ->
+                                    quickColorSwatches.chunked(2).forEachIndexed { rowIdx, rowColors ->
                                         Row(
                                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            rowColors.forEach { swatchArgb ->
+                                            rowColors.forEachIndexed { colIdx, swatchArgb ->
+                                                val slotIdx = rowIdx * 2 + colIdx
                                                 val isCurrentColor = if (state.activeTool == ToolKind.HIGHLIGHTER) {
                                                     swatchArgb == indicatorColorArgb
                                                 } else {
@@ -771,6 +805,11 @@ fun CollapsiblePenBoxDock(
                                                     touchSize = 22.dp,
                                                     dotSize = 16.dp,
                                                     onClick = { onTapQuickColor(swatchArgb) },
+                                                    onLongClick = if (canCustomizeCurrentQuickSlots) {
+                                                        { editingQuickSlot = (state.activeTool == ToolKind.HIGHLIGHTER) to slotIdx }
+                                                    } else {
+                                                        null
+                                                    },
                                                 )
                                             }
                                         }
@@ -832,8 +871,62 @@ fun CollapsiblePenBoxDock(
             }
         }
     }
+
+    editingQuickSlot?.let { (isHl, slotIdx) ->
+        val currentSlots = resolveQuickColorSlots(
+            isHighlighter = isHl,
+            savedPenSlots = state.settings.quickPenColors,
+            savedHighlighterSlots = state.settings.quickHighlighterColors,
+            isDarkUiOrCanvas = colors.isDark || isDarkCanvas,
+        )
+        val initialSlotColor = currentSlots.getOrElse(slotIdx) {
+            if (isHl) InkColorPalette.HIGHLIGHTER_COLORS.first() else 0xFF000000.toInt()
+        }
+        var pickedColor by remember(isHl, slotIdx, initialSlotColor) { mutableStateOf(initialSlotColor) }
+        AlertDialog(
+            onDismissRequest = { editingQuickSlot = null },
+            containerColor = colors.surfacePopover,
+            title = {
+                Text(
+                    text = "${tr("Edit Quick Color")} #${slotIdx + 1}",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                )
+            },
+            text = {
+                UnifiedColorOpacityPicker(
+                    presetColors = if (isHl) InkColorPalette.HIGHLIGHTER_COLORS else InkColorPalette.PEN_COLORS,
+                    selectedColorArgb = pickedColor,
+                    customColors = state.settings.customPaletteColors,
+                    onSelectColor = { next ->
+                        pickedColor = next
+                        popoverCallbacks.onUpdateQuickColorSlot(isHl, slotIdx, next, currentSlots)
+                    },
+                    onSaveCustomColor = popoverCallbacks.onSaveCustomColor,
+                    onRemoveCustomColor = popoverCallbacks.onRemoveCustomColor,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { editingQuickSlot = null }) {
+                    Text(tr("Done"), color = colors.accentBlue, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        popoverCallbacks.onResetQuickColors(isHl)
+                        editingQuickSlot = null
+                    },
+                ) {
+                    Text(tr("Reset All"), color = colors.textSecondary)
+                }
+            },
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun QuickRailColorDot(
     colorArgb: Int,
@@ -842,6 +935,7 @@ private fun QuickRailColorDot(
     touchSize: Dp = 24.dp,
     dotSize: Dp = 18.dp,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val colors = NoteinTheme.colors
     val idleBorder = if (colors.isDark) Color.White.copy(alpha = 0.45f) else Color.Black.copy(alpha = 0.25f)
@@ -849,7 +943,10 @@ private fun QuickRailColorDot(
         modifier = Modifier
             .size(touchSize)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -876,6 +973,7 @@ private fun MinimalistDockToolButton(
     onClick: () -> Unit,
 ) {
     val colors = NoteinTheme.colors
+    val accentLum = 0.299f * accent.red + 0.587f * accent.green + 0.114f * accent.blue
     Box(
         modifier = Modifier
             .size(36.dp)
@@ -899,9 +997,16 @@ private fun MinimalistDockToolButton(
                 Box(
                     modifier = Modifier
                         .width(13.dp)
-                        .height(2.5.dp)
+                        .height(3.dp)
                         .clip(CircleShape)
-                        .background(accent),
+                        .background(accent)
+                        .then(
+                            if (colors.isDark && accentLum < 0.2f) {
+                                Modifier.border(0.6.dp, Color.White.copy(alpha = 0.55f), CircleShape)
+                            } else {
+                                Modifier
+                            },
+                        ),
                 )
             }
         }

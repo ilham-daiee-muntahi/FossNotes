@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -49,6 +50,8 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -96,6 +99,7 @@ import com.fossnotes.core.model.DebugTraceLogger
 import com.fossnotes.core.model.MiniMapPosition
 import com.fossnotes.core.model.PageNumberPosition
 import com.fossnotes.core.model.PdfInversionMode
+import com.fossnotes.core.model.StylusButtonAction
 import com.fossnotes.core.model.TextSelectionMode
 import com.fossnotes.core.model.ToolbarItemId
 import com.fossnotes.core.sync.AutoBackupStatusInfo
@@ -522,6 +526,20 @@ private fun StylusAndGesturesSettingsCard(
             onCheckedChange = viewModel::setStylusOnly,
         )
 
+        StylusButtonActionSelectorRow(
+            title = "Stylus Side Button",
+            subtitle = settings.stylusButtonAction.description,
+            selectedAction = settings.stylusButtonAction,
+            onSelectAction = viewModel::setStylusButtonAction,
+        )
+
+        StylusButtonActionSelectorRow(
+            title = "Secondary Stylus Button",
+            subtitle = settings.stylusSecondaryButtonAction.description,
+            selectedAction = settings.stylusSecondaryButtonAction,
+            onSelectAction = viewModel::setStylusSecondaryButtonAction,
+        )
+
         SettingToggleRow(
             title = "Auto-Return to Last Tool",
             subtitle = "Automatically switch back to the previous pen after lifting the eraser",
@@ -556,6 +574,91 @@ private fun StylusAndGesturesSettingsCard(
             checked = settings.instantDictionaryEnabled,
             onCheckedChange = viewModel::setInstantDictionaryEnabled,
         )
+    }
+}
+
+@Composable
+private fun StylusButtonActionSelectorRow(
+    title: String,
+    subtitle: String,
+    selectedAction: StylusButtonAction,
+    onSelectAction: (StylusButtonAction) -> Unit,
+) {
+    val colors = NoteinTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+        ) {
+            Text(tr(title), style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+            Text(tr(subtitle), style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+        }
+        Box {
+            Surface(
+                onClick = { expanded = true },
+                shape = RoundedCornerShape(10.dp),
+                color = colors.surfaceBar,
+                border = BorderStroke(1.dp, colors.accentBlue.copy(alpha = 0.55f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = tr(selectedAction.displayName),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.accentBlue,
+                    )
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = colors.accentBlue,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                containerColor = colors.surfacePopover,
+            ) {
+                StylusButtonAction.entries.forEach { action ->
+                    val isSelected = action == selectedAction
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(
+                                    text = tr(action.displayName),
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (isSelected) colors.accentBlue else colors.textPrimary,
+                                )
+                                Text(
+                                    text = tr(action.description),
+                                    fontSize = 11.sp,
+                                    color = colors.textSecondary,
+                                )
+                            }
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelectAction(action)
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

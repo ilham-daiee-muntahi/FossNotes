@@ -790,6 +790,7 @@ internal fun EditorInsertAndUtilityDialogsHost(
             onClearAttachment = viewModel::clearAiPendingAttachment,
             onClearChatHistory = viewModel::clearAiChatHistory,
             onGenerateSummary = viewModel::generateDocumentSummary,
+            onSaveAiConfig = viewModel::setAiConfig,
             onCopiedMessage = { viewModel.showStatusMessage("Copied to clipboard") },
             onInsertAnswerAsTextBox = { answer ->
                 val viewCenter = ui.canvasRef?.getViewportCenterPagePoint()

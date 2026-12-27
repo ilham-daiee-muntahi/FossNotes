@@ -33,4 +33,18 @@ class RulerGeometryTest {
         assertThat(RulerState(angleDeg = -45f).normalizedAngleDeg()).isEqualTo(315)
         assertThat(RulerState(angleDeg = 405f).normalizedAngleDeg()).isEqualTo(45)
     }
+
+    @Test
+    fun thicknessHandlePositionedOnLeftEndAndThicknessClamped() {
+        val ruler = RulerState(visible = true, centerX = 500f, centerY = 500f, angleDeg = 0f, lengthPx = 600f, thicknessPx = 120f)
+        val thickHandle = ruler.thicknessHandleScreen(density = 1f)
+        val lenHandle = ruler.resizeHandleScreen(density = 1f)
+        assertThat(thickHandle.x).isLessThan(ruler.centerX)
+        assertThat(lenHandle.x).isGreaterThan(ruler.centerX)
+        assertThat(abs(thickHandle.y - ruler.centerY)).isLessThan(0.01f)
+
+        assertThat(ruler.clampedThickness(10f, density = 1f)).isEqualTo(RulerState.MIN_THICKNESS_DP)
+        assertThat(ruler.clampedThickness(999f, density = 1f)).isEqualTo(RulerState.MAX_THICKNESS_DP)
+        assertThat(ruler.clampedThickness(140f, density = 1f)).isEqualTo(140f)
+    }
 }

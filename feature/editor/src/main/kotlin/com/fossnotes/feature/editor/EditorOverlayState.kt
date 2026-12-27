@@ -95,6 +95,7 @@ internal class EditorUiOverlayState(
     var selectedRichId by mutableStateOf<String?>(null)
     var selectedRichBounds by mutableStateOf<RectF?>(null)
     var showTableMoveTooltip by mutableStateOf(false)
+    var showAudioRecorderPill by mutableStateOf(false)
 
     fun dismissPopovers() {
         showMoreMenu = false
@@ -210,7 +211,11 @@ internal fun rememberEditorActivityLaunchers(
         uri?.let { viewModel.attachAudioFromUri(it) }
     }
     val micPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) viewModel.toggleAudioRecording()
+        if (granted) {
+            viewModel.startAudioRecording()
+        } else {
+            viewModel.showStatusMessage("Microphone permission required to record audio")
+        }
     }
 
     return EditorActivityLaunchers(

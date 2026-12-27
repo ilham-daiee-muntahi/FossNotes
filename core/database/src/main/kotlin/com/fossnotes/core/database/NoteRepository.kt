@@ -226,7 +226,7 @@ class NoteRepository private constructor(
         val dao = libraryDb.penPresetDao()
         val existing = dao.getAll()
         val palette = listOf(
-            0xFF1A1C1E.toInt(),
+            0xFF000000.toInt(),
             0xFF4C6EF5.toInt(),
             0xFF5D4037.toInt(),
             0xFF8E54E9.toInt(),

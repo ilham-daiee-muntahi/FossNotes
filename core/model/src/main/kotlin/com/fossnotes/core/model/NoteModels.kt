@@ -71,6 +71,20 @@ enum class StrokeToolType {
 }
 
 @Serializable
+enum class StylusButtonAction(val displayName: String, val description: String) {
+    ERASER("Eraser (Hold)", "Hold side button to erase while drawing"),
+    LASSO("Lasso Selection (Hold)", "Hold side button to select with Lasso"),
+    HIGHLIGHTER("Highlighter (Hold)", "Hold side button to highlight"),
+    LASER("Laser Pointer (Hold)", "Hold side button to use Laser Pointer"),
+    PAN("Hand / Pan (Hold)", "Hold side button to pan the canvas"),
+    UNDO("Undo", "Press side button to undo last action"),
+    REDO("Redo", "Press side button to redo"),
+    TOGGLE_ERASER("Toggle Pen / Eraser", "Switch between current pen and Eraser"),
+    COLOR_CYCLE("Cycle Quick Colors", "Cycle through the 4 quick colors"),
+    NONE("Disabled", "Do nothing when stylus button is pressed"),
+}
+
+@Serializable
 data class FavoriteBrushPreset(
     val id: String,
     val toolKind: ToolKind,

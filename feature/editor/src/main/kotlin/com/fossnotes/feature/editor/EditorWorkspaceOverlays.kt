@@ -1,19 +1,24 @@
 package com.fossnotes.feature.editor
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.RectF
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -61,22 +66,32 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.fossnotes.core.designsystem.LucideIcons
 import com.fossnotes.core.designsystem.NoteinIcons
@@ -96,6 +111,7 @@ import com.fossnotes.core.model.QuoteMarkupItem
 import com.fossnotes.core.model.QuoteMarkupKind
 import com.fossnotes.core.model.Rect2D
 import com.fossnotes.core.model.ShapeItem
+import com.fossnotes.core.model.StylusButtonAction
 import com.fossnotes.core.model.TableItem
 import com.fossnotes.core.model.TextBoxItem
 import com.fossnotes.core.model.ToolKind
@@ -104,6 +120,7 @@ import com.fossnotes.engine.canvas.FossNotesCanvasView
 import com.fossnotes.engine.canvas.MutationDelta
 import com.fossnotes.engine.canvas.PaperStylePainter
 import com.fossnotes.engine.canvas.SelectedRichKind
+import kotlinx.coroutines.delay
 import java.io.File
 import java.util.UUID
 import kotlin.math.roundToInt
@@ -743,6 +760,10 @@ internal fun EditorPrimaryCanvasPane(
                             viewModel.onEraserGestureFinished()
                         }
 
+                        override fun onStylusButtonTrigger(action: StylusButtonAction) {
+                            viewModel.onStylusButtonTrigger(action)
+                        }
+
                         override fun onSwipeUpAddPage() {
                             viewModel.addPage { idx -> view.jumpToPage(idx) }
                         }
@@ -976,9 +997,10 @@ internal fun EditorPrimaryCanvasPane(
                     savedOffsetY = content.offsetY,
                 )
                 val preset = state.activePreset
+                val hlPreset = state.presets.firstOrNull { it.toolKind == ToolKind.HIGHLIGHTER }
                 view.setToolState(
                     toolKind = state.activeTool,
-                    colorArgb = preset?.activeColorArgb ?: 0xFF1A1C1E.toInt(),
+                    colorArgb = preset?.activeColorArgb ?: 0xFF000000.toInt(),
                     brushSize = preset?.activeWidth ?: 4f,
                     newEraserMode = state.settings.eraserMode,
                     newEraseHighlighterOnly = state.settings.eraseHighlighterOnly,
@@ -1007,6 +1029,9 @@ internal fun EditorPrimaryCanvasPane(
                     newShapeLineStyle = state.settings.shapeLineStyle,
                     newShapeFillEnabled = state.settings.shapeFillEnabled,
                     newShapeStrokeWidth = state.settings.shapeStrokeWidth,
+                    newStudyTapeColorArgb = state.settings.studyTapeColorArgb,
+                    newHighlighterPresetColorArgb = hlPreset?.activeColorArgb ?: 0x66FFEB3B,
+                    newHighlighterPresetSize = hlPreset?.activeWidth ?: 16f,
                     newLaserMode = state.settings.laserMode,
                     newLaserColorArgb = state.settings.laserColorArgb,
                     newLaserFadeSeconds = state.settings.laserFadeSeconds,
@@ -1024,6 +1049,8 @@ internal fun EditorPrimaryCanvasPane(
                     canvasInversionMode = state.settings.effectiveCanvasInversionMode(),
                     pdfInversionMode = state.settings.effectivePdfInversionMode(),
                     miniMapPosition = state.settings.miniMapPosition,
+                    stylusButtonAction = state.settings.stylusButtonAction,
+                    stylusSecondaryButtonAction = state.settings.stylusSecondaryButtonAction,
                 )
                 view.setRulerVisible(state.rulerVisible)
             },
@@ -1312,37 +1339,71 @@ internal fun EditorPrimaryCanvasPane(
 internal fun BoxScope.EditorFloatingOverlaysLayer(
     state: EditorUiState,
     ui: EditorUiOverlayState,
+    launchers: EditorActivityLaunchers,
     context: Context,
     viewModel: EditorViewModel,
+    isLandscape: Boolean,
     penDockExpanded: Boolean,
     onSetPenDockExpanded: (Boolean) -> Unit,
 ) {
     val colors = NoteinTheme.colors
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    // Contextual on-canvas tool hints
+    // Top clearance below Portrait FloatingPillCoreToolbar (+ optional QuickPenFavoritesStrip)
+    val topBarClearanceDp = when {
+        state.focusMode || isLandscape -> 10.dp
+        state.favoritePresets.isNotEmpty() -> 98.dp
+        else -> 64.dp
+    }
+
+    // Contextual on-canvas tool hints: positioned below top bar, auto-dismiss after 2.8s, and dismiss on tap
     val canvasHint = when (state.activeTool) {
-        ToolKind.TEXT_BOX -> "Tap to insert text · Long-press page to paste"
-        ToolKind.SHAPE -> "Long-press with one finger to select shape"
-        ToolKind.LASER -> "Laser Pointer (${state.settings.laserMode.displayName})"
+        ToolKind.TEXT_BOX -> tr("Tap to insert text · Long-press page to paste")
+        ToolKind.SHAPE -> tr("Long-press with one finger to select shape")
+        ToolKind.LASSO -> "${tr("Lasso")} (${tr(state.settings.lassoMode.displayName)})"
+        ToolKind.LASER -> "${tr("Laser Pointer")} (${tr(state.settings.laserMode.displayName)})"
         else -> null
     }
-    if (canvasHint != null && !state.focusMode && !state.readingMode) {
+    var hintDismissed by remember(state.activeTool, state.settings.laserMode, state.settings.lassoMode) {
+        mutableStateOf(false)
+    }
+    LaunchedEffect(canvasHint, state.activeTool, state.settings.laserMode, state.settings.lassoMode) {
+        if (canvasHint != null) {
+            hintDismissed = false
+            delay(2800L)
+            hintDismissed = true
+        }
+    }
+    if (canvasHint != null && !hintDismissed && !state.focusMode && !state.readingMode) {
         Surface(
+            onClick = { hintDismissed = true },
             shape = RoundedCornerShape(16.dp),
             color = colors.surfacePopover.copy(alpha = 0.92f),
             border = BorderStroke(1.dp, colors.pillBorder),
             shadowElevation = 4.dp,
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 12.dp),
+                .padding(top = topBarClearanceDp, start = 16.dp, end = 16.dp),
         ) {
-            Text(
-                text = canvasHint,
-                fontSize = 12.sp,
-                color = colors.textSecondary,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = canvasHint,
+                    fontSize = 11.5.sp,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = tr("Dismiss"),
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
         }
     }
 
@@ -1389,7 +1450,10 @@ internal fun BoxScope.EditorFloatingOverlaysLayer(
                 onSetLaserMode = viewModel::setLaserMode,
                 onSetLaserColor = viewModel::setLaserColor,
                 onSetLaserFadeSeconds = viewModel::setLaserFadeSeconds,
+                onSetStudyTapeColor = viewModel::setStudyTapeColor,
                 onSelectQuickColor = viewModel::selectQuickColor,
+                onUpdateQuickColorSlot = viewModel::updateQuickColorSlot,
+                onResetQuickColors = viewModel::resetQuickColors,
                 onToggleEraserAutoReturn = viewModel::toggleEraserAutoReturn,
             )
         }
@@ -1447,38 +1511,16 @@ internal fun BoxScope.EditorFloatingOverlaysLayer(
         }
     }
 
-    // Floating Focus / Reading Mode exit pill
+    // Compact, freely repositionable Floating Reading / Focus Mode pill
     if (state.focusMode || state.readingMode) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = colors.surfacePopover,
-            border = BorderStroke(1.dp, colors.pillBorder),
-            shadowElevation = 6.dp,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .displayCutoutPadding()
-                .padding(14.dp),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (state.readingMode) {
-                    TextButton(onClick = { ui.showWordStudyDialog = true }) {
-                        Text(tr("Study / Translate"), color = colors.accentBlue)
-                    }
-                    TextButton(onClick = viewModel::toggleReadingMode) {
-                        Text(tr("Exit Reading"), color = colors.textPrimary)
-                    }
-                }
-                if (state.focusMode) {
-                    IconButton(onClick = viewModel::toggleFocusMode) {
-                        Icon(Icons.Default.FullscreenExit, contentDescription = "Exit Focus", tint = colors.iconPrimary)
-                    }
-                }
-            }
-        }
+        FloatingReadingFocusPill(
+            readingMode = state.readingMode,
+            focusMode = state.focusMode,
+            onOpenWordStudy = { ui.showWordStudyDialog = true },
+            onExitReading = viewModel::toggleReadingMode,
+            onExitFocus = viewModel::toggleFocusMode,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 
     // Pending Snip & Bidi-Link Floating Action Bar
@@ -1491,7 +1533,7 @@ internal fun BoxScope.EditorFloatingOverlaysLayer(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .then(if (state.focusMode) Modifier.statusBarsPadding().displayCutoutPadding() else Modifier)
-                .padding(top = if (state.focusMode) 12.dp else 60.dp),
+                .padding(top = topBarClearanceDp),
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1546,7 +1588,7 @@ internal fun BoxScope.EditorFloatingOverlaysLayer(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .then(if (state.focusMode) Modifier.statusBarsPadding().displayCutoutPadding() else Modifier)
-                .padding(top = if (state.focusMode) 12.dp else 60.dp, start = 12.dp, end = 12.dp),
+                .padding(top = topBarClearanceDp, start = 12.dp, end = 12.dp),
         )
     }
 
@@ -1565,11 +1607,26 @@ internal fun BoxScope.EditorFloatingOverlaysLayer(
         onInlineTableCellChanged = { ui.inlineTableCell = it },
     )
 
-    // Draggable Floating Audio Recording / Playback Bar (with speed, scrubber, ink-sync & options)
-    if (state.isRecordingAudio) {
+    // Draggable Floating Audio Recording Pill Bar (Ready or Recording) / Playback Bar
+    if (state.isRecordingAudio || ui.showAudioRecorderPill) {
         FloatingAudioRecordingBar(
+            isRecording = state.isRecordingAudio,
             elapsedMs = state.recordingElapsedMs,
-            onStop = viewModel::toggleAudioRecording,
+            onStartRecording = {
+                val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                if (hasMic) {
+                    viewModel.startAudioRecording()
+                } else {
+                    launchers.launchMicPermission()
+                }
+            },
+            onStop = {
+                viewModel.toggleAudioRecording()
+                ui.showAudioRecorderPill = false
+            },
+            onDismiss = {
+                ui.showAudioRecorderPill = false
+            },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -1603,6 +1660,187 @@ internal fun BoxScope.EditorFloatingOverlaysLayer(
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 14.dp),
             )
+        }
+    }
+}
+
+private class PillCoordsRef(var value: LayoutCoordinates? = null)
+
+/**
+ * Compact, freely draggable Study/Reading & Focus Mode floating pill.
+ * Starts neatly in the top-right corner and can be repositioned anywhere on screen.
+ */
+@Composable
+private fun FloatingReadingFocusPill(
+    readingMode: Boolean,
+    focusMode: Boolean,
+    onOpenWordStudy: () -> Unit,
+    onExitReading: () -> Unit,
+    onExitFocus: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = NoteinTheme.colors
+    val density = LocalDensity.current
+    var pillSize by remember { mutableStateOf(IntSize.Zero) }
+    var xFrac by remember { mutableFloatStateOf(1f) }
+    var yFrac by remember { mutableFloatStateOf(0f) }
+    val containerRef = remember { PillCoordsRef() }
+    val pillRef = remember { PillCoordsRef() }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .then(if (focusMode) Modifier.statusBarsPadding().displayCutoutPadding() else Modifier)
+            .navigationBarsPadding()
+            .onGloballyPositioned { containerRef.value = it },
+    ) {
+        val padPx = with(density) { 10.dp.toPx() }
+        val containerW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val containerH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+        val effW = pillSize.width.toFloat().coerceAtLeast(with(density) { 120.dp.toPx() })
+        val effH = pillSize.height.toFloat().coerceAtLeast(with(density) { 34.dp.toPx() })
+        val availX = (containerW - effW - padPx * 2f).coerceAtLeast(1f)
+        val availY = (containerH - effH - padPx * 2f).coerceAtLeast(1f)
+        val curX = padPx + xFrac.coerceIn(0f, 1f) * availX
+        val curY = padPx + yFrac.coerceIn(0f, 1f) * availY
+        val latestCurX by rememberUpdatedState(curX)
+        val latestCurY by rememberUpdatedState(curY)
+        val latestAvailX by rememberUpdatedState(availX)
+        val latestAvailY by rememberUpdatedState(availY)
+
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = colors.surfacePopover.copy(alpha = 0.94f),
+            border = BorderStroke(1.dp, colors.pillBorder),
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .offset { IntOffset(curX.roundToInt(), curY.roundToInt()) }
+                .onSizeChanged { pillSize = it }
+                .onGloballyPositioned { pillRef.value = it }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val cCoords = containerRef.value
+                        val pCoords = pillRef.value
+                        if (cCoords == null || pCoords == null || !cCoords.isAttached || !pCoords.isAttached) {
+                            return@awaitEachGesture
+                        }
+                        val startInContainer = runCatching {
+                            cCoords.localPositionOf(pCoords, down.position)
+                        }.getOrNull() ?: return@awaitEachGesture
+                        val startX = latestCurX
+                        val startY = latestCurY
+                        val slop = viewConfiguration.touchSlop
+                        var dragged = false
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (dragged) change.consume()
+                                break
+                            }
+                            val cc = containerRef.value
+                            val pc = pillRef.value
+                            if (cc == null || pc == null || !cc.isAttached || !pc.isAttached) continue
+                            val nowInContainer = runCatching {
+                                cc.localPositionOf(pc, change.position)
+                            }.getOrNull() ?: continue
+                            val delta = nowInContainer - startInContainer
+                            if (!dragged && delta.getDistance() > slop) {
+                                dragged = true
+                            }
+                            if (dragged) {
+                                change.consume()
+                                val ax = latestAvailX.coerceAtLeast(1f)
+                                val ay = latestAvailY.coerceAtLeast(1f)
+                                val nx = (startX + delta.x).coerceIn(padPx, padPx + ax)
+                                val ny = (startY + delta.y).coerceIn(padPx, padPx + ay)
+                                xFrac = ((nx - padPx) / ax).coerceIn(0f, 1f)
+                                yFrac = ((ny - padPx) / ay).coerceIn(0f, 1f)
+                            }
+                        }
+                    }
+                },
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Icon(
+                    imageVector = LucideIcons.GripVertical,
+                    contentDescription = tr("Drag to move"),
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(13.dp),
+                )
+                if (readingMode) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onOpenWordStudy)
+                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Translate,
+                            contentDescription = null,
+                            tint = colors.accentBlue,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = tr("Study / Translate"),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.accentBlue,
+                            maxLines = 1,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(14.dp)
+                            .background(colors.popoverDivider),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onExitReading)
+                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = null,
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = tr("Exit"),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (focusMode) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onExitFocus),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FullscreenExit,
+                            contentDescription = "Exit Focus",
+                            tint = colors.iconPrimary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }

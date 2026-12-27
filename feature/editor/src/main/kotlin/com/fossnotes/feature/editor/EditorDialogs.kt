@@ -129,6 +129,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1315,6 +1317,7 @@ fun AiAssistantSheet(
     onClearAttachment: () -> Unit,
     onClearChatHistory: () -> Unit,
     onGenerateSummary: () -> Unit,
+    onSaveAiConfig: (baseUrl: String, apiKey: String, model: String) -> Unit = { _, _, _ -> },
     onCopiedMessage: () -> Unit = {},
     onInsertAnswerAsTextBox: (String) -> Unit,
 ) {
@@ -1323,6 +1326,7 @@ fun AiAssistantSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var tabIndex by remember { mutableIntStateOf(initialTab) }
     var draftPrompt by remember { mutableStateOf("") }
+    var showInlineSetup by remember(state.settings.isAiConfigured) { mutableStateOf(!state.settings.isAiConfigured) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(state.aiChatMessages.size, state.aiChatSending, tabIndex) {
@@ -1355,7 +1359,7 @@ fun AiAssistantSheet(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Header Row: Bot icon + Title + Chat/Summary switcher + Clear + Close
+            // Header Row: Bot icon + Title + Chat/Summary switcher + Setup + Clear + Close
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1413,6 +1417,18 @@ fun AiAssistantSheet(
                         }
                     }
 
+                    IconButton(
+                        onClick = { showInlineSetup = !showInlineSetup },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.Settings,
+                            contentDescription = tr("AI Provider Setup"),
+                            tint = if (showInlineSetup || !state.settings.isAiConfigured) colors.accentBlue else colors.textSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+
                     if (tabIndex == 0 && state.aiChatMessages.isNotEmpty()) {
                         IconButton(onClick = onClearChatHistory, modifier = Modifier.size(32.dp)) {
                             Icon(
@@ -1435,6 +1451,25 @@ fun AiAssistantSheet(
             }
 
             HorizontalDivider(color = colors.popoverDivider)
+
+            // Inline 3-field AI Setup Card (auto-shown whenever AI is unconfigured, or toggled via Settings icon)
+            if (showInlineSetup) {
+                InlineAiSetupCard(
+                    initialBaseUrl = state.settings.aiBaseUrl,
+                    initialApiKey = state.settings.aiApiKey,
+                    initialModel = state.settings.aiModel,
+                    isConfigured = state.settings.isAiConfigured,
+                    onSave = { url, key, model ->
+                        onSaveAiConfig(url, key, model)
+                        showInlineSetup = false
+                    },
+                    onDismiss = if (state.settings.isAiConfigured) {
+                        { showInlineSetup = false }
+                    } else {
+                        null
+                    },
+                )
+            }
 
             if (tabIndex == 0) {
                 // Multi-turn Chat Transcript
@@ -1749,6 +1784,117 @@ fun AiAssistantSheet(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineAiSetupCard(
+    initialBaseUrl: String,
+    initialApiKey: String,
+    initialModel: String,
+    isConfigured: Boolean,
+    onSave: (baseUrl: String, apiKey: String, model: String) -> Unit,
+    onDismiss: (() -> Unit)? = null,
+) {
+    val colors = NoteinTheme.colors
+    var aiBaseUrl by remember(initialBaseUrl) { mutableStateOf(initialBaseUrl) }
+    var aiApiKey by remember(initialApiKey) { mutableStateOf(initialApiKey) }
+    var aiModel by remember(initialModel) { mutableStateOf(initialModel) }
+    var showApiKey by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceBar,
+        border = BorderStroke(1.dp, colors.accentBlue.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = tr(if (isConfigured) "AI Provider Settings" else "Set Up AI Assistant"),
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                    )
+                    Text(
+                        text = tr("Enter any OpenAI-compatible endpoint (OpenAI, OpenRouter, Groq, or Ollama)."),
+                        fontSize = 11.sp,
+                        color = colors.textSecondary,
+                    )
+                }
+                if (onDismiss != null) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
+                        Icon(LucideIcons.X, contentDescription = tr("Close"), tint = colors.textSecondary, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = aiBaseUrl,
+                onValueChange = { aiBaseUrl = it },
+                label = { Text(tr("API Base URL"), fontSize = 12.sp) },
+                placeholder = { Text("https://api.openai.com/v1", fontSize = 12.sp) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = aiApiKey,
+                onValueChange = { aiApiKey = it },
+                label = { Text(tr("API Key (stored locally)"), fontSize = 12.sp) },
+                singleLine = true,
+                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showApiKey = !showApiKey }, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            imageVector = LucideIcons.Eye,
+                            contentDescription = tr(if (showApiKey) "Hide Key" else "Show Key"),
+                            tint = if (showApiKey) colors.accentBlue else colors.textSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = aiModel,
+                onValueChange = { aiModel = it },
+                label = { Text(tr("Model Name (e.g. gpt-4o-mini, llama3.2-vision)"), fontSize = 12.sp) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = tr("Stored privately on-device."),
+                    fontSize = 10.5.sp,
+                    color = colors.textMuted,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = { onSave(aiBaseUrl, aiApiKey, aiModel) },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
+                ) {
+                    Text(tr("Save & Continue"), fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

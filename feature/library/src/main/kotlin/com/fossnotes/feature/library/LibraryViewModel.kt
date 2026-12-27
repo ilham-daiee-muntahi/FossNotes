@@ -29,6 +29,7 @@ import com.fossnotes.core.model.PaperSpec
 import com.fossnotes.core.model.PaperStyle
 import com.fossnotes.core.model.PaperTheme
 import com.fossnotes.core.model.PdfInversionMode
+import com.fossnotes.core.model.StylusButtonAction
 import com.fossnotes.core.model.TextSelectionMode
 import com.fossnotes.core.model.ToolbarItemId
 import com.fossnotes.core.sync.AutoBackupStatusInfo
@@ -909,6 +910,14 @@ class LibraryViewModel @Inject constructor(
     }
     fun setAppLanguageTag(tag: String) = viewModelScope.launch { preferences.setAppLanguageTag(tag) }
     fun setStylusOnly(enabled: Boolean) = viewModelScope.launch { preferences.setStylusOnly(enabled) }
+    fun setStylusButtonAction(action: StylusButtonAction) = viewModelScope.launch {
+        DebugTraceLogger.log("Settings", "setStylusButtonAction", action.name)
+        preferences.setStylusButtonAction(action)
+    }
+    fun setStylusSecondaryButtonAction(action: StylusButtonAction) = viewModelScope.launch {
+        DebugTraceLogger.log("Settings", "setStylusSecondaryButtonAction", action.name)
+        preferences.setStylusSecondaryButtonAction(action)
+    }
     fun setUndoGestureEnabled(enabled: Boolean) = viewModelScope.launch { preferences.setUndoGestureEnabled(enabled) }
     fun setToolbarItems(items: List<ToolbarItemId>) = viewModelScope.launch { preferences.setToolbarItems(items) }
     fun setAiConfig(baseUrl: String, apiKey: String, model: String) = viewModelScope.launch {

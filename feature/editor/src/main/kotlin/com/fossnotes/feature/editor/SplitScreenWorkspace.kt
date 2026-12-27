@@ -82,6 +82,7 @@ import com.fossnotes.core.model.PageModel
 import com.fossnotes.core.model.PageNumberPosition
 import com.fossnotes.core.model.QuoteMarkupKind
 import com.fossnotes.core.model.ShapeItem
+import com.fossnotes.core.model.ToolKind
 import com.fossnotes.engine.canvas.FossNotesCanvasView
 import com.fossnotes.engine.canvas.MutationDelta
 import kotlinx.coroutines.delay
@@ -731,9 +732,10 @@ internal fun SplitScreenSecondaryCanvasPane(
                                 savedOffsetY = currentSecContent.offsetY,
                             )
                             val preset = state.activePreset
+                            val hlPreset = state.presets.firstOrNull { it.toolKind == ToolKind.HIGHLIGHTER }
                             view.setToolState(
                                 toolKind = state.activeTool,
-                                colorArgb = preset?.activeColorArgb ?: 0xFF1A1C1E.toInt(),
+                                colorArgb = preset?.activeColorArgb ?: 0xFF000000.toInt(),
                                 brushSize = preset?.activeWidth ?: 4f,
                                 newEraserMode = state.settings.eraserMode,
                                 newEraseHighlighterOnly = state.settings.eraseHighlighterOnly,
@@ -762,6 +764,9 @@ internal fun SplitScreenSecondaryCanvasPane(
                                 newShapeLineStyle = state.settings.shapeLineStyle,
                                 newShapeFillEnabled = state.settings.shapeFillEnabled,
                                 newShapeStrokeWidth = state.settings.shapeStrokeWidth,
+                                newStudyTapeColorArgb = state.settings.studyTapeColorArgb,
+                                newHighlighterPresetColorArgb = hlPreset?.activeColorArgb ?: 0x66FFEB3B,
+                                newHighlighterPresetSize = hlPreset?.activeWidth ?: 16f,
                                 newLaserMode = state.settings.laserMode,
                                 newLaserColorArgb = state.settings.laserColorArgb,
                                 newLaserFadeSeconds = state.settings.laserFadeSeconds,
@@ -778,6 +783,8 @@ internal fun SplitScreenSecondaryCanvasPane(
                                 showMiniMap = false,
                                 canvasInversionMode = state.settings.effectiveCanvasInversionMode(),
                                 pdfInversionMode = state.settings.effectivePdfInversionMode(),
+                                stylusButtonAction = state.settings.stylusButtonAction,
+                                stylusSecondaryButtonAction = state.settings.stylusSecondaryButtonAction,
                             )
                         },
                     )

@@ -46,6 +46,7 @@ import com.fossnotes.core.model.StrokeLineStyle
 import com.fossnotes.core.model.StrokeMask
 import com.fossnotes.core.model.StrokeSamplePoint
 import com.fossnotes.core.model.StrokeToolType
+import com.fossnotes.core.model.StylusButtonAction
 import com.fossnotes.core.model.TableItem
 import com.fossnotes.core.model.TextBoxItem
 import com.fossnotes.core.model.ToolKind
@@ -139,6 +140,7 @@ class FossNotesCanvasView(
         fun onInfinitePannedAwayChanged(pannedAway: Boolean) {}
         fun onMiniMapPositionChanged(position: MiniMapPosition) {}
         fun onEraserStrokeCompleted() {}
+        fun onStylusButtonTrigger(action: StylusButtonAction) {}
         fun onTryFollowPdfLink(pageId: String, pageX: Float, pageY: Float): Boolean = false
         fun onPdfZoomTileNeeded(
             page: PageModel,
@@ -205,6 +207,9 @@ class FossNotesCanvasView(
     private var shapeLineStyle: StrokeLineStyle = StrokeLineStyle.SOLID
     private var shapeFillEnabled: Boolean = false
     private var shapeStrokeWidth: Float = 2.5f
+    private var studyTapeColorArgb: Int = 0xF0FFCA28.toInt()
+    private var highlighterPresetColorArgb: Int = 0x66FFEB3B
+    private var highlighterPresetSize: Float = 16f
     private var darkInversionEnabled: Boolean = false
     private var canvasInversionMode: CanvasInversionMode = CanvasInversionMode.OFF
     private var pdfInversionMode: PdfInversionMode = PdfInversionMode.FOLLOW_CANVAS
@@ -246,9 +251,13 @@ class FossNotesCanvasView(
 
     // Physical Ruler & Protractor state
     private var ruler = RulerState(visible = false)
+    private var rulerDimensionsInitialized = false
     private var draggingRulerBody = false
     private var rotatingRulerHandle = false
     private var resizingRulerHandle = false
+    private var resizingRulerThickness = false
+    private var rulerResizeStartLocalY = 0f
+    private var rulerResizeStartThickness = 0f
     private var rulerTwoFingerActive = false
     private var rulerPinchPrevMidX = 0f
     private var rulerPinchPrevMidY = 0f
@@ -620,6 +629,9 @@ class FossNotesCanvasView(
         newShapeLineStyle: StrokeLineStyle = shapeLineStyle,
         newShapeFillEnabled: Boolean = shapeFillEnabled,
         newShapeStrokeWidth: Float = shapeStrokeWidth,
+        newStudyTapeColorArgb: Int = studyTapeColorArgb,
+        newHighlighterPresetColorArgb: Int = highlighterPresetColorArgb,
+        newHighlighterPresetSize: Float = highlighterPresetSize,
         newLaserMode: LaserMode = laserMode,
         newLaserColorArgb: Int = laserColorArgb,
         newLaserFadeSeconds: Float = laserFadeSeconds,
@@ -660,6 +672,9 @@ class FossNotesCanvasView(
         shapeLineStyle = newShapeLineStyle
         shapeFillEnabled = newShapeFillEnabled
         shapeStrokeWidth = newShapeStrokeWidth
+        studyTapeColorArgb = newStudyTapeColorArgb
+        highlighterPresetColorArgb = newHighlighterPresetColorArgb
+        highlighterPresetSize = newHighlighterPresetSize
         laserMode = newLaserMode
         laserColorArgb = newLaserColorArgb
         laserFadeSeconds = newLaserFadeSeconds.coerceIn(0.5f, 6f)
@@ -870,6 +885,8 @@ class FossNotesCanvasView(
         canvasInversionMode: CanvasInversionMode = if (darkInversion) CanvasInversionMode.FULL_SMART else CanvasInversionMode.OFF,
         pdfInversionMode: PdfInversionMode = PdfInversionMode.FOLLOW_CANVAS,
         miniMapPosition: MiniMapPosition = this.miniMapPosition,
+        stylusButtonAction: StylusButtonAction = gestureRouter.stylusButtonAction,
+        stylusSecondaryButtonAction: StylusButtonAction = gestureRouter.stylusSecondaryButtonAction,
     ) {
         val posChanged = this.miniMapPosition != miniMapPosition
         val needsRedraw = darkInversionEnabled != darkInversion ||
@@ -892,6 +909,8 @@ class FossNotesCanvasView(
         }
         gestureRouter.stylusOnlyMode = stylusOnly
         gestureRouter.undoGestureEnabled = undoGestureEnabled
+        gestureRouter.stylusButtonAction = stylusButtonAction
+        gestureRouter.stylusSecondaryButtonAction = stylusSecondaryButtonAction
         gestureRouter.activeTool = if (readingMode) ToolKind.HAND else activeTool
         viewport.freeMovingPage = freeMovingPage
         viewport.dragResistance = dragResistance
@@ -935,13 +954,16 @@ class FossNotesCanvasView(
     fun setRulerVisible(visible: Boolean) {
         if (ruler.visible == visible) return
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
-        val initLen = if (width > 0) min(width * 0.72f, 340f * density).coerceAtLeast(180f * density) else 320f * density
+        val initLen = if (width > 0) min(width * 0.72f, 340f * density).coerceAtLeast(RulerState.MIN_LENGTH_DP * density) else 320f * density
+        val nextLen = if (!rulerDimensionsInitialized || ruler.lengthPx < 160f * density) initLen else ruler.lengthPx
+        val nextThickness = if (!rulerDimensionsInitialized) 62f * density else ruler.clampedThickness(ruler.thicknessPx, density)
+        rulerDimensionsInitialized = true
         ruler = ruler.copy(
             visible = visible,
             centerX = if (width > 0) width * 0.5f else ruler.centerX,
             centerY = if (height > 0) height * 0.5f else ruler.centerY,
-            lengthPx = if (ruler.lengthPx < 160f * density) initLen else ruler.lengthPx,
-            thicknessPx = 56f * density,
+            lengthPx = nextLen,
+            thicknessPx = nextThickness,
         )
         overlayView.invalidate()
     }
@@ -1568,6 +1590,20 @@ class FossNotesCanvasView(
         return gestureRouter.onTouchEvent(event)
     }
 
+    override fun onHoverEvent(event: MotionEvent): Boolean {
+        if (!readingModeEnabled && gestureRouter.onHoverOrGenericMotion(event)) {
+            return true
+        }
+        return super.onHoverEvent(event)
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (!readingModeEnabled && gestureRouter.onHoverOrGenericMotion(event)) {
+            return true
+        }
+        return super.onGenericMotionEvent(event)
+    }
+
     private fun handleSelectedRichTouch(event: MotionEvent): Boolean {
         val kind = selectedRichKind ?: return false
         val pid = selectedRichPageId ?: return false
@@ -2040,6 +2076,7 @@ class FossNotesCanvasView(
                     draggingRulerBody = false
                     rotatingRulerHandle = false
                     resizingRulerHandle = false
+                    resizingRulerThickness = false
                     rulerPinchPrevMidX = midX
                     rulerPinchPrevMidY = midY
                     rulerPinchPrevAngle = angle
@@ -2077,18 +2114,32 @@ class FossNotesCanvasView(
         val y = event.y
         val rotHandle = ruler.rotateHandleScreen(density)
         val resizeHandle = ruler.resizeHandleScreen(density)
+        val thicknessHandle = ruler.thicknessHandleScreen(density)
         val handleHitRadius = 26f * density
 
         when (action) {
             MotionEvent.ACTION_DOWN -> {
-                // 1. Resize handle (next to Rotate button)
+                // 1. Length / 2D Resize handle (right end of ruler)
                 val distResize = hypot((x - resizeHandle.x).toDouble(), (y - resizeHandle.y).toDouble()).toFloat()
                 if (distResize <= handleHitRadius) {
+                    val local = ruler.toLocal(x, y)
                     resizingRulerHandle = true
+                    rulerResizeStartLocalY = local.y
+                    rulerResizeStartThickness = ruler.thicknessPx
                     overlayView.invalidate()
                     return true
                 }
-                // 2. Rotate handle
+                // 2. Thickness Resize handle (left end of ruler: swipe vertically to make thicker/thinner)
+                val distThick = hypot((x - thicknessHandle.x).toDouble(), (y - thicknessHandle.y).toDouble()).toFloat()
+                if (distThick <= handleHitRadius) {
+                    val local = ruler.toLocal(x, y)
+                    resizingRulerThickness = true
+                    rulerResizeStartLocalY = local.y
+                    rulerResizeStartThickness = ruler.thicknessPx
+                    overlayView.invalidate()
+                    return true
+                }
+                // 3. Rotate handle
                 val distRot = hypot((x - rotHandle.x).toDouble(), (y - rotHandle.y).toDouble()).toFloat()
                 if (distRot <= handleHitRadius) {
                     rotatingRulerHandle = true
@@ -2097,7 +2148,7 @@ class FossNotesCanvasView(
                     overlayView.invalidate()
                     return true
                 }
-                // 3. Middle body drag moves the ruler (never draws ink underneath).
+                // 4. Middle body drag moves the ruler (never draws ink underneath).
                 // Leave a thin 6dp inner lip for ink tools so touching right along the ruler edge snaps cleanly.
                 val local = ruler.toLocal(x, y)
                 val halfL = ruler.lengthPx * 0.5f
@@ -2117,10 +2168,27 @@ class FossNotesCanvasView(
             MotionEvent.ACTION_MOVE -> {
                 if (resizingRulerHandle) {
                     val local = ruler.toLocal(x, y)
-                    val minLen = 180f * density
+                    val minLen = RulerState.MIN_LENGTH_DP * density
                     val maxLen = max(width.toFloat(), height.toFloat()).coerceAtLeast(400f * density) * 0.92f
                     val newLen = ((abs(local.x) + 24f * density) * 2f).coerceIn(minLen, maxLen)
-                    ruler = ruler.copy(lengthPx = newLen)
+                    // Also allow diagonal/vertical swipe on the resize handle (beyond 14dp deadzone) to adjust thickness smoothly
+                    val dy = local.y - rulerResizeStartLocalY
+                    val deadzone = 14f * density
+                    val nextThick = if (abs(dy) > deadzone) {
+                        val effDy = if (dy > 0f) dy - deadzone else dy + deadzone
+                        ruler.clampedThickness(rulerResizeStartThickness + effDy * 2f, density)
+                    } else {
+                        ruler.thicknessPx
+                    }
+                    ruler = ruler.copy(lengthPx = newLen, thicknessPx = nextThick)
+                    overlayView.invalidate()
+                    return true
+                }
+                if (resizingRulerThickness) {
+                    val local = ruler.toLocal(x, y)
+                    val dy = local.y - rulerResizeStartLocalY
+                    val nextThick = ruler.clampedThickness(rulerResizeStartThickness + dy * 2f, density)
+                    ruler = ruler.copy(thicknessPx = nextThick)
                     overlayView.invalidate()
                     return true
                 }
@@ -2143,10 +2211,11 @@ class FossNotesCanvasView(
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (rotatingRulerHandle || draggingRulerBody || resizingRulerHandle) {
+                if (rotatingRulerHandle || draggingRulerBody || resizingRulerHandle || resizingRulerThickness) {
                     rotatingRulerHandle = false
                     draggingRulerBody = false
                     resizingRulerHandle = false
+                    resizingRulerThickness = false
                     overlayView.invalidate()
                     return true
                 }
@@ -2241,9 +2310,15 @@ class FossNotesCanvasView(
     override fun shouldSuppressLongPress(): Boolean =
         activeTool == ToolKind.LASSO && lassoDragMode != 0
 
-    override fun onToolDown(event: MotionEvent, pointerId: Int, predicted: MotionEvent?, forceEraser: Boolean) {
+    override fun onStylusButtonTrigger(action: StylusButtonAction) {
+        if (!readingModeEnabled) {
+            callbacks?.onStylusButtonTrigger(action)
+        }
+    }
+
+    override fun onToolDown(event: MotionEvent, pointerId: Int, predicted: MotionEvent?, toolOverride: ToolKind?) {
         if (readingModeEnabled) return
-        val tool = if (forceEraser) ToolKind.ERASER else activeTool
+        val tool = toolOverride ?: activeTool
         val idx = event.findPointerIndex(pointerId).takeIf { it >= 0 } ?: 0
         val sx = event.getX(idx)
         val sy = event.getY(idx)
@@ -2263,15 +2338,20 @@ class FossNotesCanvasView(
                 val (edgeSign, snappedScreen) = snapped
                 val snappedPage = viewport.screenToPage(pageId, snappedScreen.x, snappedScreen.y)
                 if (snappedPage != null) {
+                    val baseRulerSize = if (tool == ToolKind.HIGHLIGHTER && activeTool != ToolKind.HIGHLIGHTER) {
+                        highlighterPresetSize
+                    } else {
+                        activeBrushSize
+                    }
                     rulerLockedEdgeSign = edgeSign
                     rulerLinePageId = pageId
                     rulerLineStartPage = snappedPage
                     rulerLineEndPage = snappedPage
                     rulerLineTool = tool
                     rulerLineEffectiveSize = if (adaptiveStrokeWidthEnabled) {
-                        (activeBrushSize / viewport.zoom.coerceIn(0.4f, 4f)).coerceIn(1.2f, 48f)
+                        (baseRulerSize / viewport.zoom.coerceIn(0.4f, 4f)).coerceIn(1.2f, 48f)
                     } else {
-                        activeBrushSize
+                        baseRulerSize
                     }
                     overlayView.invalidate()
                     return
@@ -2304,12 +2384,15 @@ class FossNotesCanvasView(
                 val transform = viewport.pageToScreenTransform(pageId) ?: return
                 val page = pages.firstOrNull { it.id == pageId } ?: return
                 val drawnOnDark = inversionPolicyForPage(page).isDarkBackground
+                val isHighlighterOverride = tool == ToolKind.HIGHLIGHTER && activeTool != ToolKind.HIGHLIGHTER
+                val strokeColor = if (isHighlighterOverride) highlighterPresetColorArgb else activeColorArgb
+                val baseBrushSize = if (isHighlighterOverride) highlighterPresetSize else activeBrushSize
                 // Active wet ink ALWAYS renders in the exact color selected in the toolbar (never inverted!)
-                val wetColor = activeColorArgb
+                val wetColor = strokeColor
                 val effectiveSize = if (adaptiveStrokeWidthEnabled) {
-                    (activeBrushSize / viewport.zoom.coerceIn(0.4f, 4f)).coerceIn(1.2f, 48f)
+                    (baseBrushSize / viewport.zoom.coerceIn(0.4f, 4f)).coerceIn(1.2f, 48f)
                 } else {
-                    activeBrushSize
+                    baseBrushSize
                 }
 
                 // Live straight-line highlighter (stays straight while dragging at any angle!)
@@ -2419,7 +2502,7 @@ class FossNotesCanvasView(
                     pageId = pageId,
                     layerId = activeLayerId.ifEmpty { layers.firstOrNull()?.id.orEmpty() },
                     brushFamilyId = familyId,
-                    originalColorArgb = activeColorArgb,
+                    originalColorArgb = strokeColor,
                     toolKind = tool,
                     drawnOnDark = drawnOnDark,
                 )
@@ -2563,9 +2646,9 @@ class FossNotesCanvasView(
         }
     }
 
-    override fun onToolMove(event: MotionEvent, pointerId: Int, predicted: MotionEvent?, forceEraser: Boolean) {
+    override fun onToolMove(event: MotionEvent, pointerId: Int, predicted: MotionEvent?, toolOverride: ToolKind?) {
         if (readingModeEnabled) return
-        val tool = if (forceEraser || holdEraseActive) ToolKind.ERASER else activeTool
+        val tool = if (holdEraseActive) ToolKind.ERASER else (toolOverride ?: activeTool)
         val idx = event.findPointerIndex(pointerId).takeIf { it >= 0 } ?: 0
         val sx = event.getX(idx)
         val sy = event.getY(idx)
@@ -2861,12 +2944,12 @@ class FossNotesCanvasView(
         }
     }
 
-    override fun onToolUp(event: MotionEvent, pointerId: Int, forceEraser: Boolean) {
+    override fun onToolUp(event: MotionEvent, pointerId: Int, toolOverride: ToolKind?) {
         if (readingModeEnabled) return
         cancelHoldToEraseTimer()
         val wasHoldErase = holdEraseActive
         holdEraseActive = false
-        val tool = if (forceEraser || wasHoldErase) ToolKind.ERASER else activeTool
+        val tool = if (wasHoldErase) ToolKind.ERASER else (toolOverride ?: activeTool)
 
         if (rulerLinePageId != null && rulerLineStartPage != null && rulerLineEndPage != null) {
             commitRulerStroke(rulerLinePageId!!, rulerLineStartPage!!, rulerLineEndPage!!, rulerLineTool, rulerLineEffectiveSize)
@@ -2974,7 +3057,7 @@ class FossNotesCanvasView(
                 overlayView.invalidate()
 
                 // Auto-return to previously active pen when using the Eraser tool normally
-                if (!forceEraser && !wasHoldErase) {
+                if (toolOverride == null && !wasHoldErase) {
                     DebugTraceLogger.log("Canvas", "onEraserStrokeCompleted", "mode=${eraserMode.name}")
                     callbacks?.onEraserStrokeCompleted()
                 }
@@ -3231,7 +3314,7 @@ class FossNotesCanvasView(
                 if (pid != null && start != null && end != null && hypot((end.x - start.x).toDouble(), (end.y - start.y).toDouble()) > 12.0) {
                     val kind = if (tool == ToolKind.STUDY_TAPE) ShapeKind.STUDY_TAPE else activeShapeKind
                     val fillColor = when {
-                        kind == ShapeKind.STUDY_TAPE -> 0xF0FFCA28.toInt()
+                        kind == ShapeKind.STUDY_TAPE -> studyTapeColorArgb
                         shapeFillEnabled -> (activeColorArgb and 0x00FFFFFF) or 0x33000000
                         else -> 0x00000000
                     }
@@ -4912,7 +4995,7 @@ class FossNotesCanvasView(
                             canvas.drawRoundRect(rect, 6f, 6f, hl)
                         }
                         ToolKind.STUDY_TAPE -> {
-                            val tape = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCCFFCA28.toInt() }
+                            val tape = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = studyTapeColorArgb }
                             canvas.drawRoundRect(rect, 8f, 8f, tape)
                         }
                         ToolKind.SHAPE -> {
@@ -5060,7 +5143,11 @@ class FossNotesCanvasView(
 
             val bodyBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE6222832.toInt() }
             val bodyBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (rulerLinePageId != null) 0xFF64B5F6.toInt() else 0xCC607D8B.toInt()
+                color = if (rulerLinePageId != null || resizingRulerThickness || resizingRulerHandle) {
+                    0xFF64B5F6.toInt()
+                } else {
+                    0xCC607D8B.toInt()
+                }
                 style = Paint.Style.STROKE
                 strokeWidth = 1.6f * density
             }
@@ -5079,69 +5166,78 @@ class FossNotesCanvasView(
 
             // Density-scaled millimeter / centimeter graduations along both straightedges
             val mmStep = 5.5f * density
+            val maxTickLen = (halfT * 0.42f).coerceAtLeast(3.5f * density)
             var x = -halfL + 10f * density
             var tickIdx = 0
+            val thickHandleX = ruler.thicknessHandleLocalX(density)
+            val rotX = ruler.rotateHandleLocalX(density)
+            val resizeX = ruler.resizeHandleLocalX(density)
             while (x <= halfL - 10f * density) {
                 val isMajor = tickIdx % 10 == 0
                 val isMid = tickIdx % 5 == 0
-                val len = when {
+                val rawLen = when {
                     isMajor -> 12f * density
                     isMid -> 8f * density
                     else -> 4.5f * density
                 }
+                val len = min(rawLen, maxTickLen)
                 canvas.drawLine(x, -halfT, x, -halfT + len, tickPaint)
                 canvas.drawLine(x, halfT, x, halfT - len, tickPaint)
-                if (isMajor && tickIdx > 0 && abs(x) > 30f * density && x < ruler.rotateHandleLocalX(density) - 24f * density) {
-                    canvas.drawText("${tickIdx / 10}", x, -halfT + 20f * density, tickLabelPaint)
+                if (isMajor &&
+                    tickIdx > 0 &&
+                    halfT >= 28f * density &&
+                    abs(x) > 28f * density &&
+                    x > thickHandleX + 22f * density &&
+                    x < rotX - 22f * density
+                ) {
+                    canvas.drawText("${tickIdx / 10}", x, -halfT + len + 9f * density, tickLabelPaint)
                 }
                 x += mmStep
                 tickIdx++
             }
 
-            // Left-side subtle drag grip dots
-            val gripX = -halfL + 24f * density
-            if (gripX < -40f * density) {
-                val gripDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x8894A3B8.toInt() }
-                for (row in -1..1) {
-                    canvas.drawCircle(gripX - 3.5f * density, row * 6f * density, 1.8f * density, gripDot)
-                    canvas.drawCircle(gripX + 3.5f * density, row * 6f * density, 1.8f * density, gripDot)
-                }
-            }
+            // Adaptive button & badge radii so thin or thick rulers both render crisply
+            val badgeR = min(17f * density, (halfT * 0.72f).coerceAtLeast(11f * density))
+            val btnR = min(14.5f * density, (halfT * 0.64f).coerceAtLeast(10.5f * density))
 
             // Center angle degree badge
-            val badgeR = 17f * density
             val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2563EB.toInt() }
             canvas.drawCircle(0f, 0f, badgeR, badgePaint)
             val degPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
-                textSize = 11.5f * density
+                textSize = min(11.5f * density, badgeR * 0.72f)
                 isFakeBoldText = true
                 textAlign = Paint.Align.CENTER
             }
-            canvas.drawText("${ruler.normalizedAngleDeg()}°", 0f, 4f * density, degPaint)
+            canvas.drawText("${ruler.normalizedAngleDeg()}°", 0f, degPaint.textSize * 0.36f, degPaint)
 
-            // Rotate button (↻) and Resize button (↔) right next to each other on the right side
-            val rotX = ruler.rotateHandleLocalX(density)
-            val resizeX = ruler.resizeHandleLocalX(density)
-            val btnR = 14.5f * density
             val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
-                textSize = 14f * density
+                textSize = min(14f * density, btnR * 0.96f)
                 isFakeBoldText = true
                 textAlign = Paint.Align.CENTER
             }
+            val iconBaselineY = iconPaint.textSize * 0.36f
 
+            // Left end: Thickness Resize button (↕ — swipe perpendicular to ruler to make thicker/thinner)
+            val thickBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (resizingRulerThickness) 0xFFF59E0B.toInt() else 0xFFB45309.toInt()
+            }
+            canvas.drawCircle(thickHandleX, 0f, btnR, thickBg)
+            canvas.drawText("↕", thickHandleX, iconBaselineY, iconPaint)
+
+            // Right side: Rotate button (↻) and Length/2D Resize button (↔)
             val rotBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = if (rotatingRulerHandle) 0xFF3B82F6.toInt() else 0xFF1E40AF.toInt()
             }
             canvas.drawCircle(rotX, 0f, btnR, rotBg)
-            canvas.drawText("↻", rotX, 5f * density, iconPaint)
+            canvas.drawText("↻", rotX, iconBaselineY, iconPaint)
 
             val resizeBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = if (resizingRulerHandle) 0xFF10B981.toInt() else 0xFF0F766E.toInt()
             }
             canvas.drawCircle(resizeX, 0f, btnR, resizeBg)
-            canvas.drawText("↔", resizeX, 5f * density, iconPaint)
+            canvas.drawText("↔", resizeX, iconBaselineY, iconPaint)
 
             canvas.restore()
         }

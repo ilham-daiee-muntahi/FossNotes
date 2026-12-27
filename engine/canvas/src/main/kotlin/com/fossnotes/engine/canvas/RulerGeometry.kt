@@ -41,25 +41,42 @@ data class RulerState(
         return a
     }
 
-    /** Local X coordinate of the Resize button (right end of ruler). */
+    /** Local X coordinate of the Length Resize button (right end of ruler). */
     fun resizeHandleLocalX(density: Float = 1f): Float {
         val halfL = lengthPx * 0.5f
         return (halfL - 24f * density).coerceAtLeast(52f * density)
     }
 
-    /** Local X coordinate of the Rotate button (directly beside the Resize button). */
+    /** Local X coordinate of the Rotate button (directly beside the Length Resize button). */
     fun rotateHandleLocalX(density: Float = 1f): Float {
         val resizeX = resizeHandleLocalX(density)
         return (resizeX - 42f * density).coerceAtLeast(28f * density)
+    }
+
+    /** Local X coordinate of the Thickness Resize button (left end of ruler, symmetric with length handle). */
+    fun thicknessHandleLocalX(density: Float = 1f): Float {
+        val halfL = lengthPx * 0.5f
+        return -(halfL - 24f * density).coerceAtLeast(44f * density)
     }
 
     fun rotateHandleScreen(density: Float = 1f): Point2D = toScreen(rotateHandleLocalX(density), 0f)
 
     fun resizeHandleScreen(density: Float = 1f): Point2D = toScreen(resizeHandleLocalX(density), 0f)
 
+    fun thicknessHandleScreen(density: Float = 1f): Point2D = toScreen(thicknessHandleLocalX(density), 0f)
+
+    fun clampedThickness(rawThicknessPx: Float, density: Float = 1f): Float =
+        rawThicknessPx.coerceIn(MIN_THICKNESS_DP * density, MAX_THICKNESS_DP * density)
+
     fun isPointInsideBody(sx: Float, sy: Float, marginPx: Float = 0f): Boolean {
         val local = toLocal(sx, sy)
         return abs(local.x) <= lengthPx * 0.5f + marginPx && abs(local.y) <= thicknessPx * 0.5f + marginPx
+    }
+
+    companion object {
+        const val MIN_LENGTH_DP = 180f
+        const val MIN_THICKNESS_DP = 44f
+        const val MAX_THICKNESS_DP = 280f
     }
 
     /**

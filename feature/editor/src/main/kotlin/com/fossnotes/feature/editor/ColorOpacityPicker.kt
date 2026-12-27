@@ -74,7 +74,9 @@ fun CheckeredColorDot(
     borderWidth: Dp = 1.5.dp,
     modifier: Modifier = Modifier,
 ) {
-    val isFullyTransparent = AndroidColor.alpha(colorArgb) == 0
+    val alpha = AndroidColor.alpha(colorArgb)
+    val isFullyTransparent = alpha == 0
+    val isFullyOpaque = alpha == 255
     Box(
         modifier = modifier
             .size(size)
@@ -83,24 +85,26 @@ fun CheckeredColorDot(
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.size(size)) {
-            val cell = (this.size.width / 4f).coerceAtLeast(3f)
-            var y = 0f
-            var row = 0
-            while (y < this.size.height) {
-                var x = 0f
-                var col = 0
-                while (x < this.size.width) {
-                    val light = (row + col) % 2 == 0
-                    drawRect(
-                        color = if (light) Color(0xFFD0D4DC) else Color(0xFF7B808A),
-                        topLeft = Offset(x, y),
-                        size = Size(cell, cell),
-                    )
-                    x += cell
-                    col++
+            if (!isFullyOpaque) {
+                val cell = (this.size.width / 4f).coerceAtLeast(3f)
+                var y = 0f
+                var row = 0
+                while (y < this.size.height) {
+                    var x = 0f
+                    var col = 0
+                    while (x < this.size.width) {
+                        val light = (row + col) % 2 == 0
+                        drawRect(
+                            color = if (light) Color(0xFFD0D4DC) else Color(0xFF7B808A),
+                            topLeft = Offset(x, y),
+                            size = Size(cell, cell),
+                        )
+                        x += cell
+                        col++
+                    }
+                    y += cell
+                    row++
                 }
-                y += cell
-                row++
             }
             if (!isFullyTransparent) {
                 drawRect(color = Color(colorArgb))
@@ -146,7 +150,7 @@ fun UnifiedColorOpacityPicker(
 
     var hue by remember { mutableFloatStateOf(initialHsv[0]) }
     var sat by remember { mutableFloatStateOf(initialHsv[1]) }
-    var brightness by remember { mutableFloatStateOf(initialHsv[2].coerceAtLeast(0.08f)) }
+    var brightness by remember { mutableFloatStateOf(initialHsv[2]) }
     var hexInput by remember(selectedColorArgb) {
         mutableStateOf(String.format("#%06X", selectedColorArgb and 0x00FFFFFF))
     }
@@ -327,7 +331,7 @@ fun UnifiedColorOpacityPicker(
                         val pct = if (initialOpacityPct == 0) 100 else initialOpacityPct
                         onSelectColor(combineRgbAndOpacity(rgb, pct))
                     },
-                    valueRange = 0.05f..1f,
+                    valueRange = 0f..1f,
                     colors = SliderDefaults.colors(
                         thumbColor = Color.White,
                         activeTrackColor = colors.accentBlue,

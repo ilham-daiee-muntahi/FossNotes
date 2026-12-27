@@ -130,7 +130,11 @@ data class ToolPopoverCallbacks(
     val onSetLaserMode: (LaserMode) -> Unit = {},
     val onSetLaserColor: (Int) -> Unit = {},
     val onSetLaserFadeSeconds: (Float) -> Unit = {},
+    val onSetStudyTapeColor: (Int) -> Unit = {},
     val onSelectQuickColor: (Int) -> Unit = onSelectColor,
+    val onUpdateQuickColorSlot: (isHighlighter: Boolean, slotIndex: Int, colorArgb: Int, currentSlots: List<Int>) -> Unit = { _, _, _, _ -> },
+    val onResetQuickColors: (isHighlighter: Boolean) -> Unit = {},
+    val onEditQuickColorSlot: ((isHighlighter: Boolean, slotIndex: Int) -> Unit)? = null,
     val onToggleEraserAutoReturn: () -> Unit = {},
 )
 
@@ -653,6 +657,30 @@ fun ToolSettingsPopover(
                     )
                 }
 
+                ToolKind.STUDY_TAPE -> {
+                    val tapeColor = settings.studyTapeColorArgb
+                    val tapeAlphaPct = ((android.graphics.Color.alpha(tapeColor) / 255f) * 100f).roundToInt().coerceIn(5, 100)
+                    StudyTapeLivePreviewCard(
+                        tapeColorArgb = tapeColor,
+                        opacityPct = tapeAlphaPct,
+                    )
+                    HorizontalDivider(color = colors.popoverDivider)
+                    UnifiedColorOpacityPicker(
+                        presetColors = InkColorPalette.STUDY_TAPE_COLORS,
+                        selectedColorArgb = tapeColor,
+                        customColors = settings.customPaletteColors,
+                        onSelectColor = callbacks.onSetStudyTapeColor,
+                        onSaveCustomColor = callbacks.onSaveCustomColor,
+                        onRemoveCustomColor = callbacks.onRemoveCustomColor,
+                        title = tr("Tape Color & Opacity"),
+                    )
+                    Text(
+                        text = tr("Drag across text to cover it for active recall. Tap any tape to reveal or hide."),
+                        fontSize = 11.sp,
+                        color = colors.textMuted,
+                    )
+                }
+
                 ToolKind.LASER -> {
                     PopoverSegmentedTabs(
                         options = LaserMode.entries.map { it.displayName },
@@ -706,8 +734,144 @@ fun ToolSettingsPopover(
                     )
                 }
             }
+
+            // Discoverable "Quick Colors" editor strip for ink & shape tools
+            val showQuickSlotEditor = callbacks.onEditQuickColorSlot != null &&
+                (tool == ToolKind.FOUNTAIN ||
+                    tool == ToolKind.CALLIGRAPHY ||
+                    tool == ToolKind.BALLPOINT ||
+                    (tool == ToolKind.PENCIL && settings.pencilMode == PencilMode.PENCIL) ||
+                    tool == ToolKind.HIGHLIGHTER ||
+                    tool == ToolKind.SHAPE)
+            if (showQuickSlotEditor) {
+                val isHl = tool == ToolKind.HIGHLIGHTER
+                val isDarkCanvas = settings.effectiveCanvasInversionMode() != com.fossnotes.core.model.CanvasInversionMode.OFF
+                val slots = resolveQuickColorSlots(
+                    isHighlighter = isHl,
+                    savedPenSlots = settings.quickPenColors,
+                    savedHighlighterSlots = settings.quickHighlighterColors,
+                    isDarkUiOrCanvas = colors.isDark || isDarkCanvas,
+                )
+                HorizontalDivider(color = colors.popoverDivider)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        Text(
+                            text = tr("Quick Color Slots"),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textPrimary,
+                        )
+                        Text(
+                            text = tr("Tap a slot to customize"),
+                            fontSize = 10.sp,
+                            color = colors.textMuted,
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        slots.forEachIndexed { idx, slotArgb ->
+                            CheckeredColorDot(
+                                colorArgb = slotArgb,
+                                size = 24.dp,
+                                borderColor = colors.pillBorder,
+                                borderWidth = 1.4.dp,
+                                modifier = Modifier.clickable {
+                                    callbacks.onEditQuickColorSlot?.invoke(isHl, idx)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun StudyTapeLivePreviewCard(
+    tapeColorArgb: Int,
+    opacityPct: Int,
+) {
+    val colors = NoteinTheme.colors
+    val lum = 0.299f * android.graphics.Color.red(tapeColorArgb) +
+        0.587f * android.graphics.Color.green(tapeColorArgb) +
+        0.114f * android.graphics.Color.blue(tapeColorArgb)
+    val baseAlpha = android.graphics.Color.alpha(tapeColorArgb) / 255f
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (colors.isDark) Color(0xFF1A1A1E) else Color(0xFFF3F5F9))
+            .border(1.dp, colors.pillBorder, RoundedCornerShape(10.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = tr("Hidden Answer · Active Recall"),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = colors.textPrimary,
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.76f)
+                .height(30.dp)
+                .clip(RoundedCornerShape(6.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawRect(color = Color(tapeColorArgb))
+                val stripeAlpha = (baseAlpha * 0.24f).coerceIn(0.08f, 0.25f)
+                val stripeColor = (if (lum < 90f) Color.White else Color.Black).copy(alpha = stripeAlpha)
+                var sx = 14f
+                while (sx < size.width + 16f) {
+                    drawLine(
+                        color = stripeColor,
+                        start = Offset(sx, 2f),
+                        end = Offset(sx - 10f, size.height - 2f),
+                        strokeWidth = 3f,
+                    )
+                    sx += 20f
+                }
+            }
+            Text(
+                text = "${opacityPct}%",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (lum < 120f) Color.White.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.75f),
+            )
+        }
+    }
+}
+
+internal fun resolveQuickColorSlots(
+    isHighlighter: Boolean,
+    savedPenSlots: List<Int>,
+    savedHighlighterSlots: List<Int>,
+    isDarkUiOrCanvas: Boolean,
+): List<Int> {
+    if (isHighlighter) {
+        if (savedHighlighterSlots.size == 4) return savedHighlighterSlots
+        return listOf(
+            0x66FFEB3B,
+            0x664CAF50,
+            0x66FF80AB,
+            0x6640C4FF,
+        )
+    }
+    if (savedPenSlots.size == 4) return savedPenSlots
+    return listOf(
+        if (isDarkUiOrCanvas) 0xFFFFFFFF.toInt() else 0xFF000000.toInt(),
+        0xFF3E7BFA.toInt(),
+        0xFFE53935.toInt(),
+        0xFF43A047.toInt(),
+    )
 }
 
 @Composable

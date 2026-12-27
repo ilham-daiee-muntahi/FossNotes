@@ -482,28 +482,54 @@ object RichElementPainter {
             }
             ShapeKind.STUDY_TAPE -> {
                 val rect = RectF(left, top, right, bottom)
+                val baseFill = if (Color.alpha(shape.fillColorArgb) > 0) shape.fillColorArgb else 0xF0FFCA28.toInt()
+                val baseAlpha = Color.alpha(baseFill)
+                val lum = 0.299f * Color.red(baseFill) + 0.587f * Color.green(baseFill) + 0.114f * Color.blue(baseFill)
                 val tapePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     style = Paint.Style.FILL
                     color = if (shape.tapeRevealed) {
-                        (shape.fillColorArgb and 0x00FFFFFF) or 0x28000000
+                        (baseFill and 0x00FFFFFF) or ((baseAlpha * 0.18f).toInt().coerceIn(22, 48) shl 24)
                     } else {
-                        if (Color.alpha(shape.fillColorArgb) > 0) shape.fillColorArgb else 0xF0FFCA28.toInt()
+                        baseFill
                     }
                 }
                 canvas.drawRoundRect(rect, 8f, 8f, tapePaint)
                 if (!shape.tapeRevealed) {
+                    val stripeAlpha = (baseAlpha * 0.22f).toInt().coerceIn(18, 60)
+                    val stripeRgb = if (lum < 90f) 0x00FFFFFF else 0x00000000
                     val stripePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = 0x33000000
+                        color = stripeRgb or (stripeAlpha shl 24)
                         strokeWidth = 3f
                     }
+                    canvas.save()
+                    canvas.clipRect(rect)
                     var sx = left + 14f
-                    while (sx < right - 6f) {
-                        canvas.drawLine(sx, top + 4f, sx - 10f, bottom - 4f, stripePaint)
+                    while (sx < right + 12f) {
+                        canvas.drawLine(sx, top + 3f, sx - 10f, bottom - 3f, stripePaint)
                         sx += 22f
                     }
+                    canvas.restore()
+                }
+                val borderAlpha = if (shape.tapeRevealed) {
+                    (baseAlpha * 0.65f).toInt().coerceIn(80, 170)
+                } else {
+                    (baseAlpha * 0.72f).toInt().coerceIn(90, 190)
+                }
+                val borderRgb = if (lum < 70f) {
+                    Color.rgb(
+                        (Color.red(baseFill) + 90).coerceAtMost(255),
+                        (Color.green(baseFill) + 90).coerceAtMost(255),
+                        (Color.blue(baseFill) + 90).coerceAtMost(255),
+                    ) and 0x00FFFFFF
+                } else {
+                    Color.rgb(
+                        (Color.red(baseFill) * 0.65f).toInt(),
+                        (Color.green(baseFill) * 0.65f).toInt(),
+                        (Color.blue(baseFill) * 0.65f).toInt(),
+                    ) and 0x00FFFFFF
                 }
                 val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = 0xAA795548.toInt()
+                    color = borderRgb or (borderAlpha shl 24)
                     style = Paint.Style.STROKE
                     strokeWidth = 2f
                     if (shape.tapeRevealed) pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)

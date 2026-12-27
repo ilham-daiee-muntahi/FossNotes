@@ -171,8 +171,10 @@ fun EditorScreen(
                 EditorFloatingOverlaysLayer(
                     state = state,
                     ui = ui,
+                    launchers = launchers,
                     context = context,
                     viewModel = viewModel,
+                    isLandscape = isLandscape,
                     penDockExpanded = penDockExpanded,
                     onSetPenDockExpanded = setPenDockExpanded,
                 )
@@ -370,8 +372,12 @@ private fun dispatchToolbarItemClick(
         ToolbarItemId.INSERT_FILE -> launchers.launchFilePicker()
         ToolbarItemId.INSERT_STICKER -> ui.showStickerPicker = true
         ToolbarItemId.INSERT_AUDIO -> {
-            if (state.isRecordingAudio) viewModel.toggleAudioRecording()
-            else launchers.launchMicPermission()
+            if (state.isRecordingAudio) {
+                viewModel.toggleAudioRecording()
+                ui.showAudioRecorderPill = false
+            } else {
+                ui.showAudioRecorderPill = !ui.showAudioRecorderPill
+            }
         }
         ToolbarItemId.AUDIO_PLAYBACK -> {
             if (state.audioAttachments.size == 1 && state.playingAudioId == null) {
@@ -403,7 +409,7 @@ private fun dispatchToolbarItemClick(
             }
         }
         ToolbarItemId.CIRCLE_TO_ASK -> {
-            if (state.activeTool == ToolKind.CIRCLE_ASK) {
+            if (!state.settings.isAiConfigured || state.activeTool == ToolKind.CIRCLE_ASK) {
                 ui.aiSheetInitialTab = 0
                 ui.showAiSheet = true
             } else {
@@ -1003,7 +1009,7 @@ internal fun ScrollableToolbarStrip(
                     ToolbarItemId.LASSO -> LucideIcons.Lasso
                     ToolbarItemId.TEXT_BOX -> LucideIcons.Type
                     ToolbarItemId.SHAPE -> LucideIcons.Shapes
-                    ToolbarItemId.STUDY_TAPE -> LucideIcons.Highlighter
+                    ToolbarItemId.STUDY_TAPE -> LucideIcons.StudyTape
                     ToolbarItemId.INSERT_IMAGE -> LucideIcons.Image
                     ToolbarItemId.INSERT_FILE -> LucideIcons.Paperclip
                     ToolbarItemId.INSERT_STICKER -> LucideIcons.Sticker

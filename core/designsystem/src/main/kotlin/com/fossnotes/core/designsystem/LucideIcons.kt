@@ -791,4 +791,14 @@ object LucideIcons {
         )
     }
 
+    val StudyTape: ImageVector by lazy {
+        buildIcon(
+            "StudyTape",
+            "M4 7h16a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z",
+            "M9 7l-4 10",
+            "M14 7l-4 10",
+            "M19 7l-4 10",
+        )
+    }
+
 }

@@ -24,6 +24,7 @@ import com.fossnotes.core.model.PageNumberPosition
 import com.fossnotes.core.model.PdfInversionMode
 import com.fossnotes.core.model.PencilMode
 import com.fossnotes.core.model.StrokeLineStyle
+import com.fossnotes.core.model.StylusButtonAction
 import com.fossnotes.core.model.TextSelectionMode
 import com.fossnotes.core.model.ToolbarItemId
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -36,6 +37,8 @@ private val Context.editorDataStore: DataStore<Preferences> by preferencesDataSt
 
 data class EditorSettings(
     val stylusOnlyMode: Boolean = false,
+    val stylusButtonAction: StylusButtonAction = StylusButtonAction.ERASER,
+    val stylusSecondaryButtonAction: StylusButtonAction = StylusButtonAction.NONE,
     val darkCanvasInversion: Boolean = false,
     val canvasInversionMode: CanvasInversionMode = CanvasInversionMode.OFF,
     val pdfInversionMode: PdfInversionMode = PdfInversionMode.FOLLOW_CANVAS,
@@ -68,6 +71,8 @@ data class EditorSettings(
     val shapeLineStyle: StrokeLineStyle = StrokeLineStyle.SOLID,
     val shapeFillEnabled: Boolean = false,
     val shapeStrokeWidth: Float = 2.5f,
+    // Study Tape settings (ARGB color with customizable opacity)
+    val studyTapeColorArgb: Int = 0xF0FFCA28.toInt(),
     // Laser Pointer settings
     val laserMode: LaserMode = LaserMode.TRAIL,
     val laserColorArgb: Int = 0xFFFF1744.toInt(),
@@ -82,8 +87,10 @@ data class EditorSettings(
     // Audio & Ink-Sync settings
     val audioPlaybackSpeed: Float = 1.0f,
     val audioInkSyncEnabled: Boolean = true,
-    // Custom saved color swatches (ARGB ints)
+    // Custom saved color swatches (ARGB ints) & editable 4 quick-color slots
     val customPaletteColors: List<Int> = emptyList(),
+    val quickPenColors: List<Int> = emptyList(),
+    val quickHighlighterColors: List<Int> = emptyList(),
     // Favorite tools set (names of ToolKind)
     val favoriteToolNames: Set<String> = emptySet(),
     // Gesture & Page settings
@@ -140,6 +147,16 @@ data class EditorSettings(
     val lastUsedFontFamily: String = "sans-serif",
     val debugOverlayEnabled: Boolean = false,
 ) {
+    val isAiConfigured: Boolean
+        get() {
+            if (aiApiKey.isNotBlank()) return true
+            val lower = aiBaseUrl.trim().lowercase()
+            return lower.contains("://localhost") ||
+                lower.contains("://127.0.0.1") ||
+                lower.contains("://10.0.2.2") ||
+                lower.contains("://[::1]")
+        }
+
     val isGoogleDriveConnected: Boolean
         get() = googleAccessToken.isNotBlank() || googleRefreshToken.isNotBlank()
 
@@ -173,6 +190,8 @@ class EditorPreferences @Inject constructor(
 ) {
     private object Keys {
         val STYLUS_ONLY = booleanPreferencesKey("stylus_only_mode")
+        val STYLUS_BUTTON_ACTION = stringPreferencesKey("stylus_button_action")
+        val STYLUS_SECONDARY_BUTTON_ACTION = stringPreferencesKey("stylus_secondary_button_action")
         val DARK_INVERSION = booleanPreferencesKey("dark_canvas_inversion")
         val CANVAS_INVERSION_MODE = stringPreferencesKey("canvas_inversion_mode")
         val PDF_INVERSION_MODE = stringPreferencesKey("pdf_inversion_mode")
@@ -204,12 +223,15 @@ class EditorPreferences @Inject constructor(
         val SHAPE_LINE_STYLE = stringPreferencesKey("shape_line_style")
         val SHAPE_FILL_ENABLED = booleanPreferencesKey("shape_fill_enabled")
         val SHAPE_STROKE_WIDTH = floatPreferencesKey("shape_stroke_width")
+        val STUDY_TAPE_COLOR_ARGB = intPreferencesKey("study_tape_color_argb")
         val LASER_MODE = stringPreferencesKey("laser_mode")
         val LASER_COLOR_ARGB = intPreferencesKey("laser_color_argb")
         val LASER_FADE_SECONDS = floatPreferencesKey("laser_fade_seconds")
         val AUDIO_PLAYBACK_SPEED = floatPreferencesKey("audio_playback_speed")
         val AUDIO_INK_SYNC_ENABLED = booleanPreferencesKey("audio_ink_sync_enabled")
         val CUSTOM_PALETTE_COLORS = stringPreferencesKey("custom_palette_colors")
+        val QUICK_PEN_COLORS = stringPreferencesKey("quick_pen_colors")
+        val QUICK_HIGHLIGHTER_COLORS = stringPreferencesKey("quick_highlighter_colors")
         val FAVORITE_TOOLS = stringPreferencesKey("favorite_tools")
 
         val UNDO_GESTURE = booleanPreferencesKey("undo_gesture_enabled")
@@ -292,6 +314,16 @@ class EditorPreferences @Inject constructor(
             ?.split(",")
             ?.mapNotNull { it.trim().toIntOrNull() }
             .orEmpty()
+        val quickPenColors = prefs[Keys.QUICK_PEN_COLORS]
+            ?.split(",")
+            ?.mapNotNull { it.trim().toIntOrNull() }
+            ?.take(4)
+            .orEmpty()
+        val quickHighlighterColors = prefs[Keys.QUICK_HIGHLIGHTER_COLORS]
+            ?.split(",")
+            ?.mapNotNull { it.trim().toIntOrNull() }
+            ?.take(4)
+            .orEmpty()
 
         val legacyDark = prefs[Keys.DARK_INVERSION] ?: false
         val parsedCanvasInversion = prefs[Keys.CANVAS_INVERSION_MODE]
@@ -305,6 +337,12 @@ class EditorPreferences @Inject constructor(
 
         EditorSettings(
             stylusOnlyMode = prefs[Keys.STYLUS_ONLY] ?: false,
+            stylusButtonAction = prefs[Keys.STYLUS_BUTTON_ACTION]
+                ?.let { runCatching { StylusButtonAction.valueOf(it) }.getOrNull() }
+                ?: StylusButtonAction.ERASER,
+            stylusSecondaryButtonAction = prefs[Keys.STYLUS_SECONDARY_BUTTON_ACTION]
+                ?.let { runCatching { StylusButtonAction.valueOf(it) }.getOrNull() }
+                ?: StylusButtonAction.NONE,
             darkCanvasInversion = parsedCanvasInversion != CanvasInversionMode.OFF,
             canvasInversionMode = parsedCanvasInversion,
             pdfInversionMode = parsedPdfInversion,
@@ -339,6 +377,7 @@ class EditorPreferences @Inject constructor(
                 ?: StrokeLineStyle.SOLID,
             shapeFillEnabled = prefs[Keys.SHAPE_FILL_ENABLED] ?: false,
             shapeStrokeWidth = prefs[Keys.SHAPE_STROKE_WIDTH] ?: 2.5f,
+            studyTapeColorArgb = prefs[Keys.STUDY_TAPE_COLOR_ARGB] ?: 0xF0FFCA28.toInt(),
             laserMode = prefs[Keys.LASER_MODE]?.let { runCatching { LaserMode.valueOf(it) }.getOrNull() }
                 ?: LaserMode.TRAIL,
             laserColorArgb = prefs[Keys.LASER_COLOR_ARGB] ?: 0xFFFF1744.toInt(),
@@ -361,6 +400,8 @@ class EditorPreferences @Inject constructor(
             audioPlaybackSpeed = prefs[Keys.AUDIO_PLAYBACK_SPEED] ?: 1.0f,
             audioInkSyncEnabled = prefs[Keys.AUDIO_INK_SYNC_ENABLED] ?: true,
             customPaletteColors = customColors,
+            quickPenColors = quickPenColors,
+            quickHighlighterColors = quickHighlighterColors,
             favoriteToolNames = favTools,
             undoGestureEnabled = prefs[Keys.UNDO_GESTURE] ?: true,
             addPageMode = prefs[Keys.ADD_PAGE_MODE]?.let { runCatching { AddPageMode.valueOf(it) }.getOrNull() }
@@ -429,6 +470,30 @@ class EditorPreferences @Inject constructor(
 
     suspend fun setStylusOnly(enabled: Boolean) {
         context.editorDataStore.edit { it[Keys.STYLUS_ONLY] = enabled }
+    }
+
+    suspend fun setStylusButtonAction(action: StylusButtonAction) {
+        context.editorDataStore.edit { it[Keys.STYLUS_BUTTON_ACTION] = action.name }
+    }
+
+    suspend fun setStylusSecondaryButtonAction(action: StylusButtonAction) {
+        context.editorDataStore.edit { it[Keys.STYLUS_SECONDARY_BUTTON_ACTION] = action.name }
+    }
+
+    suspend fun setStudyTapeColor(colorArgb: Int) {
+        context.editorDataStore.edit { it[Keys.STUDY_TAPE_COLOR_ARGB] = colorArgb }
+    }
+
+    suspend fun setQuickPenColors(colors: List<Int>) {
+        context.editorDataStore.edit {
+            it[Keys.QUICK_PEN_COLORS] = colors.take(4).joinToString(",")
+        }
+    }
+
+    suspend fun setQuickHighlighterColors(colors: List<Int>) {
+        context.editorDataStore.edit {
+            it[Keys.QUICK_HIGHLIGHTER_COLORS] = colors.take(4).joinToString(",")
+        }
     }
 
     suspend fun setDarkCanvasInversion(enabled: Boolean) {

@@ -167,7 +167,7 @@ private val DarkColors = darkColorScheme(
 
 object InkColorPalette {
     val STANDARD = listOf(
-        0xFF1A1C1E.toInt(),
+        0xFF000000.toInt(),
         0xFFFFFFFF.toInt(),
         0xFF4C6EF5.toInt(),
         0xFF1565C0.toInt(),
@@ -187,8 +187,22 @@ object InkColorPalette {
         0xFFCE93D8.toInt(),
     )
 
+    val STUDY_TAPE = listOf(
+        0xF0FFCA28.toInt(), // Classic Amber
+        0xF0FFF176.toInt(), // Soft Yellow
+        0xF0FF8A65.toInt(), // Coral
+        0xF0F06292.toInt(), // Rose Pink
+        0xF0BA68C8.toInt(), // Lavender
+        0xF042A5F5.toInt(), // Sky Blue
+        0xF026A69A.toInt(), // Teal
+        0xF066BB6A.toInt(), // Mint Green
+        0xF0546E7A.toInt(), // Slate
+        0xF0000000.toInt(), // Black
+    )
+
     val PEN_COLORS = STANDARD
     val HIGHLIGHTER_COLORS = HIGHLIGHTER
+    val STUDY_TAPE_COLORS = STUDY_TAPE
 }
 
 @Composable
