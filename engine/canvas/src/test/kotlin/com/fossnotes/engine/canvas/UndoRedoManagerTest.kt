@@ -87,4 +87,50 @@ class UndoRedoManagerTest {
         val redoneSnapshot = store["p1"].orEmpty().associateBy { it.id }
         assertThat(redoneSnapshot).isEqualTo(finalSnapshot)
     }
+
+    @Test
+    fun calligraphyStrokesAndAutoShape_undoAndRedoInExactLifoOrder() {
+        val manager = UndoRedoManager()
+        val strokes = mutableMapOf<String, MutableList<RawStrokeData>>()
+        val rich = mutableMapOf<String, com.fossnotes.core.model.PageRichElements>()
+
+        val c1 = makeStroke("cal_1").copy(brushFamilyId = RawStrokeData.BRUSH_CALLIGRAPHY)
+        val c2 = makeStroke("cal_2").copy(brushFamilyId = RawStrokeData.BRUSH_CALLIGRAPHY)
+        val shape = com.fossnotes.core.model.ShapeItem(
+            id = "sh_1",
+            pageId = "p1",
+            layerId = "l1",
+            kind = com.fossnotes.core.model.ShapeKind.LINE,
+            startX = 0f,
+            startY = 0f,
+            endX = 120f,
+            endY = 0f,
+            strokeColorArgb = 0xFF000000.toInt(),
+        )
+
+        manager.execute(CanvasCommand.AddStroke(c1), strokes, rich)
+        manager.execute(CanvasCommand.AddStroke(c2), strokes, rich)
+        manager.execute(CanvasCommand.AddShape(shape), strokes, rich)
+
+        assertThat(strokes["p1"]?.map { it.id }).containsExactly("cal_1", "cal_2").inOrder()
+        assertThat(rich["p1"]?.shapes?.map { it.id }).containsExactly("sh_1")
+
+        // First undo removes only the auto-recognized shape, preserving both calligraphy strokes
+        val d1 = manager.undo(strokes, rich)
+        assertThat(d1?.deletedShapeIds).containsExactly("sh_1")
+        assertThat(rich["p1"]?.shapes).isEmpty()
+        assertThat(strokes["p1"]?.map { it.id }).containsExactly("cal_1", "cal_2").inOrder()
+
+        // Second undo removes cal_2, preserving cal_1
+        val d2 = manager.undo(strokes, rich)
+        assertThat(d2?.deletedIds).containsExactly("cal_2")
+        assertThat(strokes["p1"]?.map { it.id }).containsExactly("cal_1")
+
+        // Redo restores cal_2 and then sh_1
+        manager.redo(strokes, rich)
+        assertThat(strokes["p1"]?.map { it.id }).containsExactly("cal_1", "cal_2").inOrder()
+        val r2 = manager.redo(strokes, rich)
+        assertThat(r2?.upsertedShapes?.map { it.id }).containsExactly("sh_1")
+        assertThat(rich["p1"]?.shapes?.map { it.id }).containsExactly("sh_1")
+    }
 }

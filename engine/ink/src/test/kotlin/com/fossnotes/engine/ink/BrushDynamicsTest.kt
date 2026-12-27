@@ -32,17 +32,19 @@ class BrushDynamicsTest {
     }
 
     @Test
-    fun `ink flow modulates opacity and width for fountain and calligraphy`() {
-        val baseColor = 0xFF1A1C1E.toInt()
-        val dryColor = BrushDynamics.computeInkFlowColor(baseColor, inkFlow = 0f, appliesInkFlow = true)
-        val wetColor = BrushDynamics.computeInkFlowColor(baseColor, inkFlow = 1f, appliesInkFlow = true)
-        val dryAlpha = (dryColor ushr 24) and 0xFF
-        val wetAlpha = (wetColor ushr 24) and 0xFF
-        assertTrue("Wet ink alpha ($wetAlpha) should exceed dry ink alpha ($dryAlpha)", wetAlpha > dryAlpha + 100)
+    fun `ink flow modulates width while preserving user-selected opacity for fountain and calligraphy`() {
+        val opaqueColor = 0xFF1A1C1E.toInt()
+        val dryColor = BrushDynamics.computeInkFlowColor(opaqueColor, inkFlow = 0f, appliesInkFlow = true)
+        val wetColor = BrushDynamics.computeInkFlowColor(opaqueColor, inkFlow = 1f, appliesInkFlow = true)
+        assertEquals(255, (dryColor ushr 24) and 0xFF)
+        assertEquals(255, (wetColor ushr 24) and 0xFF)
+
+        val translucent = 0x801A1C1E.toInt()
+        assertEquals(translucent, BrushDynamics.computeInkFlowColor(translucent, inkFlow = 0.6f, appliesInkFlow = true))
 
         val dryW = BrushDynamics.computeEffectiveDiameter(6f, 0.5f, 0.5f, inkFlow = 0f, appliesInkFlow = true)
         val wetW = BrushDynamics.computeEffectiveDiameter(6f, 0.5f, 0.5f, inkFlow = 1f, appliesInkFlow = true)
-        assertTrue("Wet ink width ($wetW) should exceed dry ink width ($dryW)", wetW > dryW * 1.4f)
+        assertTrue("Wet ink width ($wetW) should exceed dry ink width ($dryW)", wetW > dryW * 1.6f)
     }
 
     @Test

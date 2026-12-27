@@ -767,7 +767,14 @@ internal fun EditorPrimaryCanvasPane(
                     cropped
                 },
                 onInsertOntoPage = { bmp ->
-                    viewModel.insertBitmapAsImage(bmp, "Region Capture") { img ->
+                    val viewCenter = ui.canvasRef?.getViewportCenterPagePoint()
+                    viewModel.insertBitmapAsImage(
+                        bitmap = bmp,
+                        label = "Region Capture",
+                        pageIdOverride = viewCenter?.first,
+                        pageX = viewCenter?.second?.x,
+                        pageY = viewCenter?.second?.y,
+                    ) { img ->
                         ui.canvasRef?.upsertAndSelectRichElement(image = img)
                     }
                 },
@@ -1484,8 +1491,11 @@ internal fun BoxScope.EditorPopoverMenusLayer(
             ) {
                 PopoverActionRow(Icons.Default.Edit, "Shapes") {
                     ui.showToolbarMoreMenu = false
-                    viewModel.selectTool(ToolKind.SHAPE)
-                    ui.showShapePickerSheet = true
+                    if (state.activeTool == ToolKind.SHAPE) {
+                        ui.showShapePickerSheet = true
+                    } else {
+                        viewModel.selectTool(ToolKind.SHAPE)
+                    }
                 }
                 PopoverActionRow(Icons.Default.Highlight, "Study Tape") {
                     ui.showToolbarMoreMenu = false
@@ -1493,8 +1503,11 @@ internal fun BoxScope.EditorPopoverMenusLayer(
                 }
                 PopoverActionRow(Icons.Default.BorderColor, "Annotation") {
                     ui.showToolbarMoreMenu = false
-                    viewModel.selectTool(ToolKind.ANNOTATION)
-                    ui.showAnnotationSheet = true
+                    if (state.activeTool == ToolKind.ANNOTATION) {
+                        ui.showAnnotationSheet = true
+                    } else {
+                        viewModel.selectTool(ToolKind.ANNOTATION)
+                    }
                 }
                 PopoverActionRow(Icons.Default.Screenshot, "Region Capture") {
                     ui.showToolbarMoreMenu = false

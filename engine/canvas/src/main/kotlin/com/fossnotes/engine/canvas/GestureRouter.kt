@@ -52,6 +52,8 @@ class GestureRouter(
     private var multiTapMovedTooMuch: Boolean = false
     private var multiTapStartX: Float = 0f
     private var multiTapStartY: Float = 0f
+    private var sawStylusInStream: Boolean = false
+    private var hadToolStrokeInStream: Boolean = false
     private var lastSingleTapTimeMs: Long = 0L
     private var lastSingleTapX: Float = 0f
     private var lastSingleTapY: Float = 0f
@@ -103,10 +105,11 @@ class GestureRouter(
 
         if (isStylus) {
             predictor?.record(event)
+            sawStylusInStream = true
         }
 
-        // Handle multi-finger tap undo/redo & pinch-zoom when no stylus stroke is active.
-        if (activeToolPointerId == MotionEvent.INVALID_POINTER_ID || !isStylus) {
+        // Handle multi-finger tap undo/redo & pinch-zoom only when no stylus is involved in the touch stream.
+        if (!sawStylusInStream && activeToolPointerId == MotionEvent.INVALID_POINTER_ID && !isStylus) {
             scaleDetector.onTouchEvent(event)
         }
 
@@ -117,6 +120,8 @@ class GestureRouter(
                 multiTapMovedTooMuch = false
                 multiTapStartX = event.x
                 multiTapStartY = event.y
+                sawStylusInStream = isStylus
+                hadToolStrokeInStream = false
                 longPressTriggered = false
 
                 val shouldUseTool = activeTool != ToolKind.HAND && (isStylus || !stylusOnlyMode)
@@ -124,10 +129,12 @@ class GestureRouter(
                     val pointerId = event.getPointerId(pointerIndex)
                     activeToolPointerId = pointerId
                     activeForceEraser = isStylusEraserActive(event, toolType)
+                    hadToolStrokeInStream = true
                     val predicted = if (isStylus) predictor?.predict() else null
                     listener.onToolDown(event, pointerId, predicted, activeForceEraser)
                     predicted?.recycle()
-                    if (!activeForceEraser) {
+                    // Never cancel an active stylus ink stroke with the 520ms long-press paste timer
+                    if (!activeForceEraser && !(isStylus && activeTool.isInkTool)) {
                         scheduleLongPressTimer(event.x, event.y, isInkStream = activeTool.isInkTool)
                     }
                 } else {
@@ -142,19 +149,36 @@ class GestureRouter(
             MotionEvent.ACTION_POINTER_DOWN -> {
                 cancelLongPressTimer()
                 multiTapMaxPointers = maxOf(multiTapMaxPointers, event.pointerCount)
-                // Second finger cancels an in-progress finger stroke (palm rejection / pinch intent).
+                // If stylus touches down while palm/finger is already resting on screen, prioritize the stylus stroke
+                if (isStylus && activeTool != ToolKind.HAND && activeToolPointerId == MotionEvent.INVALID_POINTER_ID) {
+                    isPanning = false
+                    val pointerId = event.getPointerId(pointerIndex)
+                    activeToolPointerId = pointerId
+                    activeForceEraser = isStylusEraserActive(event, toolType)
+                    hadToolStrokeInStream = true
+                    val predicted = predictor?.predict()
+                    listener.onToolDown(event, pointerId, predicted, activeForceEraser)
+                    predicted?.recycle()
+                    return true
+                }
+                // Second finger cancels an in-progress finger stroke (palm rejection / pinch intent),
+                // but NEVER disturbs an active stylus stroke.
                 if (activeToolPointerId != MotionEvent.INVALID_POINTER_ID) {
                     val activeIdx = event.findPointerIndex(activeToolPointerId)
-                    val activeIsStylus = activeIdx >= 0 && event.getToolType(activeIdx) == MotionEvent.TOOL_TYPE_STYLUS
-                    if (!activeIsStylus) {
-                        listener.onToolCancel(activeToolPointerId)
-                        activeToolPointerId = MotionEvent.INVALID_POINTER_ID
-                        activeForceEraser = false
+                    val activeType = if (activeIdx >= 0) event.getToolType(activeIdx) else MotionEvent.TOOL_TYPE_UNKNOWN
+                    val activeIsStylus = activeType == MotionEvent.TOOL_TYPE_STYLUS || activeType == MotionEvent.TOOL_TYPE_ERASER
+                    if (activeIsStylus) {
+                        return true
                     }
+                    listener.onToolCancel(activeToolPointerId)
+                    activeToolPointerId = MotionEvent.INVALID_POINTER_ID
+                    activeForceEraser = false
                 }
-                isPanning = true
-                lastPanX = focalX(event)
-                lastPanY = focalY(event)
+                if (!sawStylusInStream) {
+                    isPanning = true
+                    lastPanX = focalX(event)
+                    lastPanY = focalY(event)
+                }
                 return true
             }
 
@@ -174,7 +198,7 @@ class GestureRouter(
                     }
                     return true
                 }
-                if (isPanning) {
+                if (isPanning && !sawStylusInStream) {
                     val fx = focalX(event)
                     val fy = focalY(event)
                     val dx = fx - lastPanX
@@ -218,6 +242,8 @@ class GestureRouter(
                     longPressTriggered = false
                     isPanning = false
                     multiTapMaxPointers = 0
+                    sawStylusInStream = false
+                    hadToolStrokeInStream = false
                     return true
                 }
                 val liftedId = event.getPointerId(pointerIndex)
@@ -226,7 +252,11 @@ class GestureRouter(
                     listener.onToolUp(event, liftedId, activeForceEraser)
                     activeToolPointerId = MotionEvent.INVALID_POINTER_ID
                     activeForceEraser = false
-                } else if (!multiTapMovedTooMuch && (event.eventTime - multiTapDownTimeMs) < 280L) {
+                } else if (!sawStylusInStream &&
+                    !hadToolStrokeInStream &&
+                    !multiTapMovedTooMuch &&
+                    (event.eventTime - multiTapDownTimeMs) < 280L
+                ) {
                     when (multiTapMaxPointers) {
                         1 -> {
                             val now = event.eventTime
@@ -262,6 +292,8 @@ class GestureRouter(
                 }
                 isPanning = false
                 multiTapMaxPointers = 0
+                sawStylusInStream = false
+                hadToolStrokeInStream = false
                 return true
             }
 
@@ -275,6 +307,8 @@ class GestureRouter(
                 }
                 isPanning = false
                 multiTapMaxPointers = 0
+                sawStylusInStream = false
+                hadToolStrokeInStream = false
                 return true
             }
         }

@@ -234,14 +234,24 @@ object DynamicStrokeRenderer {
             smoothed.copyInto(radii)
         }
 
-        // Build closed variable-width ribbon outline (left flank forward, right flank backward) + rounded end caps
+        // Build closed variable-width ribbon outline (left flank forward, rounded end cap, right flank backward, rounded start cap)
         val leftX = FloatArray(n)
         val leftY = FloatArray(n)
         val rightX = FloatArray(n)
         val rightY = FloatArray(n)
+        var startNx = 0f
+        var startNy = 1f
+        var startTx = 1f
+        var startTy = 0f
+        var endNx = 0f
+        var endNy = 1f
+        var endTx = 1f
+        var endTy = 0f
 
         var lastNx = 0f
         var lastNy = 1f
+        var lastTx = 1f
+        var lastTy = 0f
         for (i in 0 until n) {
             val prev = points[(i - 1).coerceAtLeast(0)]
             val next = points[(i + 1).coerceAtMost(n - 1)]
@@ -250,14 +260,34 @@ object DynamicStrokeRenderer {
             val len = hypot(tx.toDouble(), ty.toDouble()).toFloat()
             val nx: Float
             val ny: Float
+            val ux: Float
+            val uy: Float
             if (len > 1e-4f) {
-                nx = -ty / len
-                ny = tx / len
+                ux = tx / len
+                uy = ty / len
+                nx = -uy
+                ny = ux
+                lastTx = ux
+                lastTy = uy
                 lastNx = nx
                 lastNy = ny
             } else {
+                ux = lastTx
+                uy = lastTy
                 nx = lastNx
                 ny = lastNy
+            }
+            if (i == 0) {
+                startNx = nx
+                startNy = ny
+                startTx = ux
+                startTy = uy
+            }
+            if (i == n - 1) {
+                endNx = nx
+                endNy = ny
+                endTx = ux
+                endTy = uy
             }
             val r = radii[i]
             leftX[i] = points[i].x + nx * r
@@ -274,6 +304,19 @@ object DynamicStrokeRenderer {
             ribbon.quadTo(leftX[i], leftY[i], mx, my)
         }
         ribbon.lineTo(leftX[n - 1], leftY[n - 1])
+
+        // Integrated rounded end cap from +normal through +tangent to -normal (single path -> zero cap overdraw)
+        val endCenter = points[n - 1]
+        val endR = radii[n - 1]
+        for (step in 1..5) {
+            val theta = step * (Math.PI / 6.0)
+            val c = kotlin.math.cos(theta).toFloat()
+            val s = kotlin.math.sin(theta).toFloat()
+            val dx = c * endNx + s * endTx
+            val dy = c * endNy + s * endTy
+            ribbon.lineTo(endCenter.x + dx * endR, endCenter.y + dy * endR)
+        }
+
         ribbon.lineTo(rightX[n - 1], rightY[n - 1])
         for (i in n - 2 downTo 1) {
             val mx = (rightX[i] + rightX[i - 1]) * 0.5f
@@ -281,12 +324,21 @@ object DynamicStrokeRenderer {
             ribbon.quadTo(rightX[i], rightY[i], mx, my)
         }
         ribbon.lineTo(rightX[0], rightY[0])
+
+        // Integrated rounded start cap from -normal through -tangent back to +normal
+        val startCenter = points[0]
+        val startR = radii[0]
+        for (step in 1..5) {
+            val theta = step * (Math.PI / 6.0)
+            val c = kotlin.math.cos(theta).toFloat()
+            val s = kotlin.math.sin(theta).toFloat()
+            val dx = -c * startNx - s * startTx
+            val dy = -c * startNy - s * startTy
+            ribbon.lineTo(startCenter.x + dx * startR, startCenter.y + dy * startR)
+        }
         ribbon.close()
 
         canvas.drawPath(ribbon, fillPaint)
-        // Smooth round start/end caps
-        canvas.drawCircle(points[0].x, points[0].y, radii[0], fillPaint)
-        canvas.drawCircle(points[n - 1].x, points[n - 1].y, radii[n - 1], fillPaint)
     }
 
     /**

@@ -205,9 +205,9 @@ class FossNotesCanvasView(
     private var swipeUpToAddPageEnabled: Boolean = true
     private var showMiniMapEnabled: Boolean = true
 
-    // Laser Pointer state (separate segments per stroke so lifts never connect across the page)
-    private data class LaserSample(val pageId: String, val pageX: Float, val pageY: Float, val timeMs: Long)
-    private data class LaserSegment(val pageId: String, val points: ArrayList<LaserSample> = ArrayList())
+    // Laser Pointer state (continuous document world coordinates so trails glide smoothly across PDF pages)
+    private data class LaserSample(val worldX: Float, val worldY: Float, val timeMs: Long)
+    private data class LaserSegment(val points: ArrayList<LaserSample> = ArrayList())
     private var laserMode: LaserMode = LaserMode.TRAIL
     private var laserColorArgb: Int = 0xFFFF1744.toInt()
     private var laserFadeSeconds: Float = 1.5f
@@ -429,7 +429,8 @@ class FossNotesCanvasView(
         pages = newPages
         layers = newLayers
         activeLayerId = newActiveLayerId
-        val layoutChanged = isNewNote || viewport.isUnbounded != unbounded || hasPageLayoutChanged(prevPages, newPages)
+        val effectiveInfinite = unbounded || newPages.firstOrNull()?.paperSpec?.isInfinite == true
+        val layoutChanged = isNewNote || viewport.isInfinite != effectiveInfinite || hasPageLayoutChanged(prevPages, newPages)
         if (layoutChanged) {
             viewport.setPages(newPages, unbounded)
         }
@@ -692,6 +693,23 @@ class FossNotesCanvasView(
 
     fun getViewportZoom(): Float = viewport.zoom
 
+    /**
+     * Returns the `(pageId, pagePoint)` at the center of the user's current viewport so newly
+     * inserted images, tables, stickers, and text boxes appear right where the user is looking
+     * (including scrolled-down positions on infinite notes and zoomed-in PDF pages).
+     */
+    fun getViewportCenterPagePoint(): Pair<String, Point2D>? {
+        if (pages.isEmpty() || width <= 0 || height <= 0) return null
+        val cx = width * 0.5f
+        val cy = height * 0.5f
+        val pageId = viewport.findPageIdAtScreen(cx, cy)
+            ?: pages.getOrNull(viewport.currentPageIndex())?.id
+            ?: pages.firstOrNull()?.id
+            ?: return null
+        val pagePt = viewport.screenToPage(pageId, cx, cy) ?: return null
+        return pageId to pagePt
+    }
+
     fun getTableCellScreenRect(pageId: String, tableId: String, row: Int, col: Int): RectF? {
         val table = richByPage[pageId]?.tables?.firstOrNull { it.id == tableId } ?: return null
         val tr = viewport.pageToScreenTransform(pageId) ?: return null
@@ -915,13 +933,35 @@ class FossNotesCanvasView(
         notifyViewportChanged()
     }
 
+    private fun cancelActiveWetInk() {
+        cancelHoldToEraseTimer()
+        holdEraseActive = false
+        dynamicStrokePageId = null
+        dynamicStrokePoints.clear()
+        dynamicStrokeStabilizer = null
+        currentWetStrokeId?.let { id ->
+            wetInkView.cancelStroke(id)
+            activeStrokeMeta.remove(id)
+            currentWetStrokeId = null
+        }
+        straightHighlightPageId = null
+        straightHighlightStartPage = null
+        straightHighlightEndPage = null
+        rulerLinePageId = null
+        rulerLineStartPage = null
+        rulerLineEndPage = null
+        rulerLockedEdgeSign = 0
+    }
+
     fun undo() {
-        val delta = undoRedo.undo(strokesByPage) ?: return
+        cancelActiveWetInk()
+        val delta = undoRedo.undo(strokesByPage, richByPage) ?: return
         handleMutationDelta(delta)
     }
 
     fun redo() {
-        val delta = undoRedo.redo(strokesByPage) ?: return
+        cancelActiveWetInk()
+        val delta = undoRedo.redo(strokesByPage, richByPage) ?: return
         handleMutationDelta(delta)
     }
 
@@ -2062,21 +2102,20 @@ class FossNotesCanvasView(
 
         when {
             tool == ToolKind.LASER -> {
-                if (pagePt != null) {
-                    laserPointerDown = true
-                    laserSmoothX = pagePt.x
-                    laserSmoothY = pagePt.y
-                    laserSmoothInitialized = true
-                    val now = System.currentTimeMillis()
-                    if (laserMode == LaserMode.SPOTLIGHT) {
-                        laserSegments.clear()
-                    }
-                    val seg = LaserSegment(pageId)
-                    seg.points.add(LaserSample(pageId, pagePt.x, pagePt.y, now))
-                    laserSegments.add(seg)
-                    if (laserSegments.size > 16) laserSegments.removeAt(0)
-                    overlayView.invalidate()
+                val worldPt = viewport.screenToWorld(sx, sy)
+                laserPointerDown = true
+                laserSmoothX = worldPt.x
+                laserSmoothY = worldPt.y
+                laserSmoothInitialized = true
+                val now = System.currentTimeMillis()
+                if (laserMode == LaserMode.SPOTLIGHT) {
+                    laserSegments.clear()
                 }
+                val seg = LaserSegment()
+                seg.points.add(LaserSample(worldPt.x, worldPt.y, now))
+                laserSegments.add(seg)
+                if (laserSegments.size > 16) laserSegments.removeAt(0)
+                overlayView.invalidate()
             }
 
             tool.isInkTool -> {
@@ -2361,18 +2400,17 @@ class FossNotesCanvasView(
 
         when {
             tool == ToolKind.LASER -> {
-                val pid = viewport.findPageIdAtScreen(sx, sy) ?: pages.getOrNull(viewport.currentPageIndex())?.id ?: return
                 val now = System.currentTimeMillis()
-                val activeSeg = laserSegments.lastOrNull()?.takeIf { it.pageId == pid }
-                    ?: LaserSegment(pid).also {
+                if (laserMode == LaserMode.SPOTLIGHT) {
+                    val worldPt = viewport.screenToWorld(sx, sy)
+                    laserSegments.clear()
+                    laserSegments.add(LaserSegment(arrayListOf(LaserSample(worldPt.x, worldPt.y, now))))
+                } else {
+                    val activeSeg = laserSegments.lastOrNull() ?: LaserSegment().also {
                         laserSegments.add(it)
                         if (laserSegments.size > 16) laserSegments.removeAt(0)
                     }
-                if (laserMode == LaserMode.SPOTLIGHT) {
-                    val pt = viewport.screenToPage(pid, sx, sy) ?: return
-                    laserSegments.clear()
-                    laserSegments.add(LaserSegment(pid, arrayListOf(LaserSample(pid, pt.x, pt.y, now))))
-                } else {
+                    val minWorldStep = 2.0 / viewport.zoom.coerceAtLeast(0.25f)
                     val histCount = event.historySize
                     for (h in 0..histCount) {
                         val hx = if (h < histCount) event.getHistoricalX(idx, h) else sx
@@ -2382,7 +2420,7 @@ class FossNotesCanvasView(
                         } else {
                             now
                         }
-                        val pt = viewport.screenToPage(pid, hx, hy) ?: continue
+                        val pt = viewport.screenToWorld(hx, hy)
                         if (!laserSmoothInitialized) {
                             laserSmoothX = pt.x
                             laserSmoothY = pt.y
@@ -2392,8 +2430,8 @@ class FossNotesCanvasView(
                             laserSmoothY += (pt.y - laserSmoothY) * 0.45f
                         }
                         val last = activeSeg.points.lastOrNull()
-                        if (last == null || hypot((laserSmoothX - last.pageX).toDouble(), (laserSmoothY - last.pageY).toDouble()) > 2.0) {
-                            activeSeg.points.add(LaserSample(pid, laserSmoothX, laserSmoothY, hTime))
+                        if (last == null || hypot((laserSmoothX - last.worldX).toDouble(), (laserSmoothY - last.worldY).toDouble()) >= minWorldStep) {
+                            activeSeg.points.add(LaserSample(laserSmoothX, laserSmoothY, hTime))
                             if (activeSeg.points.size > 260) activeSeg.points.removeAt(0)
                         }
                     }
@@ -3272,11 +3310,8 @@ class FossNotesCanvasView(
                     lineStyle = params.lineStyle,
                     createdAt = System.currentTimeMillis(),
                 )
-                val rich = richByPage[pageId] ?: PageRichElements()
-                richByPage[pageId] = rich.copy(shapes = rich.shapes + shape)
-                callbacks?.onShapeCreated(shape)
-                pageCache.invalidatePage(pageId)
-                dryView.invalidate()
+                val delta = undoRedo.execute(CanvasCommand.AddShape(shape), strokesByPage, richByPage)
+                handleMutationDelta(delta)
                 return
             }
         }
@@ -3506,8 +3541,9 @@ class FossNotesCanvasView(
                         lineStyle = strokeLineStyle,
                         createdAt = System.currentTimeMillis(),
                     )
+                    val delta = undoRedo.execute(CanvasCommand.AddShape(shape), strokesByPage, richByPage)
+                    pageIdsToRefresh.addAll(delta.affectedPageIds)
                     callbacks?.onShapeCreated(shape)
-                    pageIdsToRefresh.add(meta.pageId)
                     continue
                 }
             }
@@ -3535,10 +3571,9 @@ class FossNotesCanvasView(
         val list = strokesByPage[scribble.pageId] ?: return false
         if (list.isEmpty()) return false
         val visibleLayers = layers.filter { it.visible }.mapTo(HashSet()) { it.id }
-        val scribbleBounds = scribble.computeWorldBounds().expanded(10f)
         val targets = list.filter { candidate ->
             (visibleLayers.isEmpty() || candidate.layerId.isEmpty() || candidate.layerId in visibleLayers) &&
-                StrokeMaskEngine.hitTestRect(candidate, scribbleBounds)
+                StrokeMaskEngine.scribbleHitsStroke(worldPts, candidate, tolerance = 8f)
         }
         if (targets.isEmpty()) return false
         val delta = undoRedo.execute(CanvasCommand.DeleteStrokes(targets), strokesByPage)
@@ -3722,10 +3757,45 @@ class FossNotesCanvasView(
     private fun handleMutationDelta(delta: MutationDelta) {
         for (s in delta.upserted) pageCache.invalidateStroke(s.id)
         for (id in delta.deletedIds) pageCache.invalidateStroke(id)
+        if (delta.deletedIds.isNotEmpty() && selectedIds.isNotEmpty()) {
+            val deletedSet = delta.deletedIds.toHashSet()
+            val remaining = selectedIds.filterTo(LinkedHashSet()) { it !in deletedSet }
+            if (remaining.size != selectedIds.size) {
+                selectedIds = remaining
+                if (totalSelectedCount() == 0) {
+                    clearSelection()
+                } else {
+                    callbacks?.onSelectionChanged(totalSelectedCount())
+                }
+            }
+        }
+        if (delta.deletedShapeIds.isNotEmpty() && selectedShapeIds.isNotEmpty()) {
+            val deletedShapeSet = delta.deletedShapeIds.toHashSet()
+            val remaining = selectedShapeIds.filterTo(LinkedHashSet()) { it !in deletedShapeSet }
+            if (remaining.size != selectedShapeIds.size) {
+                selectedShapeIds = remaining
+                if (totalSelectedCount() == 0) {
+                    clearSelection()
+                } else {
+                    callbacks?.onSelectionChanged(totalSelectedCount())
+                }
+            }
+        }
+        if (delta.deletedShapeIds.isNotEmpty() && selectedRichKind == SelectedRichKind.SHAPE && selectedRichId in delta.deletedShapeIds) {
+            selectRichElement(null, null, null)
+        }
         for (pid in delta.affectedPageIds) pageCache.invalidatePage(pid)
         dryView.invalidate()
         overlayView.invalidate()
-        callbacks?.onStrokesChanged(delta)
+        if (delta.upserted.isNotEmpty() || delta.deletedIds.isNotEmpty()) {
+            callbacks?.onStrokesChanged(delta)
+        }
+        for (sh in delta.upsertedShapes) {
+            callbacks?.onShapeCreated(sh)
+        }
+        for (shId in delta.deletedShapeIds) {
+            callbacks?.onDeleteShape(shId)
+        }
         callbacks?.onHistoryStateChanged(undoRedo.canUndo, undoRedo.canRedo)
     }
 
@@ -4544,8 +4614,7 @@ class FossNotesCanvasView(
                     return
                 }
                 val alphaFrac = (1f - age.toFloat() / fadeMs).coerceIn(0f, 1f)
-                val tr = viewport.pageToScreenTransform(head.pageId) ?: return
-                val p = tr.mapPoint(head.pageX, head.pageY)
+                val p = viewport.worldToScreen(head.worldX, head.worldY)
                 laserDotPaint.color = rgb or (((alphaFrac * 70f).toInt().coerceIn(0, 255)) shl 24)
                 canvas.drawCircle(p.x, p.y, 22f * density, laserDotPaint)
                 laserDotPaint.color = rgb or (((alphaFrac * 165f).toInt().coerceIn(0, 255)) shl 24)
@@ -4556,7 +4625,7 @@ class FossNotesCanvasView(
                 return
             }
 
-            // Multi-segment smooth tapered laser trail (no bridge lines between separate strokes)
+            // Multi-segment smooth tapered laser trail in continuous world space (seamless across PDF page gaps)
             val segIter = laserSegments.iterator()
             while (segIter.hasNext()) {
                 val seg = segIter.next()
@@ -4566,12 +4635,12 @@ class FossNotesCanvasView(
             if (laserSegments.isEmpty()) return
 
             val curvePath = Path()
-            for (seg in laserSegments) {
+            val lastSegIndex = laserSegments.lastIndex
+            for ((segIndex, seg) in laserSegments.withIndex()) {
                 val pts = seg.points
-                val tr = viewport.pageToScreenTransform(seg.pageId) ?: continue
                 if (pts.size == 1) {
                     val s = pts[0]
-                    val p = tr.mapPoint(s.pageX, s.pageY)
+                    val p = viewport.worldToScreen(s.worldX, s.worldY)
                     val alphaFrac = (1f - (now - s.timeMs).toFloat() / fadeMs).coerceIn(0f, 1f)
                     laserDotPaint.color = rgb or (((alphaFrac * 160f).toInt().coerceIn(0, 255)) shl 24)
                     canvas.drawCircle(p.x, p.y, 10f * density * (0.4f + 0.6f * alphaFrac), laserDotPaint)
@@ -4579,13 +4648,10 @@ class FossNotesCanvasView(
                     canvas.drawCircle(p.x, p.y, 4.5f * density * (0.4f + 0.6f * alphaFrac), laserDotPaint)
                     continue
                 }
-                // Map all points in segment to screen space once
-                val screenPts = Array(pts.size) { i -> tr.mapPoint(pts[i].pageX, pts[i].pageY) }
-                // Draw smooth quadratic-interpolated tapered segments from tail to head
+                val screenPts = Array(pts.size) { i -> viewport.worldToScreen(pts[i].worldX, pts[i].worldY) }
                 for (i in 1 until screenPts.size) {
                     val rawFrac = (1f - (now - pts[i].timeMs).toFloat() / fadeMs).coerceIn(0f, 1f)
                     val posFrac = i.toFloat() / (screenPts.size - 1).coerceAtLeast(1)
-                    // Smooth taper combines temporal fade and head-to-tail taper
                     val taper = (rawFrac * (0.25f + 0.75f * posFrac)).coerceIn(0f, 1f)
                     val eased = taper * taper * (3f - 2f * taper) // smoothstep
 
@@ -4614,16 +4680,18 @@ class FossNotesCanvasView(
                     canvas.drawPath(curvePath, laserCorePaint)
                 }
 
-                // Leading glowing dot at head of the active trail
-                val headSample = pts.last()
-                val headScreen = screenPts.last()
-                val headFrac = (1f - (now - headSample.timeMs).toFloat() / fadeMs).coerceIn(0f, 1f)
-                laserDotPaint.color = rgb or (((headFrac * 95f).toInt().coerceIn(0, 255)) shl 24)
-                canvas.drawCircle(headScreen.x, headScreen.y, 13f * density * (0.5f + 0.5f * headFrac), laserDotPaint)
-                laserDotPaint.color = rgb or (((headFrac * 200f).toInt().coerceIn(0, 255)) shl 24)
-                canvas.drawCircle(headScreen.x, headScreen.y, 7f * density * (0.5f + 0.5f * headFrac), laserDotPaint)
-                laserDotPaint.color = 0x00FFFFFF or (((headFrac * 255f).toInt().coerceIn(0, 255)) shl 24)
-                canvas.drawCircle(headScreen.x, headScreen.y, 3.6f * density * (0.5f + 0.5f * headFrac), laserDotPaint)
+                // Draw bright leading head dot only on the active/latest trail segment
+                if (segIndex == lastSegIndex) {
+                    val headSample = pts.last()
+                    val headScreen = screenPts.last()
+                    val headFrac = (1f - (now - headSample.timeMs).toFloat() / fadeMs).coerceIn(0f, 1f)
+                    laserDotPaint.color = rgb or (((headFrac * 95f).toInt().coerceIn(0, 255)) shl 24)
+                    canvas.drawCircle(headScreen.x, headScreen.y, 13f * density * (0.5f + 0.5f * headFrac), laserDotPaint)
+                    laserDotPaint.color = rgb or (((headFrac * 200f).toInt().coerceIn(0, 255)) shl 24)
+                    canvas.drawCircle(headScreen.x, headScreen.y, 7f * density * (0.5f + 0.5f * headFrac), laserDotPaint)
+                    laserDotPaint.color = 0x00FFFFFF or (((headFrac * 255f).toInt().coerceIn(0, 255)) shl 24)
+                    canvas.drawCircle(headScreen.x, headScreen.y, 3.6f * density * (0.5f + 0.5f * headFrac), laserDotPaint)
+                }
             }
             postInvalidateOnAnimation()
         }

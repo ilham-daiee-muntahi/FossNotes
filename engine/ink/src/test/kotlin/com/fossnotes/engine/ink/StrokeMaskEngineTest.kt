@@ -119,9 +119,53 @@ class StrokeMaskEngineTest {
             Point2D(40f, 34f), Point2D(0f, 38f),
             Point2D(50f, 44f), Point2D(90f, 48f),
         )
+        val verticalScribble = listOf(
+            Point2D(10f, 0f), Point2D(14f, 80f),
+            Point2D(18f, 6f), Point2D(22f, 82f),
+            Point2D(26f, 4f), Point2D(30f, 78f),
+            Point2D(34f, 8f), Point2D(38f, 80f),
+            Point2D(20f, 10f), Point2D(24f, 76f),
+        )
         val straightLine = (0..12).map { i -> Point2D(i * 15f, 20f) }
         assertThat(StrokeMaskEngine.isScribbleEraseGesture(scribble)).isTrue()
+        assertThat(StrokeMaskEngine.isScribbleEraseGesture(verticalScribble)).isTrue()
         assertThat(StrokeMaskEngine.isScribbleEraseGesture(straightLine)).isFalse()
+    }
+
+    @Test
+    fun isScribbleEraseGesture_rejectsCursiveHandwritingLikeRespiratOrNervo() {
+        // Simulate cursive word progressing left-to-right with many vertical letter stems ("Respirat")
+        val cursiveWord = ArrayList<Point2D>()
+        for (i in 0..32) {
+            val x = i * 10f
+            val y = if (i % 2 == 0) 20f else 62f
+            cursiveWord.add(Point2D(x, y))
+        }
+        // Shorter connected word with loops ("Nervo")
+        val shortCursive = listOf(
+            Point2D(0f, 50f), Point2D(8f, 15f), Point2D(22f, 48f), Point2D(30f, 18f),
+            Point2D(44f, 46f), Point2D(52f, 22f), Point2D(66f, 48f), Point2D(76f, 20f),
+            Point2D(90f, 48f), Point2D(102f, 22f), Point2D(118f, 46f), Point2D(132f, 24f),
+        )
+        assertThat(StrokeMaskEngine.isScribbleEraseGesture(cursiveWord)).isFalse()
+        assertThat(StrokeMaskEngine.isScribbleEraseGesture(shortCursive)).isFalse()
+    }
+
+    @Test
+    fun scribbleHitsStroke_onlyErasesCrossedStrokesNotBBoxNeighbors() {
+        val crossed = horizontalStroke() // y = 50, x = 0..100
+        val neighbor = horizontalStroke().copy(
+            id = "s2",
+            points = (0..10).map { i ->
+                StrokeSamplePoint(x = i * 10f, y = 120f, elapsedTimeMs = i * 10L, pressure = 0.5f)
+            },
+        )
+        val scribble = listOf(
+            Point2D(10f, 35f), Point2D(90f, 45f), Point2D(10f, 55f),
+            Point2D(90f, 60f), Point2D(10f, 42f), Point2D(90f, 52f),
+        )
+        assertThat(StrokeMaskEngine.scribbleHitsStroke(scribble, crossed)).isTrue()
+        assertThat(StrokeMaskEngine.scribbleHitsStroke(scribble, neighbor)).isFalse()
     }
 
     @Test

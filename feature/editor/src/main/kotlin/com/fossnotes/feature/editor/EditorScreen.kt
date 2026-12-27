@@ -352,8 +352,11 @@ private fun dispatchToolbarItemClick(
         ToolbarItemId.LASSO -> viewModel.selectTool(ToolKind.LASSO)
         ToolbarItemId.TEXT_BOX -> viewModel.selectTool(ToolKind.TEXT_BOX)
         ToolbarItemId.SHAPE -> {
-            viewModel.selectTool(ToolKind.SHAPE)
-            ui.showShapePickerSheet = true
+            if (state.activeTool == ToolKind.SHAPE) {
+                ui.showShapePickerSheet = true
+            } else {
+                viewModel.selectTool(ToolKind.SHAPE)
+            }
         }
         ToolbarItemId.STUDY_TAPE -> viewModel.selectTool(ToolKind.STUDY_TAPE)
         ToolbarItemId.INSERT_IMAGE -> {
@@ -393,8 +396,11 @@ private fun dispatchToolbarItemClick(
             }
         }
         ToolbarItemId.ANNOTATION -> {
-            viewModel.selectTool(ToolKind.ANNOTATION)
-            ui.showAnnotationSheet = true
+            if (state.activeTool == ToolKind.ANNOTATION) {
+                ui.showAnnotationSheet = true
+            } else {
+                viewModel.selectTool(ToolKind.ANNOTATION)
+            }
         }
         ToolbarItemId.CIRCLE_TO_ASK -> {
             if (state.activeTool == ToolKind.CIRCLE_ASK) {

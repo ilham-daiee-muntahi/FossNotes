@@ -212,22 +212,6 @@ object PaperStylePainter {
                 }
             }
         }
-
-        // Subtle origin crosshair landmark on 2D Infinite canvas so user stays oriented
-        if (!isVerticalScroll) {
-            val ox = 960f
-            val oy = 960f
-            if (ox in (left - 60f)..(right + 60f) && oy in (top - 60f)..(bottom + 60f)) {
-                val crossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = accentColor
-                    alpha = 90
-                    strokeWidth = (2f / safeZoom).coerceIn(1.2f, 4f)
-                }
-                val arm = 24f
-                canvas.drawLine(ox - arm, oy, ox + arm, oy, crossPaint)
-                canvas.drawLine(ox, oy - arm, ox, oy + arm, crossPaint)
-            }
-        }
     }
 
     private fun drawRuled(canvas: Canvas, width: Float, height: Float, spacing: Float, linePaint: Paint, accentPaint: Paint) {

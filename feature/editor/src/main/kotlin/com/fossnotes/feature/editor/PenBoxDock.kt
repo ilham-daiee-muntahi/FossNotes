@@ -608,7 +608,7 @@ fun CollapsiblePenBoxDock(
                                                 showToolPopover = !showToolPopover
                                             } else {
                                                 onSelectTool(tool)
-                                                showToolPopover = true
+                                                showToolPopover = false
                                             }
                                         },
                                     )
@@ -730,7 +730,7 @@ fun CollapsiblePenBoxDock(
                                                 showToolPopover = !showToolPopover
                                             } else {
                                                 onSelectTool(tool)
-                                                showToolPopover = true
+                                                showToolPopover = false
                                             }
                                         },
                                     )

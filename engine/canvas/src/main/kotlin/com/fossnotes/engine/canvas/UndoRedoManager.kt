@@ -1,7 +1,9 @@
 package com.fossnotes.engine.canvas
 
 import com.fossnotes.core.model.DisplayTransform
+import com.fossnotes.core.model.PageRichElements
 import com.fossnotes.core.model.RawStrokeData
+import com.fossnotes.core.model.ShapeItem
 import com.fossnotes.core.model.StrokeMask
 
 sealed class CanvasCommand {
@@ -42,17 +44,23 @@ sealed class CanvasCommand {
     ) : CanvasCommand() {
         override val affectedPageIds: Set<String> = setOf(pageId)
     }
+
+    data class AddShape(val shape: ShapeItem) : CanvasCommand() {
+        override val affectedPageIds: Set<String> = setOf(shape.pageId)
+    }
 }
 
 data class MutationDelta(
     val affectedPageIds: Set<String>,
     val upserted: List<RawStrokeData>,
     val deletedIds: List<String>,
+    val upsertedShapes: List<ShapeItem> = emptyList(),
+    val deletedShapeIds: List<String> = emptyList(),
 )
 
 /**
  * Pure Kotlin transactional command stack supporting lossless undo/redo across
- * ink additions, deletions, non-destructive mask erasing, transforms, and recolors.
+ * ink additions, deletions, non-destructive mask erasing, transforms, recolors, and vector shapes.
  */
 class UndoRedoManager(
     private val maxDepth: Int = 100,
@@ -71,8 +79,9 @@ class UndoRedoManager(
     fun execute(
         command: CanvasCommand,
         strokesByPage: MutableMap<String, MutableList<RawStrokeData>>,
+        richByPage: MutableMap<String, PageRichElements>? = null,
     ): MutationDelta {
-        val delta = applyForward(command, strokesByPage)
+        val delta = applyForward(command, strokesByPage, richByPage)
         undoStack.addLast(command)
         while (undoStack.size > maxDepth) {
             undoStack.removeFirst()
@@ -81,16 +90,22 @@ class UndoRedoManager(
         return delta
     }
 
-    fun undo(strokesByPage: MutableMap<String, MutableList<RawStrokeData>>): MutationDelta? {
+    fun undo(
+        strokesByPage: MutableMap<String, MutableList<RawStrokeData>>,
+        richByPage: MutableMap<String, PageRichElements>? = null,
+    ): MutationDelta? {
         val command = undoStack.removeLastOrNull() ?: return null
-        val delta = applyBackward(command, strokesByPage)
+        val delta = applyBackward(command, strokesByPage, richByPage)
         redoStack.addLast(command)
         return delta
     }
 
-    fun redo(strokesByPage: MutableMap<String, MutableList<RawStrokeData>>): MutationDelta? {
+    fun redo(
+        strokesByPage: MutableMap<String, MutableList<RawStrokeData>>,
+        richByPage: MutableMap<String, PageRichElements>? = null,
+    ): MutationDelta? {
         val command = redoStack.removeLastOrNull() ?: return null
-        val delta = applyForward(command, strokesByPage)
+        val delta = applyForward(command, strokesByPage, richByPage)
         undoStack.addLast(command)
         return delta
     }
@@ -98,6 +113,7 @@ class UndoRedoManager(
     private fun applyForward(
         command: CanvasCommand,
         store: MutableMap<String, MutableList<RawStrokeData>>,
+        richStore: MutableMap<String, PageRichElements>?,
     ): MutationDelta = when (command) {
         is CanvasCommand.AddStroke -> {
             store.getOrPut(command.stroke.pageId) { mutableListOf() }.add(command.stroke)
@@ -134,11 +150,26 @@ class UndoRedoManager(
             }
             MutationDelta(command.affectedPageIds, updated, emptyList())
         }
+        is CanvasCommand.AddShape -> {
+            if (richStore != null) {
+                val rich = richStore[command.shape.pageId] ?: PageRichElements()
+                if (rich.shapes.none { it.id == command.shape.id }) {
+                    richStore[command.shape.pageId] = rich.copy(shapes = rich.shapes + command.shape)
+                }
+            }
+            MutationDelta(
+                affectedPageIds = command.affectedPageIds,
+                upserted = emptyList(),
+                deletedIds = emptyList(),
+                upsertedShapes = listOf(command.shape),
+            )
+        }
     }
 
     private fun applyBackward(
         command: CanvasCommand,
         store: MutableMap<String, MutableList<RawStrokeData>>,
+        richStore: MutableMap<String, PageRichElements>?,
     ): MutationDelta = when (command) {
         is CanvasCommand.AddStroke -> {
             store[command.stroke.pageId]?.removeAll { it.id == command.stroke.id }
@@ -177,6 +208,22 @@ class UndoRedoManager(
                 command.before[s.id]?.let { s.copy(brushColorArgb = it) } ?: s
             }
             MutationDelta(command.affectedPageIds, updated, emptyList())
+        }
+        is CanvasCommand.AddShape -> {
+            if (richStore != null) {
+                val rich = richStore[command.shape.pageId]
+                if (rich != null) {
+                    richStore[command.shape.pageId] = rich.copy(
+                        shapes = rich.shapes.filterNot { it.id == command.shape.id },
+                    )
+                }
+            }
+            MutationDelta(
+                affectedPageIds = command.affectedPageIds,
+                upserted = emptyList(),
+                deletedIds = emptyList(),
+                deletedShapeIds = listOf(command.shape.id),
+            )
         }
     }
 

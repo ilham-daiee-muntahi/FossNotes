@@ -330,10 +330,11 @@ object StrokeMaskEngine {
     }
 
     /**
-     * Detects a back-and-forth scribble gesture ("Scribble to Erase") by counting sharp direction
-     * reversals along the stroke's dominant axis while staying compact in aspect/density.
+     * Detects an intentional back-and-forth scribble gesture ("Scribble to Erase") while rejecting
+     * ordinary cursive/connected handwriting (e.g. "Respirat", "Nervo", Bangla script) that has
+     * many vertical up-down reversals while progressing monotonically across the line.
      */
-    fun isScribbleEraseGesture(points: List<Point2D>, minReversals: Int = 3): Boolean {
+    fun isScribbleEraseGesture(points: List<Point2D>, minReversals: Int = 4): Boolean {
         if (points.size < 10) return false
         var minX = Float.MAX_VALUE
         var minY = Float.MAX_VALUE
@@ -356,34 +357,109 @@ object StrokeMaskEngine {
         val boxW = (maxX - minX).coerceAtLeast(1f)
         val boxH = (maxY - minY).coerceAtLeast(1f)
         val diag = hypot(boxW.toDouble(), boxH.toDouble()).toFloat()
-        if (diag < 20f || totalPathLen < diag * 2.4f) return false
+        if (diag < 24f || totalPathLen < diag * 3.4f) return false
 
-        // Count significant direction reversals along X and Y independently
-        val minStep = max(diag * 0.08f, 6f)
-        var revX = 0
-        var lastDirX = 0
-        var anchorX = points[0].x
-        var revY = 0
-        var lastDirY = 0
-        var anchorY = points[0].y
+        fun axisMatchesScribble(isX: Boolean): Boolean {
+            val axisSpan = if (isX) boxW else boxH
+            val perpSpan = if (isX) boxH else boxW
+            // Reject monotonic handwriting progressing along the perpendicular axis (e.g., wide cursive word with tall loops)
+            if (axisSpan < 20f || perpSpan > axisSpan * 1.25f) return false
 
-        for (i in 1 until points.size) {
-            val dx = points[i].x - anchorX
-            if (abs(dx) >= minStep) {
-                val dir = if (dx > 0f) 1 else -1
-                if (lastDirX != 0 && dir != lastDirX) revX++
-                lastDirX = dir
-                anchorX = points[i].x
+            val minStep = max(axisSpan * 0.35f, 18f)
+            var reversals = 0
+            var lastDir = 0
+            var extreme = if (isX) points[0].x else points[0].y
+            var legStart = extreme
+            var legSpanSum = 0f
+            var legCount = 0
+
+            for (i in 1 until points.size) {
+                val v = if (isX) points[i].x else points[i].y
+                if (lastDir == 0) {
+                    val delta = v - extreme
+                    if (abs(delta) >= minStep) {
+                        lastDir = if (delta > 0f) 1 else -1
+                        extreme = v
+                    }
+                } else if (lastDir > 0) {
+                    if (v > extreme) {
+                        extreme = v
+                    } else if (extreme - v >= minStep) {
+                        legSpanSum += abs(extreme - legStart)
+                        legCount++
+                        legStart = extreme
+                        reversals++
+                        lastDir = -1
+                        extreme = v
+                    }
+                } else {
+                    if (v < extreme) {
+                        extreme = v
+                    } else if (v - extreme >= minStep) {
+                        legSpanSum += abs(extreme - legStart)
+                        legCount++
+                        legStart = extreme
+                        reversals++
+                        lastDir = 1
+                        extreme = v
+                    }
+                }
             }
-            val dy = points[i].y - anchorY
-            if (abs(dy) >= minStep) {
-                val dir = if (dy > 0f) 1 else -1
-                if (lastDirY != 0 && dir != lastDirY) revY++
-                lastDirY = dir
-                anchorY = points[i].y
+            if (lastDir != 0) {
+                legSpanSum += abs(extreme - legStart)
+                legCount++
             }
+            if (reversals < minReversals || legCount < minReversals + 1) return false
+
+            val avgLegSpan = legSpanSum / legCount
+            if (avgLegSpan < axisSpan * 0.45f) return false
+
+            // First half and second half must retrace over the same oscillating span (not march forward like handwriting)
+            val mid = points.size / 2
+            var firstMin = Float.MAX_VALUE
+            var firstMax = -Float.MAX_VALUE
+            var secondMin = Float.MAX_VALUE
+            var secondMax = -Float.MAX_VALUE
+            for (i in 0 until mid) {
+                val v = if (isX) points[i].x else points[i].y
+                if (v < firstMin) firstMin = v
+                if (v > firstMax) firstMax = v
+            }
+            for (i in mid until points.size) {
+                val v = if (isX) points[i].x else points[i].y
+                if (v < secondMin) secondMin = v
+                if (v > secondMax) secondMax = v
+            }
+            val overlap = (min(firstMax, secondMax) - max(firstMin, secondMin)).coerceAtLeast(0f)
+            return overlap >= axisSpan * 0.50f
         }
-        return max(revX, revY) >= minReversals
+
+        return axisMatchesScribble(isX = true) || axisMatchesScribble(isX = false)
+    }
+
+    /**
+     * Precise hit test for Scribble-to-Erase: verifies that the scribble polyline actually crosses
+     * [candidate] rather than merely sharing an expanded bounding box with neighboring text.
+     */
+    fun scribbleHitsStroke(
+        scribbleWorldPts: List<Point2D>,
+        candidate: RawStrokeData,
+        tolerance: Float = 8f,
+    ): Boolean {
+        if (scribbleWorldPts.size < 2 || isFullyErased(candidate.masks)) return false
+        val scribbleBounds = Rect2D.fromPoints(scribbleWorldPts).expanded(tolerance)
+        if (!candidate.computeWorldBounds().intersects(scribbleBounds)) return false
+
+        val step = max(1, scribbleWorldPts.size / 48)
+        var i = 0
+        while (i < scribbleWorldPts.size - 1) {
+            val nextIdx = min(i + step, scribbleWorldPts.size - 1)
+            if (hitTestWholeStroke(candidate, scribbleWorldPts[i], scribbleWorldPts[nextIdx], tolerance)) {
+                return true
+            }
+            i = nextIdx
+        }
+        return false
     }
 
     fun extractVisibleSubStrokes(stroke: RawStrokeData): List<List<StrokeSamplePoint>> {

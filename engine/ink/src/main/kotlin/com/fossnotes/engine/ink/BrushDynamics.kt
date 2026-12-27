@@ -131,7 +131,7 @@ object BrushDynamics {
             1.0f * (1f - s) + dynamicMult * s
         }
         val flowScale = if (appliesInkFlow) {
-            0.70f + 0.48f * inkFlow.coerceIn(0f, 1f)
+            0.60f + 0.68f * inkFlow.coerceIn(0f, 1f)
         } else {
             1.0f
         }
@@ -139,7 +139,10 @@ object BrushDynamics {
     }
 
     /**
-     * Modulates stroke alpha for Fountain & Calligraphy Ink Flow (drier vs richer wet ink).
+     * Preserves the user's selected color opacity for Fountain & Calligraphy pens so crossing
+     * separate strokes never creates darker translucent overlap artifacts (ink flow modulates
+     * nib wetness/width via [computeEffectiveDiameter]; users control opacity explicitly via
+     * the color/opacity picker).
      */
     fun computeInkFlowColor(
         colorArgb: Int,
@@ -147,13 +150,9 @@ object BrushDynamics {
         appliesInkFlow: Boolean,
         isPencil: Boolean = false,
     ): Int {
+        if (!isPencil) return colorArgb
         val baseAlpha = (colorArgb ushr 24) and 0xFF
-        val mult = when {
-            appliesInkFlow -> 0.36f + 0.64f * inkFlow.coerceIn(0f, 1f)
-            isPencil -> 0.80f
-            else -> 1.0f
-        }
-        val newAlpha = (baseAlpha * mult).toInt().coerceIn(18, 255)
+        val newAlpha = (baseAlpha * 0.80f).toInt().coerceIn(18, 255)
         return (colorArgb and 0x00FFFFFF) or (newAlpha shl 24)
     }
 

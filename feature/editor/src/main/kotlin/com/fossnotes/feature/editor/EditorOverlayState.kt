@@ -128,11 +128,12 @@ internal fun rememberEditorActivityLaunchers(
         uri?.let {
             val anchor = ui.longPressAnchor
             ui.longPressAnchor = null
+            val viewCenter = if (anchor == null) ui.canvasRef?.getViewportCenterPagePoint() else null
             viewModel.insertImageFromUri(
                 uri = it,
-                pageIdOverride = anchor?.pageId,
-                pageX = anchor?.pageX,
-                pageY = anchor?.pageY,
+                pageIdOverride = anchor?.pageId ?: viewCenter?.first,
+                pageX = anchor?.pageX ?: viewCenter?.second?.x,
+                pageY = anchor?.pageY ?: viewCenter?.second?.y,
                 onInserted = { img ->
                     ui.canvasRef?.upsertAndSelectRichElement(image = img)
                 },
@@ -161,14 +162,29 @@ internal fun rememberEditorActivityLaunchers(
         if (uri == null) {
             viewModel.showStatusMessage("File not selected")
         } else {
-            viewModel.insertFileAttachment(uri) { img ->
+            val viewCenter = ui.canvasRef?.getViewportCenterPagePoint()
+            viewModel.insertFileAttachment(
+                uri = uri,
+                pageIdOverride = viewCenter?.first,
+                pageX = viewCenter?.second?.x,
+                pageY = viewCenter?.second?.y,
+            ) { img ->
                 ui.canvasRef?.upsertAndSelectRichElement(image = img)
             }
         }
     }
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
         if (bmp != null) {
-            viewModel.insertBitmapAsImage(bmp, "Photo") { img ->
+            val anchor = ui.longPressAnchor
+            ui.longPressAnchor = null
+            val viewCenter = if (anchor == null) ui.canvasRef?.getViewportCenterPagePoint() else null
+            viewModel.insertBitmapAsImage(
+                bitmap = bmp,
+                label = "Photo",
+                pageIdOverride = anchor?.pageId ?: viewCenter?.first,
+                pageX = anchor?.pageX ?: viewCenter?.second?.x,
+                pageY = anchor?.pageY ?: viewCenter?.second?.y,
+            ) { img ->
                 ui.canvasRef?.upsertAndSelectRichElement(image = img)
             }
         }

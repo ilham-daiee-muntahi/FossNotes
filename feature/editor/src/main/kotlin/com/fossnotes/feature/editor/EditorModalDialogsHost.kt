@@ -382,15 +382,34 @@ internal fun EditorInsertAndUtilityDialogsHost(
             onDismiss = { ui.showTableGridPicker = false },
             onInsert = { rows, cols ->
                 ui.showTableGridPicker = false
-                val page = state.currentPage ?: return@InteractiveTableDimensionPickerDialog
+                val viewCenter = ui.canvasRef?.getViewportCenterPagePoint()
+                val pageId = viewCenter?.first ?: state.currentPage?.id ?: return@InteractiveTableDimensionPickerDialog
+                val tblW = (cols * 145f).coerceIn(320f, 960f)
+                val tblH = (rows * 72f).coerceIn(180f, 640f)
+                val page = state.pages.firstOrNull { it.id == pageId }
+                val isVert = page?.paperSpec?.isVerticalScroll == true
+                val isUnb = !isVert && (page?.paperSpec?.isUnbounded == true || state.content?.unboundedNote == true)
+                val rawX = viewCenter?.second?.x?.minus(tblW * 0.5f) ?: 120f
+                val rawY = viewCenter?.second?.y?.minus(tblH * 0.5f) ?: 200f
+                val tx = when {
+                    isUnb -> rawX
+                    page != null -> rawX.coerceIn(16f, (page.resolvedSizeWithMargins().first - tblW - 16f).coerceAtLeast(16f))
+                    else -> rawX.coerceAtLeast(16f)
+                }
+                val ty = when {
+                    isUnb -> rawY
+                    isVert -> rawY.coerceAtLeast(16f)
+                    page != null -> rawY.coerceIn(16f, (page.resolvedSizeWithMargins().second - tblH - 16f).coerceAtLeast(16f))
+                    else -> rawY.coerceAtLeast(16f)
+                }
                 val tbl = TableItem(
                     id = UUID.randomUUID().toString(),
-                    pageId = page.id,
+                    pageId = pageId,
                     layerId = state.activeLayerId,
-                    x = 120f,
-                    y = 200f,
-                    width = (cols * 145f).coerceIn(320f, 960f),
-                    height = (rows * 72f).coerceIn(180f, 640f),
+                    x = tx,
+                    y = ty,
+                    width = tblW,
+                    height = tblH,
                     rows = rows,
                     cols = cols,
                     cells = List(rows) { r -> List(cols) { c -> if (r == 0) "Col ${c + 1}" else "" } },
@@ -434,20 +453,38 @@ internal fun EditorInsertAndUtilityDialogsHost(
             hasClipboardImage = sysClipUri != null || inAppImg != null,
             onDismiss = { ui.showImageInsertSheet = false },
             onPickImageUri = { uri ->
-                viewModel.insertImageFromUri(uri) { img ->
+                val anchor = ui.longPressAnchor
+                ui.longPressAnchor = null
+                val viewCenter = if (anchor == null) ui.canvasRef?.getViewportCenterPagePoint() else null
+                viewModel.insertImageFromUri(
+                    uri = uri,
+                    pageIdOverride = anchor?.pageId ?: viewCenter?.first,
+                    pageX = anchor?.pageX ?: viewCenter?.second?.x,
+                    pageY = anchor?.pageY ?: viewCenter?.second?.y,
+                ) { img ->
                     ui.canvasRef?.upsertAndSelectRichElement(image = img)
                 }
             },
             onOpenPhotoLibrary = launchers.launchImagePicker,
             onTakePhoto = launchers.launchCamera,
             onPasteClipboardImage = {
+                val anchor = ui.longPressAnchor
+                ui.longPressAnchor = null
+                val viewCenter = if (anchor == null) ui.canvasRef?.getViewportCenterPagePoint() else null
                 when {
                     inAppImg != null -> {
-                        val page = state.currentPage
-                        if (page != null) ui.canvasRef?.pasteClipboardAt(page.id, 300f, 340f)
+                        val targetPageId = anchor?.pageId ?: viewCenter?.first ?: state.currentPage?.id
+                        val px = anchor?.pageX ?: viewCenter?.second?.x ?: 300f
+                        val py = anchor?.pageY ?: viewCenter?.second?.y ?: 340f
+                        if (targetPageId != null) ui.canvasRef?.pasteClipboardAt(targetPageId, px, py)
                     }
                     sysClipUri != null -> {
-                        viewModel.insertImageFromUri(sysClipUri) { img ->
+                        viewModel.insertImageFromUri(
+                            uri = sysClipUri,
+                            pageIdOverride = anchor?.pageId ?: viewCenter?.first,
+                            pageX = anchor?.pageX ?: viewCenter?.second?.x,
+                            pageY = anchor?.pageY ?: viewCenter?.second?.y,
+                        ) { img ->
                             ui.canvasRef?.upsertAndSelectRichElement(image = img)
                         }
                     }
@@ -468,7 +505,16 @@ internal fun EditorInsertAndUtilityDialogsHost(
                     ui.canvasRef?.jumpToPage(firstIdx)
                 }
             },
-            onInsertFileCard = viewModel::insertPreparedFileCard,
+            onInsertFileCard = {
+                val viewCenter = ui.canvasRef?.getViewportCenterPagePoint()
+                viewModel.insertPreparedFileCard(
+                    pageIdOverride = viewCenter?.first,
+                    pageX = viewCenter?.second?.x,
+                    pageY = viewCenter?.second?.y,
+                ) { tb ->
+                    ui.canvasRef?.upsertAndSelectRichElement(textBox = tb)
+                }
+            },
             onOpenAsNewNote = viewModel::openPreparedPdfAsNewNote,
         )
     }
@@ -481,7 +527,13 @@ internal fun EditorInsertAndUtilityDialogsHost(
             onDismiss = viewModel::dismissOcrModal,
             onCopied = { viewModel.showStatusMessage("Recognized text copied") },
             onInsertAsTextBox = { text ->
-                viewModel.insertRecognizedTextAsTextBox(text) { tb ->
+                val viewCenter = ui.canvasRef?.getViewportCenterPagePoint()
+                viewModel.insertRecognizedTextAsTextBox(
+                    text = text,
+                    pageIdOverride = viewCenter?.first,
+                    pageX = viewCenter?.second?.x,
+                    pageY = viewCenter?.second?.y,
+                ) { tb ->
                     ui.canvasRef?.upsertAndSelectRichElement(textBox = tb)
                 }
             },
@@ -526,7 +578,13 @@ internal fun EditorInsertAndUtilityDialogsHost(
                 ui.showStickerPicker = false
                 val anchor = ui.longPressAnchor
                 ui.longPressAnchor = null
-                viewModel.insertCustomSticker(sticker, anchor?.pageX ?: 200f, anchor?.pageY ?: 220f)?.let { img ->
+                val viewCenter = if (anchor == null) ui.canvasRef?.getViewportCenterPagePoint() else null
+                viewModel.insertCustomSticker(
+                    sticker = sticker,
+                    pageX = anchor?.pageX ?: viewCenter?.second?.x,
+                    pageY = anchor?.pageY ?: viewCenter?.second?.y,
+                    pageIdOverride = anchor?.pageId ?: viewCenter?.first,
+                )?.let { img ->
                     ui.canvasRef?.upsertAndSelectRichElement(image = img)
                 }
             },
@@ -685,17 +743,36 @@ internal fun EditorInsertAndUtilityDialogsHost(
             onGenerateSummary = viewModel::generateDocumentSummary,
             onCopiedMessage = { viewModel.showStatusMessage("Copied to clipboard") },
             onInsertAnswerAsTextBox = { answer ->
-                val page = state.currentPage ?: return@AiAssistantSheet
+                val viewCenter = ui.canvasRef?.getViewportCenterPagePoint()
+                val pageId = viewCenter?.first ?: state.currentPage?.id ?: return@AiAssistantSheet
+                val page = state.pages.firstOrNull { it.id == pageId }
+                val isVert = page?.paperSpec?.isVerticalScroll == true
+                val isUnb = !isVert && (page?.paperSpec?.isUnbounded == true || state.content?.unboundedNote == true)
+                val tbW = 640f
+                val tbH = 280f
+                val rawX = viewCenter?.second?.x?.minus(tbW * 0.5f) ?: 100f
+                val rawY = viewCenter?.second?.y?.minus(tbH * 0.5f) ?: 140f
+                val bx = when {
+                    isUnb -> rawX
+                    page != null -> rawX.coerceIn(16f, (page.resolvedSizeWithMargins().first - tbW - 16f).coerceAtLeast(16f))
+                    else -> rawX.coerceAtLeast(16f)
+                }
+                val by = when {
+                    isUnb -> rawY
+                    isVert -> rawY.coerceAtLeast(16f)
+                    page != null -> rawY.coerceIn(16f, (page.resolvedSizeWithMargins().second - tbH - 16f).coerceAtLeast(16f))
+                    else -> rawY.coerceAtLeast(16f)
+                }
                 val now = System.currentTimeMillis()
                 val tb = TextBoxItem(
                     id = UUID.randomUUID().toString(),
-                    pageId = page.id,
+                    pageId = pageId,
                     layerId = state.activeLayerId,
                     text = answer,
-                    x = 100f,
-                    y = 140f,
-                    width = 640f,
-                    height = 280f,
+                    x = bx,
+                    y = by,
+                    width = tbW,
+                    height = tbH,
                     fontFamily = state.settings.lastUsedFontFamily,
                     backgroundColorArgb = 0xEEF3E5F5.toInt(),
                     createdAt = now,

@@ -72,6 +72,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -1099,35 +1101,39 @@ class EditorViewModel @Inject constructor(
         }
     }
 
+    private val strokePersistMutex = Mutex()
+
     fun persistStrokesDelta(delta: MutationDelta) {
         val noteId = _uiState.value.noteMeta?.id
         val recordingAudioId = audioEngine.currentAudioId
         val recordingOffsetMs = audioEngine.currentRecordingOffsetMs()
         viewModelScope.launch(Dispatchers.IO) {
-            if (delta.deletedIds.isNotEmpty()) repository.deleteStrokes(delta.deletedIds)
-            if (delta.upserted.isNotEmpty()) {
-                val entities = delta.upserted.map { raw ->
-                    val bounds = raw.computeWorldBounds()
-                    if (recordingAudioId != null) {
-                        repository.recordAudioStrokeSync(AudioStrokeSync(raw.id, recordingAudioId, recordingOffsetMs))
+            strokePersistMutex.withLock {
+                if (delta.deletedIds.isNotEmpty()) repository.deleteStrokes(delta.deletedIds)
+                if (delta.upserted.isNotEmpty()) {
+                    val entities = delta.upserted.map { raw ->
+                        val bounds = raw.computeWorldBounds()
+                        if (recordingAudioId != null) {
+                            repository.recordAudioStrokeSync(AudioStrokeSync(raw.id, recordingAudioId, recordingOffsetMs))
+                        }
+                        StrokeEntity(
+                            id = raw.id,
+                            pageId = raw.pageId,
+                            layerId = raw.layerId,
+                            creationTimeMs = raw.creationTimeMs,
+                            inkStrokeBlob = InkStrokeProtoCodec.encode(raw),
+                            left = bounds.left,
+                            top = bounds.top,
+                            right = bounds.right,
+                            bottom = bounds.bottom,
+                            localTransform = raw.transform.serialize(),
+                        )
                     }
-                    StrokeEntity(
-                        id = raw.id,
-                        pageId = raw.pageId,
-                        layerId = raw.layerId,
-                        creationTimeMs = raw.creationTimeMs,
-                        inkStrokeBlob = InkStrokeProtoCodec.encode(raw),
-                        left = bounds.left,
-                        top = bounds.top,
-                        right = bounds.right,
-                        bottom = bounds.bottom,
-                        localTransform = raw.transform.serialize(),
-                    )
+                    repository.upsertStrokes(entities)
                 }
-                repository.upsertStrokes(entities)
-            }
-            if (noteId != null && (delta.deletedIds.isNotEmpty() || delta.upserted.isNotEmpty())) {
-                repository.touchNoteModified(noteId)
+                if (noteId != null && (delta.deletedIds.isNotEmpty() || delta.upserted.isNotEmpty())) {
+                    repository.touchNoteModified(noteId)
+                }
             }
         }
     }
@@ -1360,8 +1366,45 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    fun insertCustomSticker(sticker: CustomSticker, pageX: Float = 200f, pageY: Float = 220f): ImageItem? {
-        val page = _uiState.value.currentPage ?: return null
+    private fun resolveInsertionOrigin(
+        pageId: String,
+        centerX: Float?,
+        centerY: Float?,
+        itemWidth: Float,
+        itemHeight: Float,
+        defaultX: Float,
+        defaultY: Float,
+    ): Pair<Float, Float> {
+        val page = _uiState.value.pages.firstOrNull { it.id == pageId }
+        val isVerticalScroll = page?.paperSpec?.isVerticalScroll == true
+        val isUnbounded = !isVerticalScroll &&
+            (page?.paperSpec?.isUnbounded == true || _uiState.value.content?.unboundedNote == true)
+        val rawX = centerX?.minus(itemWidth * 0.5f) ?: defaultX
+        val rawY = centerY?.minus(itemHeight * 0.5f) ?: defaultY
+        return when {
+            isUnbounded -> rawX to rawY
+            isVerticalScroll -> {
+                val (pw, _) = page!!.resolvedSizeWithMargins()
+                val maxX = (pw - itemWidth - 16f).coerceAtLeast(16f)
+                rawX.coerceIn(16f, maxX) to rawY.coerceAtLeast(16f)
+            }
+            page != null -> {
+                val (pw, ph) = page.resolvedSizeWithMargins()
+                val maxX = (pw - itemWidth - 16f).coerceAtLeast(16f)
+                val maxY = (ph - itemHeight - 16f).coerceAtLeast(16f)
+                rawX.coerceIn(16f, maxX) to rawY.coerceIn(16f, maxY)
+            }
+            else -> rawX.coerceAtLeast(16f) to rawY.coerceAtLeast(16f)
+        }
+    }
+
+    fun insertCustomSticker(
+        sticker: CustomSticker,
+        pageX: Float? = null,
+        pageY: Float? = null,
+        pageIdOverride: String? = null,
+    ): ImageItem? {
+        val pageId = pageIdOverride ?: _uiState.value.currentPage?.id ?: return null
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(sticker.filePath, opts)
         val natW = opts.outWidth.coerceAtLeast(1).toFloat()
@@ -1369,13 +1412,22 @@ class EditorViewModel @Inject constructor(
         val aspect = natW / natH
         val targetW = 240f
         val targetH = (targetW / aspect).coerceIn(80f, 380f)
+        val (ix, iy) = resolveInsertionOrigin(
+            pageId = pageId,
+            centerX = pageX,
+            centerY = pageY,
+            itemWidth = targetW,
+            itemHeight = targetH,
+            defaultX = 200f,
+            defaultY = 220f,
+        )
         val item = ImageItem(
             id = UUID.randomUUID().toString(),
-            pageId = page.id,
+            pageId = pageId,
             layerId = _uiState.value.activeLayerId,
             filePath = sticker.filePath,
-            x = pageX,
-            y = pageY,
+            x = ix,
+            y = iy,
             width = targetW,
             height = targetH,
             naturalWidth = natW,
@@ -1571,13 +1623,22 @@ class EditorViewModel @Inject constructor(
             val aspect = nw / nh
             val targetW = if (aspect >= 1f) 480f else (480f * aspect).coerceAtLeast(180f)
             val targetH = (targetW / aspect).coerceIn(100f, 680f)
+            val (ix, iy) = resolveInsertionOrigin(
+                pageId = pageId,
+                centerX = pageX,
+                centerY = pageY,
+                itemWidth = targetW,
+                itemHeight = targetH,
+                defaultX = 140f,
+                defaultY = 180f,
+            )
             val item = ImageItem(
                 id = UUID.randomUUID().toString(),
                 pageId = pageId,
                 layerId = layerId,
                 filePath = file.absolutePath,
-                x = (pageX?.minus(targetW * 0.5f) ?: 140f).coerceAtLeast(20f),
-                y = (pageY?.minus(targetH * 0.5f) ?: 180f).coerceAtLeast(20f),
+                x = ix,
+                y = iy,
                 width = targetW,
                 height = targetH,
                 naturalWidth = nw,
@@ -1620,13 +1681,22 @@ class EditorViewModel @Inject constructor(
             val aspect = nw / nh
             val targetW = if (aspect >= 1f) 460f else (460f * aspect).coerceAtLeast(160f)
             val targetH = (targetW / aspect).coerceIn(90f, 660f)
+            val (ix, iy) = resolveInsertionOrigin(
+                pageId = pageId,
+                centerX = pageX,
+                centerY = pageY,
+                itemWidth = targetW,
+                itemHeight = targetH,
+                defaultX = 120f,
+                defaultY = 160f,
+            )
             val item = ImageItem(
                 id = UUID.randomUUID().toString(),
                 pageId = pageId,
                 layerId = layerId,
                 filePath = file.absolutePath,
-                x = (pageX?.minus(targetW * 0.5f) ?: 120f).coerceAtLeast(20f),
-                y = (pageY?.minus(targetH * 0.5f) ?: 160f).coerceAtLeast(20f),
+                x = ix,
+                y = iy,
                 width = targetW,
                 height = targetH,
                 naturalWidth = nw,
@@ -1938,19 +2008,25 @@ class EditorViewModel @Inject constructor(
 
     fun insertRecognizedTextAsTextBox(
         text: String,
+        pageIdOverride: String? = null,
+        pageX: Float? = null,
+        pageY: Float? = null,
         onInserted: ((TextBoxItem) -> Unit)? = null,
     ) {
-        val page = _uiState.value.currentPage ?: return
+        val pageId = pageIdOverride ?: _uiState.value.currentPage?.id ?: return
         if (text.isBlank()) return
+        val w = 620f
+        val h = 280f
+        val (ix, iy) = resolveInsertionOrigin(pageId, pageX, pageY, w, h, defaultX = 80f, defaultY = 80f)
         val tb = TextBoxItem(
             id = UUID.randomUUID().toString(),
-            pageId = page.id,
+            pageId = pageId,
             layerId = _uiState.value.activeLayerId,
             text = text,
-            x = 80f,
-            y = 80f,
-            width = 620f,
-            height = 280f,
+            x = ix,
+            y = iy,
+            width = w,
+            height = h,
             fontFamily = _uiState.value.settings.lastUsedFontFamily,
             backgroundColorArgb = 0xEEFFFDF7.toInt(),
             createdAt = System.currentTimeMillis(),
@@ -2021,10 +2097,22 @@ class EditorViewModel @Inject constructor(
         return updated
     }
 
-    fun insertFileAttachment(uri: Uri, onImageInserted: ((ImageItem) -> Unit)? = null) {
+    fun insertFileAttachment(
+        uri: Uri,
+        pageIdOverride: String? = null,
+        pageX: Float? = null,
+        pageY: Float? = null,
+        onImageInserted: ((ImageItem) -> Unit)? = null,
+    ) {
         val mime = context.contentResolver.getType(uri).orEmpty()
         if (mime.startsWith("image/")) {
-            insertImageFromUri(uri, onInserted = { img -> onImageInserted?.invoke(img) })
+            insertImageFromUri(
+                uri = uri,
+                pageIdOverride = pageIdOverride,
+                pageX = pageX,
+                pageY = pageY,
+                onInserted = { img -> onImageInserted?.invoke(img) },
+            )
             return
         }
         viewModelScope.launch {
@@ -2074,19 +2162,27 @@ class EditorViewModel @Inject constructor(
         _uiState.update { it.copy(pendingImportedFile = null) }
     }
 
-    fun insertPreparedFileCard() {
+    fun insertPreparedFileCard(
+        pageIdOverride: String? = null,
+        pageX: Float? = null,
+        pageY: Float? = null,
+        onInserted: ((TextBoxItem) -> Unit)? = null,
+    ) {
         val pending = _uiState.value.pendingImportedFile ?: return
-        val page = _uiState.value.currentPage ?: return
+        val pageId = pageIdOverride ?: _uiState.value.currentPage?.id ?: return
         val now = System.currentTimeMillis()
+        val w = 380f
+        val h = 78f
+        val (ix, iy) = resolveInsertionOrigin(pageId, pageX, pageY, w, h, defaultX = 120f, defaultY = 140f)
         val tb = TextBoxItem(
             id = UUID.randomUUID().toString(),
-            pageId = page.id,
+            pageId = pageId,
             layerId = _uiState.value.activeLayerId,
             text = "📎 ${pending.displayName}",
-            x = 120f,
-            y = 140f,
-            width = 380f,
-            height = 78f,
+            x = ix,
+            y = iy,
+            width = w,
+            height = h,
             fontSizeSp = 15f,
             textColorArgb = 0xFF1A1C1E.toInt(),
             backgroundColorArgb = 0xFFE8F0FE.toInt(),
@@ -2097,6 +2193,7 @@ class EditorViewModel @Inject constructor(
         )
         saveTextBox(tb)
         _uiState.update { it.copy(pendingImportedFile = null, statusMessage = "Attached ${pending.displayName} (tap to open)") }
+        onInserted?.invoke(tb)
     }
 
     fun importPreparedPdfIntoCurrentNote(
