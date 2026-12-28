@@ -326,33 +326,27 @@ class RenderNodePageCache(
             )
         }
 
-        RichElementPainter.drawAll(
-            canvas = canvas,
-            elements = richElements,
-            visibleLayerIds = visibleLayerIds,
-            darkInvert = inversionPolicy.invertRichContent,
-            hiddenTextBoxTextId = hiddenTextBoxTextId,
-            hiddenTableCell = hiddenTableCell,
-            excludedShapeIds = excludedShapeIds,
-            excludedTextBoxIds = excludedTextBoxIds,
-            excludedImageIds = excludedImageIds,
-        )
-
         val visibleStrokes = if (strokes.size > 40) {
             strokes.filter { it.computeWorldBounds().intersects(cullRect) }
         } else {
             strokes
         }
-        drawStrokesList(
+        drawUnifiedCanvasElements(
             canvas = canvas,
             strokes = visibleStrokes,
+            richElements = richElements,
             visibleLayerIds = visibleLayerIds,
             layerOrder = layerOrder,
-            invertExistingInk = inversionPolicy.invertExistingInk,
+            inversionPolicy = inversionPolicy,
             audioSyncOffsets = audioSyncOffsets,
             audioPlayheadMs = audioPlayheadMs,
             canvasScale = currentZoom,
+            hiddenTextBoxTextId = hiddenTextBoxTextId,
+            hiddenTableCell = hiddenTableCell,
             excludedStrokeIds = excludedStrokeIds,
+            excludedShapeIds = excludedShapeIds,
+            excludedTextBoxIds = excludedTextBoxIds,
+            excludedImageIds = excludedImageIds,
         )
         canvas.restore()
     }
@@ -384,13 +378,18 @@ class RenderNodePageCache(
         if (withBackground) {
             val (baseW, baseH) = page.resolvedSize()
             if (page.hasExtendedMargins()) {
-                // Distinct softly-tinted extended margin canvas surrounding the inner page
-                canvas.drawRect(0f, 0f, pageW, pageH, if (inversionPolicy.isDarkBackground) marginZonePaintDark else marginZonePaintLight)
-                canvas.save()
-                canvas.translate(page.marginLeftPx, page.marginTopPx)
-                canvas.clipRect(0f, 0f, baseW, baseH)
-                PaperStylePainter.drawPaperBackground(canvas, baseW, baseH, page.paperTheme, inversionPolicy.invertPaperBg)
-                canvas.restore()
+                // Extended margins seamlessly follow the page's active paper template & color theme
+                PaperStylePainter.drawPaperBackground(
+                    canvas = canvas,
+                    width = pageW,
+                    height = pageH,
+                    theme = page.paperTheme,
+                    darkInvert = inversionPolicy.invertPaperBg,
+                    originX = page.marginLeftPx,
+                    originY = page.marginTopPx,
+                    innerWidth = baseW,
+                    innerHeight = baseH,
+                )
             } else {
                 PaperStylePainter.drawPaperBackground(canvas, pageW, pageH, page.paperTheme, inversionPolicy.invertPaperBg)
             }
@@ -441,7 +440,8 @@ class RenderNodePageCache(
                     canvas.restore()
                 }
             }
-            if (page.hasExtendedMargins()) {
+            if (page.hasExtendedMargins() && page.pdfPageIndex >= 0) {
+                // Keep a subtle dashed outline marking the original PDF page boundary inside extended margins
                 canvas.drawRect(
                     page.marginLeftPx,
                     page.marginTopPx,
@@ -454,28 +454,152 @@ class RenderNodePageCache(
 
         if (!withElements) return
 
-        RichElementPainter.drawAll(
+        drawUnifiedCanvasElements(
             canvas = canvas,
-            elements = richElements,
+            strokes = strokes,
+            richElements = richElements,
             visibleLayerIds = visibleLayerIds,
-            darkInvert = inversionPolicy.invertRichContent,
+            layerOrder = layerOrder,
+            inversionPolicy = inversionPolicy,
+            audioSyncOffsets = audioSyncOffsets,
+            audioPlayheadMs = audioPlayheadMs,
+            canvasScale = canvasScale,
             hiddenTextBoxTextId = hiddenTextBoxTextId,
             hiddenTableCell = hiddenTableCell,
+            excludedStrokeIds = excludedStrokeIds,
             excludedShapeIds = excludedShapeIds,
             excludedTextBoxIds = excludedTextBoxIds,
             excludedImageIds = excludedImageIds,
         )
-        drawStrokesList(
-            canvas = canvas,
-            strokes = strokes,
-            visibleLayerIds = visibleLayerIds,
-            layerOrder = layerOrder,
-            invertExistingInk = inversionPolicy.invertExistingInk,
-            audioSyncOffsets = audioSyncOffsets,
-            audioPlayheadMs = audioPlayheadMs,
-            canvasScale = canvasScale,
-            excludedStrokeIds = excludedStrokeIds,
-        )
+    }
+
+    private sealed class RenderableCanvasEntry(
+        val layerRank: Int,
+        val zOrder: Long,
+        val tieBreak: Int,
+    ) {
+        class StrokeEntry(val raw: RawStrokeData, layerRank: Int) : RenderableCanvasEntry(layerRank, raw.effectiveZOrder(), 5)
+        class ImageEntry(val item: com.fossnotes.core.model.ImageItem, layerRank: Int) : RenderableCanvasEntry(layerRank, item.effectiveZOrder(), 1)
+        class ShapeEntry(val item: com.fossnotes.core.model.ShapeItem, layerRank: Int) : RenderableCanvasEntry(layerRank, item.effectiveZOrder(), 2)
+        class TableEntry(val item: com.fossnotes.core.model.TableItem, layerRank: Int) : RenderableCanvasEntry(layerRank, item.effectiveZOrder(), 3)
+        class TextBoxEntry(val item: com.fossnotes.core.model.TextBoxItem, layerRank: Int) : RenderableCanvasEntry(layerRank, item.effectiveZOrder(), 4)
+        class DualLinkEntry(val item: com.fossnotes.core.model.DualLinkItem, layerRank: Int) : RenderableCanvasEntry(layerRank, item.effectiveZOrder(), 6)
+    }
+
+    /**
+     * Renders PDF quote markups at the base, followed by all strokes, images, shapes, tables,
+     * text boxes, and dual links interleaved strictly by (Layer Order, effectiveZOrder) so items
+     * placed later (or brought to front) always render on top of earlier items in the same layer.
+     */
+    fun drawUnifiedCanvasElements(
+        canvas: Canvas,
+        strokes: List<RawStrokeData>,
+        richElements: PageRichElements,
+        visibleLayerIds: Set<String> = emptySet(),
+        layerOrder: List<String> = emptyList(),
+        inversionPolicy: PageInversionPolicy = PageInversionPolicy.NONE,
+        audioSyncOffsets: Map<String, Long>? = null,
+        audioPlayheadMs: Long = -1L,
+        canvasScale: Float = 1f,
+        hiddenTextBoxTextId: String? = null,
+        hiddenTableCell: Triple<String, Int, Int>? = null,
+        excludedStrokeIds: Set<String> = emptySet(),
+        excludedShapeIds: Set<String> = emptySet(),
+        excludedTextBoxIds: Set<String> = emptySet(),
+        excludedImageIds: Set<String> = emptySet(),
+    ) {
+        for (q in richElements.quotes) {
+            RichElementPainter.drawQuote(canvas, q, inversionPolicy.effectiveDarkCanvas)
+        }
+
+        val orderMap = HashMap<String, Int>(layerOrder.size)
+        layerOrder.forEachIndexed { idx, id -> orderMap[id] = idx }
+        fun layerVisible(layerId: String): Boolean =
+            visibleLayerIds.isEmpty() || layerId.isEmpty() || layerId in visibleLayerIds
+        fun rankFor(layerId: String): Int = orderMap[layerId] ?: Int.MAX_VALUE
+
+        val totalCap = strokes.size +
+            richElements.images.size +
+            richElements.shapes.size +
+            richElements.tables.size +
+            richElements.textBoxes.size +
+            richElements.dualLinks.size
+        if (totalCap == 0) return
+
+        val entries = ArrayList<RenderableCanvasEntry>(totalCap)
+        for (raw in strokes) {
+            if (raw.id !in excludedStrokeIds && layerVisible(raw.layerId)) {
+                entries.add(RenderableCanvasEntry.StrokeEntry(raw, rankFor(raw.layerId)))
+            }
+        }
+        for (img in richElements.images) {
+            if (img.id !in excludedImageIds && layerVisible(img.layerId)) {
+                entries.add(RenderableCanvasEntry.ImageEntry(img, rankFor(img.layerId)))
+            }
+        }
+        for (shape in richElements.shapes) {
+            if (shape.id !in excludedShapeIds && layerVisible(shape.layerId)) {
+                entries.add(RenderableCanvasEntry.ShapeEntry(shape, rankFor(shape.layerId)))
+            }
+        }
+        for (table in richElements.tables) {
+            if (layerVisible(table.layerId)) {
+                entries.add(RenderableCanvasEntry.TableEntry(table, rankFor(table.layerId)))
+            }
+        }
+        for (tb in richElements.textBoxes) {
+            if (tb.id !in excludedTextBoxIds && layerVisible(tb.layerId)) {
+                entries.add(RenderableCanvasEntry.TextBoxEntry(tb, rankFor(tb.layerId)))
+            }
+        }
+        val topLayerRank = if (layerOrder.isEmpty()) Int.MAX_VALUE else (layerOrder.size - 1)
+        for (link in richElements.dualLinks) {
+            entries.add(RenderableCanvasEntry.DualLinkEntry(link, topLayerRank))
+        }
+
+        entries.sortWith(compareBy<RenderableCanvasEntry>({ it.layerRank }, { it.zOrder }, { it.tieBreak }))
+
+        val localMatrix = Matrix()
+        val inkScreenMatrix = Matrix()
+        val safeCanvasScale = canvasScale.coerceAtLeast(0.1f)
+        val syncActive = audioSyncOffsets != null && audioSyncOffsets.isNotEmpty() && audioPlayheadMs >= 0L
+
+        for (entry in entries) {
+            when (entry) {
+                is RenderableCanvasEntry.StrokeEntry -> drawSingleStroke(
+                    canvas = canvas,
+                    raw = entry.raw,
+                    inversionPolicy = inversionPolicy,
+                    syncActive = syncActive,
+                    audioSyncOffsets = audioSyncOffsets,
+                    audioPlayheadMs = audioPlayheadMs,
+                    safeCanvasScale = safeCanvasScale,
+                    localMatrix = localMatrix,
+                    inkScreenMatrix = inkScreenMatrix,
+                )
+                is RenderableCanvasEntry.ImageEntry ->
+                    RichElementPainter.drawImageOrSticker(canvas, entry.item, inversionPolicy.effectiveDarkCanvas)
+                is RenderableCanvasEntry.ShapeEntry ->
+                    RichElementPainter.drawShape(canvas, entry.item, inversionPolicy)
+                is RenderableCanvasEntry.TableEntry -> {
+                    val skipCell = if (hiddenTableCell != null && hiddenTableCell.first == entry.item.id) {
+                        hiddenTableCell.second to hiddenTableCell.third
+                    } else {
+                        null
+                    }
+                    RichElementPainter.drawTable(canvas, entry.item, inversionPolicy, skipCell)
+                }
+                is RenderableCanvasEntry.TextBoxEntry ->
+                    RichElementPainter.drawTextBox(
+                        canvas = canvas,
+                        tb = entry.item,
+                        policy = inversionPolicy,
+                        hideText = hiddenTextBoxTextId == entry.item.id,
+                    )
+                is RenderableCanvasEntry.DualLinkEntry ->
+                    RichElementPainter.drawDualLink(canvas, entry.item, inversionPolicy.effectiveDarkCanvas)
+            }
+        }
     }
 
     fun drawStrokesList(
@@ -484,11 +608,17 @@ class RenderNodePageCache(
         visibleLayerIds: Set<String> = emptySet(),
         layerOrder: List<String> = emptyList(),
         invertExistingInk: Boolean = false,
+        inversionPolicy: PageInversionPolicy? = null,
         audioSyncOffsets: Map<String, Long>? = null,
         audioPlayheadMs: Long = -1L,
         canvasScale: Float = 1f,
         excludedStrokeIds: Set<String> = emptySet(),
     ) {
+        val policy = inversionPolicy ?: PageInversionPolicy(
+            invertPaperBg = invertExistingInk,
+            invertExistingInk = invertExistingInk,
+            effectiveDarkCanvas = invertExistingInk,
+        )
         val orderMap = HashMap<String, Int>(layerOrder.size)
         layerOrder.forEachIndexed { idx, id -> orderMap[id] = idx }
 
@@ -497,7 +627,7 @@ class RenderNodePageCache(
                 it.id !in excludedStrokeIds &&
                     (visibleLayerIds.isEmpty() || it.layerId.isEmpty() || it.layerId in visibleLayerIds)
             }
-            .sortedWith(compareBy({ orderMap[it.layerId] ?: Int.MAX_VALUE }, { it.creationTimeMs }))
+            .sortedWith(compareBy({ orderMap[it.layerId] ?: Int.MAX_VALUE }, { it.effectiveZOrder() }))
 
         val localMatrix = Matrix()
         val inkScreenMatrix = Matrix()
@@ -505,75 +635,98 @@ class RenderNodePageCache(
         val syncActive = audioSyncOffsets != null && audioSyncOffsets.isNotEmpty() && audioPlayheadMs >= 0L
 
         for (raw in grouped) {
-            // Only invert pre-existing strokes authored on light backgrounds; strokes drawn while dark-inverted
-            // keep the exact color selected in the toolbar.
-            val shouldInvertStroke = invertExistingInk && !raw.isDrawnOnDark()
-            var effectiveColor = if (shouldInvertStroke) {
-                PaperStylePainter.invertColorPreservingHue(raw.brushColorArgb)
-            } else {
-                raw.brushColorArgb
-            }
-            var useCache = true
-            if (syncActive) {
-                val strokeOffsetMs = audioSyncOffsets?.get(raw.id)
-                if (strokeOffsetMs != null && strokeOffsetMs > audioPlayheadMs) {
-                    val dimmedAlpha = (Color.alpha(effectiveColor) * 0.20f).toInt().coerceIn(22, 64)
-                    effectiveColor = Color.argb(
-                        dimmedAlpha,
-                        Color.red(effectiveColor),
-                        Color.green(effectiveColor),
-                        Color.blue(effectiveColor),
-                    )
-                    useCache = false
-                }
-            }
+            drawSingleStroke(
+                canvas = canvas,
+                raw = raw,
+                inversionPolicy = policy,
+                syncActive = syncActive,
+                audioSyncOffsets = audioSyncOffsets,
+                audioPlayheadMs = audioPlayheadMs,
+                safeCanvasScale = safeCanvasScale,
+                localMatrix = localMatrix,
+                inkScreenMatrix = inkScreenMatrix,
+            )
+        }
+    }
 
-            val hasTransform = !raw.transform.isIdentity
-            if (DynamicStrokeRenderer.shouldRenderDynamically(raw)) {
-                if (hasTransform) {
-                    localMatrix.setValues(raw.transform.toMatrix9())
-                    canvas.save()
-                    canvas.concat(localMatrix)
-                }
-                DynamicStrokeRenderer.drawCommittedStroke(canvas, raw, effectiveColor)
-                if (hasTransform) {
-                    canvas.restore()
-                }
-                continue
+    private fun drawSingleStroke(
+        canvas: Canvas,
+        raw: RawStrokeData,
+        inversionPolicy: PageInversionPolicy,
+        syncActive: Boolean,
+        audioSyncOffsets: Map<String, Long>?,
+        audioPlayheadMs: Long,
+        safeCanvasScale: Float,
+        localMatrix: Matrix,
+        inkScreenMatrix: Matrix,
+    ) {
+        var effectiveColor = PaperStylePainter.resolveElementColor(
+            colorArgb = raw.brushColorArgb,
+            drawnOnDark = raw.isDrawnOnDark(),
+            policy = inversionPolicy,
+            isHighlighter = raw.isHighlighter(),
+            isRichElement = false,
+        )
+        var useCache = true
+        if (syncActive) {
+            val strokeOffsetMs = audioSyncOffsets?.get(raw.id)
+            if (strokeOffsetMs != null && strokeOffsetMs > audioPlayheadMs) {
+                val dimmedAlpha = (Color.alpha(effectiveColor) * 0.20f).toInt().coerceIn(22, 64)
+                effectiveColor = Color.argb(
+                    dimmedAlpha,
+                    Color.red(effectiveColor),
+                    Color.green(effectiveColor),
+                    Color.blue(effectiveColor),
+                )
+                useCache = false
             }
+        }
 
-            val renderables = if (useCache) {
-                val cached = strokeCache[raw.id]
-                val masksHash = raw.masks.hashCode()
-                if (cached != null && cached.masksHash == masksHash && cached.colorArgb == effectiveColor) {
-                    cached.strokes
-                } else {
-                    val built = InkStrokeAdapter.buildRenderableStrokes(raw, overrideColorArgb = effectiveColor)
-                    strokeCache[raw.id] = CachedStrokeRenderables(masksHash, effectiveColor, built)
-                    built
-                }
-            } else {
-                InkStrokeAdapter.buildRenderableStrokes(raw, overrideColorArgb = effectiveColor)
-            }
-
-            // Jetpack Ink's CanvasStrokeRenderer draws in the Canvas's current coordinate space and uses
-            // strokeToScreenTransform only for shader derivatives / anti-aliasing, so we MUST concatenate
-            // each stroke's DisplayTransform onto the Canvas before calling canvasRenderer.draw().
+        val hasTransform = !raw.transform.isIdentity
+        if (DynamicStrokeRenderer.shouldRenderDynamically(raw)) {
             if (hasTransform) {
                 localMatrix.setValues(raw.transform.toMatrix9())
                 canvas.save()
                 canvas.concat(localMatrix)
-                inkScreenMatrix.set(localMatrix)
-                inkScreenMatrix.postScale(safeCanvasScale, safeCanvasScale)
-            } else {
-                inkScreenMatrix.setScale(safeCanvasScale, safeCanvasScale)
             }
-            for (inkStroke in renderables) {
-                canvasRenderer.draw(canvas = canvas, stroke = inkStroke, strokeToScreenTransform = inkScreenMatrix)
-            }
+            DynamicStrokeRenderer.drawCommittedStroke(canvas, raw, effectiveColor)
             if (hasTransform) {
                 canvas.restore()
             }
+            return
+        }
+
+        val renderables = if (useCache) {
+            val cached = strokeCache[raw.id]
+            val masksHash = raw.masks.hashCode()
+            if (cached != null && cached.masksHash == masksHash && cached.colorArgb == effectiveColor) {
+                cached.strokes
+            } else {
+                val built = InkStrokeAdapter.buildRenderableStrokes(raw, overrideColorArgb = effectiveColor)
+                strokeCache[raw.id] = CachedStrokeRenderables(masksHash, effectiveColor, built)
+                built
+            }
+        } else {
+            InkStrokeAdapter.buildRenderableStrokes(raw, overrideColorArgb = effectiveColor)
+        }
+
+        // Jetpack Ink's CanvasStrokeRenderer draws in the Canvas's current coordinate space and uses
+        // strokeToScreenTransform only for shader derivatives / anti-aliasing, so we MUST concatenate
+        // each stroke's DisplayTransform onto the Canvas before calling canvasRenderer.draw().
+        if (hasTransform) {
+            localMatrix.setValues(raw.transform.toMatrix9())
+            canvas.save()
+            canvas.concat(localMatrix)
+            inkScreenMatrix.set(localMatrix)
+            inkScreenMatrix.postScale(safeCanvasScale, safeCanvasScale)
+        } else {
+            inkScreenMatrix.setScale(safeCanvasScale, safeCanvasScale)
+        }
+        for (inkStroke in renderables) {
+            canvasRenderer.draw(canvas = canvas, stroke = inkStroke, strokeToScreenTransform = inkScreenMatrix)
+        }
+        if (hasTransform) {
+            canvas.restore()
         }
     }
 

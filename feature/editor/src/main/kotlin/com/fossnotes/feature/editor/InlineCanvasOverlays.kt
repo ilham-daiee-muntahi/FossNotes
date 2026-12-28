@@ -112,16 +112,21 @@ fun InlineOnDocumentRichOverlays(
                 }
             }
             val pageForTb = state.pages.firstOrNull { it.id == activeTb.pageId }
-            val invertRich = pageForTb != null && PaperStylePainter.resolvePageInversion(
-                pageForTb,
-                state.settings.effectiveCanvasInversionMode(),
-                state.settings.effectivePdfInversionMode(),
-            ).invertRichContent
-            val resolvedColorArgb = if (invertRich) {
-                PaperStylePainter.invertColorPreservingHue(activeTb.textColorArgb)
+            val tbPolicy = if (pageForTb != null) {
+                PaperStylePainter.resolvePageInversion(
+                    pageForTb,
+                    state.settings.effectiveCanvasInversionMode(),
+                    state.settings.effectivePdfInversionMode(),
+                )
             } else {
-                activeTb.textColorArgb
+                com.fossnotes.engine.canvas.PageInversionPolicy.NONE
             }
+            val resolvedColorArgb = PaperStylePainter.resolveElementColor(
+                colorArgb = activeTb.textColorArgb,
+                drawnOnDark = activeTb.drawnOnDark,
+                policy = tbPolicy,
+                isRichElement = true,
+            )
             val fontFamily = remember(activeTb.fontFamily, activeTb.isBold, activeTb.isItalic) {
                 resolveComposeFontFamily(context, activeTb.fontFamily, activeTb.isBold, activeTb.isItalic)
             }
@@ -220,16 +225,21 @@ fun InlineOnDocumentRichOverlays(
                 }
             }
             val pageForTbl = state.pages.firstOrNull { it.id == activeTbl.pageId }
-            val invertRich = pageForTbl != null && PaperStylePainter.resolvePageInversion(
-                pageForTbl,
-                state.settings.effectiveCanvasInversionMode(),
-                state.settings.effectivePdfInversionMode(),
-            ).invertRichContent
-            val resolvedColorArgb = if (invertRich) {
-                PaperStylePainter.invertColorPreservingHue(activeTbl.textColorArgb)
+            val tblPolicy = if (pageForTbl != null) {
+                PaperStylePainter.resolvePageInversion(
+                    pageForTbl,
+                    state.settings.effectiveCanvasInversionMode(),
+                    state.settings.effectivePdfInversionMode(),
+                )
             } else {
-                activeTbl.textColorArgb
+                com.fossnotes.engine.canvas.PageInversionPolicy.NONE
             }
+            val resolvedColorArgb = PaperStylePainter.resolveElementColor(
+                colorArgb = activeTbl.textColorArgb,
+                drawnOnDark = activeTbl.drawnOnDark,
+                policy = tblPolicy,
+                isRichElement = true,
+            )
             val fontFamily = remember(activeTbl.fontFamily, editRow == 0) {
                 resolveComposeFontFamily(context, activeTbl.fontFamily, isBold = (editRow == 0))
             }
@@ -355,6 +365,14 @@ fun InlineOnDocumentRichOverlays(
                 onFlipVertical = { viewModel.flipImageVertical(selectedImg) },
                 onSaveAsSticker = { viewModel.saveImageAsSticker(selectedImg) },
                 onSaveToAlbum = { viewModel.saveImageToAlbum(selectedImg) },
+                onBringToFront = {
+                    canvasRef?.reorderSingleRichElement(SelectedRichKind.IMAGE, selectedImg.pageId, selectedImg.id, toFront = true)
+                    viewModel.showStatusMessage("Brought to front")
+                },
+                onSendToBack = {
+                    canvasRef?.reorderSingleRichElement(SelectedRichKind.IMAGE, selectedImg.pageId, selectedImg.id, toFront = false)
+                    viewModel.showStatusMessage("Sent to back")
+                },
                 modifier = Modifier
                     .offset { IntOffset(posX, posY) }
                     .onSizeChanged { barSize = it },
@@ -387,10 +405,20 @@ fun BoxScope.EditorRichBottomFormattingBars(
         val selectedTb = state.richElementsByPage[selectedRichPageId]?.textBoxes
             ?.firstOrNull { it.id == selectedRichId }
         if (selectedTb != null) {
+            val tbPage = state.pages.firstOrNull { it.id == selectedTb.pageId }
+            val tbOnDark = tbPage != null && PaperStylePainter.resolvePageInversion(
+                tbPage,
+                state.settings.effectiveCanvasInversionMode(),
+                state.settings.effectivePdfInversionMode(),
+            ).isDarkBackground
             InlineTextFormattingBottomBar(
                 item = selectedTb,
                 isInlineEditing = inlineTextBoxId == selectedTb.id,
-                onUpdate = viewModel::saveTextBox,
+                onUpdate = { updated ->
+                    val colorChanged = updated.textColorArgb != selectedTb.textColorArgb ||
+                        updated.backgroundColorArgb != selectedTb.backgroundColorArgb
+                    viewModel.saveTextBox(if (colorChanged) updated.copy(drawnOnDark = tbOnDark) else updated)
+                },
                 onFontChanged = viewModel::setLastUsedFontFamily,
                 onToggleInlineEdit = {
                     if (inlineTextBoxId == selectedTb.id) {
@@ -417,6 +445,14 @@ fun BoxScope.EditorRichBottomFormattingBars(
                     canvasRef?.upsertAndSelectRichElement(textBox = copy)
                     onInlineTextBoxIdChanged(copy.id)
                 },
+                onBringToFront = {
+                    canvasRef?.reorderSingleRichElement(SelectedRichKind.TEXT_BOX, selectedTb.pageId, selectedTb.id, toFront = true)
+                    viewModel.showStatusMessage("Brought to front")
+                },
+                onSendToBack = {
+                    canvasRef?.reorderSingleRichElement(SelectedRichKind.TEXT_BOX, selectedTb.pageId, selectedTb.id, toFront = false)
+                    viewModel.showStatusMessage("Sent to back")
+                },
                 onDelete = {
                     onInlineTextBoxIdChanged(null)
                     keyboardController?.hide()
@@ -437,6 +473,12 @@ fun BoxScope.EditorRichBottomFormattingBars(
         val selectedTbl = state.richElementsByPage[selectedRichPageId]?.tables
             ?.firstOrNull { it.id == selectedRichId }
         if (selectedTbl != null) {
+            val tblPage = state.pages.firstOrNull { it.id == selectedTbl.pageId }
+            val tblOnDark = tblPage != null && PaperStylePainter.resolvePageInversion(
+                tblPage,
+                state.settings.effectiveCanvasInversionMode(),
+                state.settings.effectivePdfInversionMode(),
+            ).isDarkBackground
             val activeCellPair = inlineTableCell
                 ?.takeIf { it.first == selectedTbl.id }
                 ?.let { it.second to it.third }
@@ -444,7 +486,12 @@ fun BoxScope.EditorRichBottomFormattingBars(
                 table = selectedTbl,
                 activeCell = activeCellPair,
                 showMoveTooltip = showTableMoveTooltip,
-                onUpdate = viewModel::saveTable,
+                onUpdate = { updated ->
+                    val colorChanged = updated.textColorArgb != selectedTbl.textColorArgb ||
+                        updated.headerColorArgb != selectedTbl.headerColorArgb ||
+                        updated.borderColorArgb != selectedTbl.borderColorArgb
+                    viewModel.saveTable(if (colorChanged) updated.copy(drawnOnDark = tblOnDark) else updated)
+                },
                 onFontChanged = viewModel::setLastUsedFontFamily,
                 onUpdateDimensions = { r, c ->
                     val updated = viewModel.updateTableDimensions(selectedTbl, r, c)
@@ -499,6 +546,14 @@ fun BoxScope.EditorRichBottomFormattingBars(
                     val copy = viewModel.duplicateTable(selectedTbl)
                     canvasRef?.upsertAndSelectRichElement(table = copy)
                     onInlineTableCellChanged(Triple(copy.id, 0, 0))
+                },
+                onBringToFront = {
+                    canvasRef?.reorderSingleRichElement(SelectedRichKind.TABLE, selectedTbl.pageId, selectedTbl.id, toFront = true)
+                    viewModel.showStatusMessage("Brought to front")
+                },
+                onSendToBack = {
+                    canvasRef?.reorderSingleRichElement(SelectedRichKind.TABLE, selectedTbl.pageId, selectedTbl.id, toFront = false)
+                    viewModel.showStatusMessage("Sent to back")
                 },
                 onDelete = {
                     onInlineTableCellChanged(null)

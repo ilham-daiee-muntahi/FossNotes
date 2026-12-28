@@ -299,14 +299,35 @@ internal fun EditorTopHeaderChrome(
                 }
             }
 
-            // Right group: Plus (Add), ShareExport, MoreHorizontal
+            // Right group: Split Screen, Plus (Add), ShareExport, MoreHorizontal
             Row(
-                horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 2.dp else 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 2.dp else 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
                     onClick = {
                         ui.showMoreMenu = false
+                        ui.showQuickAddMenu = false
+                        ui.showToolbarMoreMenu = false
+                        ui.showSplitMenu = !ui.showSplitMenu
+                    },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = if (state.splitScreenEnabled && state.splitOrientation == SplitOrientation.VERTICAL) {
+                            LucideIcons.Rows2
+                        } else {
+                            LucideIcons.Columns2
+                        },
+                        contentDescription = tr("Split Screen"),
+                        tint = if (state.splitScreenEnabled || ui.showSplitMenu) colors.accentBlue else colors.iconPrimary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        ui.showMoreMenu = false
+                        ui.showSplitMenu = false
                         ui.showToolbarMoreMenu = false
                         ui.showQuickAddMenu = !ui.showQuickAddMenu
                     },
@@ -336,6 +357,7 @@ internal fun EditorTopHeaderChrome(
                 IconButton(
                     onClick = {
                         ui.showQuickAddMenu = false
+                        ui.showSplitMenu = false
                         ui.showToolbarMoreMenu = false
                         ui.showMoreMenu = !ui.showMoreMenu
                     },
@@ -782,11 +804,8 @@ internal fun EditorPrimaryCanvasPane(
                                     currentState.settings.effectivePdfInversionMode(),
                                 )
                             }
-                            val defaultTextColor = if (invPol != null && invPol.isDarkBackground && !invPol.invertRichContent) {
-                                0xFFF2F2F4.toInt()
-                            } else {
-                                0xFF1A1C1E.toInt()
-                            }
+                            val onDark = invPol?.isDarkBackground == true
+                            val defaultTextColor = if (onDark) 0xFFF2F2F4.toInt() else 0xFF1A1C1E.toInt()
                             val fresh = TextBoxItem(
                                 id = UUID.randomUUID().toString(),
                                 pageId = pageId,
@@ -798,6 +817,7 @@ internal fun EditorPrimaryCanvasPane(
                                 fontFamily = currentState.settings.lastUsedFontFamily,
                                 createdAt = now,
                                 modifiedAt = now,
+                                drawnOnDark = onDark,
                             )
                             viewModel.saveTextBox(fresh)
                             view.upsertAndSelectRichElement(textBox = fresh)
@@ -1166,11 +1186,8 @@ internal fun EditorPrimaryCanvasPane(
                                     state.settings.effectivePdfInversionMode(),
                                 )
                             }
-                            val defaultTextColor = if (invPol != null && invPol.isDarkBackground && !invPol.invertRichContent) {
-                                0xFFF2F2F4.toInt()
-                            } else {
-                                0xFF1A1C1E.toInt()
-                            }
+                            val onDark = invPol?.isDarkBackground == true
+                            val defaultTextColor = if (onDark) 0xFFF2F2F4.toInt() else 0xFF1A1C1E.toInt()
                             val tb = TextBoxItem(
                                 id = UUID.randomUUID().toString(),
                                 pageId = anchor.pageId,
@@ -1184,6 +1201,7 @@ internal fun EditorPrimaryCanvasPane(
                                 fontFamily = state.settings.lastUsedFontFamily,
                                 createdAt = now,
                                 modifiedAt = now,
+                                drawnOnDark = onDark,
                             )
                             viewModel.saveTextBox(tb)
                             ui.canvasRef?.upsertAndSelectRichElement(textBox = tb)
@@ -1202,11 +1220,8 @@ internal fun EditorPrimaryCanvasPane(
                             state.settings.effectivePdfInversionMode(),
                         )
                     }
-                    val defaultTextColor = if (invPol != null && invPol.isDarkBackground && !invPol.invertRichContent) {
-                        0xFFF2F2F4.toInt()
-                    } else {
-                        0xFF1A1C1E.toInt()
-                    }
+                    val onDark = invPol?.isDarkBackground == true
+                    val defaultTextColor = if (onDark) 0xFFF2F2F4.toInt() else 0xFF1A1C1E.toInt()
                     val tb = TextBoxItem(
                         id = UUID.randomUUID().toString(),
                         pageId = anchor.pageId,
@@ -1218,6 +1233,7 @@ internal fun EditorPrimaryCanvasPane(
                         fontFamily = state.settings.lastUsedFontFamily,
                         createdAt = now,
                         modifiedAt = now,
+                        drawnOnDark = onDark,
                     )
                     viewModel.saveTextBox(tb)
                     ui.canvasRef?.upsertAndSelectRichElement(textBox = tb)
@@ -1296,21 +1312,22 @@ internal fun EditorPrimaryCanvasPane(
             )
         }
 
-        // Primary Pane Independent Draggable Page Scroll Handle
+        // Primary Pane Independent Draggable Page / Vertical-Infinite Scroll Handle
         // (Horizontal Split -> Left edge to avoid center divider; Vertical Split -> Right edge)
+        val isVerticalInfinite = state.pages.firstOrNull()?.paperSpec?.isVerticalScroll == true
+        val isLeftScrollEdge = when {
+            state.splitScreenEnabled && state.splitOrientation == SplitOrientation.HORIZONTAL -> true
+            state.splitScreenEnabled -> false
+            else -> state.settings.pageNumberPosition == PageNumberPosition.REVERSED
+        }
         if (state.content?.unboundedNote == false &&
             state.pages.isNotEmpty() &&
             state.settings.pageNumberPosition != PageNumberPosition.HIDDEN
         ) {
-            val isLeft = when {
-                state.splitScreenEnabled && state.splitOrientation == SplitOrientation.HORIZONTAL -> true
-                state.splitScreenEnabled -> false
-                else -> state.settings.pageNumberPosition == PageNumberPosition.REVERSED
-            }
             DraggablePageScrollHandle(
                 currentPageIndex = state.currentPageIndex,
                 totalPages = state.pages.size,
-                isLeftEdge = isLeft,
+                isLeftEdge = isLeftScrollEdge,
                 isActivelyScrolling = ui.showPageBadge,
                 onJumpToPage = { idx -> ui.canvasRef?.jumpToPage(idx) },
                 onOpenOverview = {
@@ -1319,7 +1336,28 @@ internal fun EditorPrimaryCanvasPane(
                 },
                 onDoubleTapGoToPage = { ui.showGoToPageDialog = true },
                 modifier = Modifier
-                    .align(if (isLeft) Alignment.CenterStart else Alignment.CenterEnd)
+                    .align(if (isLeftScrollEdge) Alignment.CenterStart else Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .padding(
+                        top = if (state.splitScreenEnabled) 24.dp else 64.dp,
+                        bottom = if (state.splitScreenEnabled) 24.dp else 72.dp,
+                    ),
+            )
+        } else if (isVerticalInfinite &&
+            state.settings.pageNumberPosition != PageNumberPosition.HIDDEN
+        ) {
+            val (topWorldY, vhWorld, contentBottomWorldY) = remember(ui.canvasViewportTick, state.richElementsByPage) {
+                ui.canvasRef?.getVerticalScrollMetrics() ?: Triple(0f, 1200f, 2400f)
+            }
+            DraggableVerticalInfiniteScrollHandle(
+                topWorldY = topWorldY,
+                viewportHeightWorld = vhWorld,
+                contentBottomWorldY = contentBottomWorldY,
+                isLeftEdge = isLeftScrollEdge,
+                isActivelyScrolling = ui.showPageBadge,
+                onScrollToWorldY = { wy -> ui.canvasRef?.scrollToVerticalWorldY(wy) },
+                modifier = Modifier
+                    .align(if (isLeftScrollEdge) Alignment.CenterStart else Alignment.CenterEnd)
                     .fillMaxHeight()
                     .padding(
                         top = if (state.splitScreenEnabled) 24.dp else 64.dp,
@@ -1585,6 +1623,14 @@ internal fun BoxScope.EditorFloatingOverlaysLayer(
             },
             onDelete = { ui.canvasRef?.deleteSelection() },
             onClear = { ui.canvasRef?.clearSelection() },
+            onBringToFront = {
+                ui.canvasRef?.bringSelectionToFront()
+                viewModel.showStatusMessage("Brought to front")
+            },
+            onSendToBack = {
+                ui.canvasRef?.sendSelectionToBack()
+                viewModel.showStatusMessage("Sent to back")
+            },
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .then(if (state.focusMode) Modifier.statusBarsPadding().displayCutoutPadding() else Modifier)
@@ -1859,7 +1905,7 @@ internal fun BoxScope.EditorPopoverMenusLayer(
     val colors = NoteinTheme.colors
 
     // Dismiss scrim for any floating popover menu
-    if (ui.showMoreMenu || ui.showQuickAddMenu || ui.showToolbarMoreMenu) {
+    if (ui.showMoreMenu || ui.showQuickAddMenu || ui.showSplitMenu || ui.showToolbarMoreMenu) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1869,6 +1915,8 @@ internal fun BoxScope.EditorPopoverMenusLayer(
                 ) { ui.dismissPopovers() },
         )
     }
+
+    val isInfiniteNote = state.content?.unboundedNote == true
 
     // Exact Top-Right ⋯ Overflow Popover Menu
     if (ui.showMoreMenu) {
@@ -1881,7 +1929,7 @@ internal fun BoxScope.EditorPopoverMenusLayer(
                 .align(Alignment.TopEnd)
                 .padding(top = 4.dp, end = 12.dp)
                 .width(256.dp)
-                .heightIn(max = 390.dp),
+                .heightIn(max = 430.dp),
         ) {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -1934,20 +1982,28 @@ internal fun BoxScope.EditorPopoverMenusLayer(
                     label = "Change Template",
                     onClick = { ui.showMoreMenu = false; ui.showTemplateDialog = true },
                 )
+                if (!isInfiniteNote) {
+                    PopoverActionRow(
+                        icon = NoteinIcons.AdjustMargins,
+                        label = "Adjust Margins",
+                        onClick = { ui.showMoreMenu = false; ui.showMarginsDialog = true },
+                    )
+                    PopoverActionRow(
+                        icon = NoteinIcons.RotatePage,
+                        label = "Rotate Page",
+                        onClick = {
+                            ui.showMoreMenu = false
+                            state.currentPage?.let { p ->
+                                viewModel.rotatePage(p.id) { ui.canvasRef?.invalidatePageVisual(p.id) }
+                            }
+                        },
+                    )
+                }
+                val isCanvasInverted = state.settings.effectiveCanvasInversionMode() != CanvasInversionMode.OFF
                 PopoverActionRow(
-                    icon = NoteinIcons.AdjustMargins,
-                    label = "Adjust Margins",
-                    onClick = { ui.showMoreMenu = false; ui.showMarginsDialog = true },
-                )
-                PopoverActionRow(
-                    icon = NoteinIcons.RotatePage,
-                    label = "Rotate Page",
-                    onClick = {
-                        ui.showMoreMenu = false
-                        state.currentPage?.let { p ->
-                            viewModel.rotatePage(p.id) { ui.canvasRef?.invalidatePageVisual(p.id) }
-                        }
-                    },
+                    icon = if (isCanvasInverted) Icons.Default.DarkMode else Icons.Default.LightMode,
+                    label = if (isCanvasInverted) "Canvas Inversion: On" else "Canvas Inversion: Off",
+                    onClick = { viewModel.toggleDarkInversion() },
                 )
 
                 Spacer(Modifier.height(6.dp))
@@ -1989,7 +2045,64 @@ internal fun BoxScope.EditorPopoverMenusLayer(
         }
     }
 
-    // Top-Right + Quick Add Popover
+    // Dedicated Top-Right Split Screen Popover (anchored under the Split button beside +)
+    if (ui.showSplitMenu) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = colors.surfacePopover,
+            border = BorderStroke(1.dp, colors.pillBorder),
+            shadowElevation = 12.dp,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 4.dp, end = 104.dp)
+                .width(228.dp),
+        ) {
+            Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                val isHorizActive = state.splitScreenEnabled && state.splitOrientation == SplitOrientation.HORIZONTAL
+                val isVertActive = state.splitScreenEnabled && state.splitOrientation == SplitOrientation.VERTICAL
+                PopoverActionRow(
+                    icon = LucideIcons.Columns2,
+                    label = if (isHorizActive) "Horizontal Split ✓" else "Horizontal Split",
+                    onClick = {
+                        ui.showSplitMenu = false
+                        if (!state.splitScreenEnabled) {
+                            viewModel.toggleSplitScreen(SplitOrientation.HORIZONTAL)
+                        } else if (!isHorizActive) {
+                            viewModel.setSplitOrientation(SplitOrientation.HORIZONTAL)
+                        }
+                    },
+                )
+                PopoverActionRow(
+                    icon = LucideIcons.Rows2,
+                    label = if (isVertActive) "Vertical Split ✓" else "Vertical Split",
+                    onClick = {
+                        ui.showSplitMenu = false
+                        if (!state.splitScreenEnabled) {
+                            viewModel.toggleSplitScreen(SplitOrientation.VERTICAL)
+                        } else if (!isVertActive) {
+                            viewModel.setSplitOrientation(SplitOrientation.VERTICAL)
+                        }
+                    },
+                )
+                if (state.splitScreenEnabled) {
+                    HorizontalDivider(
+                        color = colors.popoverDivider,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                    )
+                    PopoverActionRow(LucideIcons.ArrowLeftRight, "Swap Panes") {
+                        ui.showSplitMenu = false
+                        viewModel.swapSplitPanes()
+                    }
+                    PopoverActionRow(LucideIcons.X, "Close Split Screen") {
+                        ui.showSplitMenu = false
+                        viewModel.toggleSplitScreen()
+                    }
+                }
+            }
+        }
+    }
+
+    // Top-Right + Quick Add Popover (no split options; Add/Duplicate Page hidden on infinite notes)
     if (ui.showQuickAddMenu) {
         Surface(
             shape = RoundedCornerShape(16.dp),
@@ -2002,35 +2115,14 @@ internal fun BoxScope.EditorPopoverMenusLayer(
                 .width(220.dp),
         ) {
             Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                PopoverActionRow(NoteinIcons.Plus, "Add Page…") {
-                    ui.showQuickAddMenu = false
-                    ui.showAddPageMenu = true
-                }
-                PopoverActionRow(Icons.Default.ContentCopy, "Duplicate Page") {
-                    ui.showQuickAddMenu = false
-                    state.currentPage?.let { viewModel.duplicatePage(it.id) }
-                }
-                if (!state.splitScreenEnabled) {
-                    PopoverActionRow(LucideIcons.Columns2, tr("Horizontal Split")) {
+                if (!isInfiniteNote) {
+                    PopoverActionRow(NoteinIcons.Plus, "Add Page…") {
                         ui.showQuickAddMenu = false
-                        viewModel.toggleSplitScreen(SplitOrientation.HORIZONTAL)
+                        ui.showAddPageMenu = true
                     }
-                    PopoverActionRow(LucideIcons.Rows2, tr("Vertical Split")) {
+                    PopoverActionRow(Icons.Default.ContentCopy, "Duplicate Page") {
                         ui.showQuickAddMenu = false
-                        viewModel.toggleSplitScreen(SplitOrientation.VERTICAL)
-                    }
-                } else {
-                    val isHoriz = state.splitOrientation == SplitOrientation.HORIZONTAL
-                    PopoverActionRow(
-                        if (isHoriz) LucideIcons.Rows2 else LucideIcons.Columns2,
-                        tr(if (isHoriz) "Switch to Vertical Split" else "Switch to Horizontal Split"),
-                    ) {
-                        ui.showQuickAddMenu = false
-                        viewModel.toggleSplitOrientation()
-                    }
-                    PopoverActionRow(LucideIcons.X, tr("Close Split Screen")) {
-                        ui.showQuickAddMenu = false
-                        viewModel.toggleSplitScreen()
+                        state.currentPage?.let { viewModel.duplicatePage(it.id) }
                     }
                 }
                 PopoverActionRow(Icons.Default.Layers, "Layers") {
@@ -2130,8 +2222,8 @@ internal fun BoxScope.EditorPopoverMenusLayer(
                     ) {
                         listOf(
                             CanvasInversionMode.OFF to "Off",
-                            CanvasInversionMode.BACKGROUND_ONLY to "Background Only",
-                            CanvasInversionMode.FULL_SMART to "Full",
+                            CanvasInversionMode.BACKGROUND_ONLY to "Bg Only",
+                            CanvasInversionMode.FULL_SMART to "Smart",
                         ).forEach { (mode, label) ->
                             CompactInversionPill(
                                 label = tr(label),
@@ -2142,8 +2234,8 @@ internal fun BoxScope.EditorPopoverMenusLayer(
                         }
                     }
 
-                    // Separate PDF Inversion Mode selector
-                    val activePdfMode = state.settings.effectivePdfInversionMode()
+                    // Separate PDF Inversion Mode selector (compare raw setting so "Follow" highlights cleanly)
+                    val selectedPdfMode = state.settings.pdfInversionMode
                     Text(
                         text = tr("PDF Inversion"),
                         fontSize = 12.sp,
@@ -2163,7 +2255,7 @@ internal fun BoxScope.EditorPopoverMenusLayer(
                         ).forEach { (mode, label) ->
                             CompactInversionPill(
                                 label = tr(label),
-                                selected = activePdfMode == mode,
+                                selected = selectedPdfMode == mode,
                                 onClick = { viewModel.setPdfInversionMode(mode) },
                                 modifier = Modifier.weight(1f),
                             )

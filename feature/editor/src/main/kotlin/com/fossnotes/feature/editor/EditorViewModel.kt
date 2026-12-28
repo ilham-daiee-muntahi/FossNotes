@@ -1064,18 +1064,60 @@ class EditorViewModel @Inject constructor(
 
     fun toggleDarkInversion() {
         val current = _uiState.value.settings.effectiveCanvasInversionMode()
-        val next = if (current == CanvasInversionMode.OFF) CanvasInversionMode.BACKGROUND_ONLY else CanvasInversionMode.OFF
+        val next = if (current == CanvasInversionMode.OFF) CanvasInversionMode.FULL_SMART else CanvasInversionMode.OFF
         setCanvasInversionMode(next)
     }
 
     fun setCanvasInversionMode(mode: CanvasInversionMode) {
         DebugTraceLogger.log("Editor", "setCanvasInversionMode", mode.name)
+        val st = _uiState.value
+        val curPage = st.currentPage
+        if (curPage != null) {
+            val beforeDark = com.fossnotes.engine.canvas.PaperStylePainter.resolvePageInversion(
+                curPage,
+                st.settings.effectiveCanvasInversionMode(),
+                st.settings.pdfInversionMode,
+            ).isDarkBackground
+            val afterDark = com.fossnotes.engine.canvas.PaperStylePainter.resolvePageInversion(
+                curPage,
+                mode,
+                st.settings.pdfInversionMode,
+            ).isDarkBackground
+            autoSwapContrastingPenColorIfNeeded(beforeDark, afterDark)
+        }
         viewModelScope.launch { preferences.setCanvasInversionMode(mode) }
     }
 
     fun setPdfInversionMode(mode: PdfInversionMode) {
         DebugTraceLogger.log("Editor", "setPdfInversionMode", mode.name)
+        val st = _uiState.value
+        val curPage = st.currentPage
+        if (curPage != null && curPage.pdfPageIndex >= 0) {
+            val beforeDark = com.fossnotes.engine.canvas.PaperStylePainter.resolvePageInversion(
+                curPage,
+                st.settings.effectiveCanvasInversionMode(),
+                st.settings.pdfInversionMode,
+            ).isDarkBackground
+            val afterDark = com.fossnotes.engine.canvas.PaperStylePainter.resolvePageInversion(
+                curPage,
+                st.settings.effectiveCanvasInversionMode(),
+                mode,
+            ).isDarkBackground
+            autoSwapContrastingPenColorIfNeeded(beforeDark, afterDark)
+        }
         viewModelScope.launch { preferences.setPdfInversionMode(mode) }
+    }
+
+    private fun autoSwapContrastingPenColorIfNeeded(beforeDark: Boolean, afterDark: Boolean) {
+        if (beforeDark == afterDark) return
+        val preset = _uiState.value.activePreset ?: return
+        if (preset.toolKind == ToolKind.HIGHLIGHTER || preset.toolKind == ToolKind.STUDY_TAPE) return
+        val curColor = preset.activeColorArgb
+        if (afterDark && com.fossnotes.engine.canvas.PaperStylePainter.isNearBlack(curColor)) {
+            updateActivePresetColor(0xFFF2F4F8.toInt())
+        } else if (!afterDark && com.fossnotes.engine.canvas.PaperStylePainter.isNearWhite(curColor)) {
+            updateActivePresetColor(0xFF000000.toInt())
+        }
     }
 
     fun setMiniMapPosition(position: MiniMapPosition) {
@@ -1410,12 +1452,31 @@ class EditorViewModel @Inject constructor(
         }
     }
 
+    private fun nextRichZOrder(pageId: String): Long {
+        val st = _uiState.value
+        var maxZ = System.currentTimeMillis()
+        st.initialStrokesByPage[pageId].orEmpty().forEach { s ->
+            val z = s.effectiveZOrder()
+            if (z >= maxZ) maxZ = z + 1L
+        }
+        st.richElementsByPage[pageId]?.let { rich ->
+            rich.images.forEach { if (it.effectiveZOrder() >= maxZ) maxZ = it.effectiveZOrder() + 1L }
+            rich.shapes.forEach { if (it.effectiveZOrder() >= maxZ) maxZ = it.effectiveZOrder() + 1L }
+            rich.textBoxes.forEach { if (it.effectiveZOrder() >= maxZ) maxZ = it.effectiveZOrder() + 1L }
+            rich.tables.forEach { if (it.effectiveZOrder() >= maxZ) maxZ = it.effectiveZOrder() + 1L }
+            rich.dualLinks.forEach { if (it.effectiveZOrder() >= maxZ) maxZ = it.effectiveZOrder() + 1L }
+        }
+        return if (maxZ == 0L) 1L else maxZ
+    }
+
     // Rich Elements CRUD
     fun saveTextBox(item: TextBoxItem) {
-        updatePageRich(item.pageId) { rich ->
-            rich.copy(textBoxes = rich.textBoxes.filterNot { it.id == item.id } + item)
+        val isNew = _uiState.value.richElementsByPage[item.pageId]?.textBoxes?.none { it.id == item.id } ?: true
+        val finalItem = if (isNew && item.zOrder == 0L) item.copy(zOrder = nextRichZOrder(item.pageId)) else item
+        updatePageRich(finalItem.pageId) { rich ->
+            rich.copy(textBoxes = rich.textBoxes.filterNot { it.id == finalItem.id } + finalItem)
         }
-        viewModelScope.launch(Dispatchers.IO) { repository.upsertTextBox(item) }
+        viewModelScope.launch(Dispatchers.IO) { repository.upsertTextBox(finalItem) }
     }
 
     fun deleteTextBox(pageId: String, id: String) {
@@ -1424,10 +1485,12 @@ class EditorViewModel @Inject constructor(
     }
 
     fun saveShape(shape: ShapeItem) {
-        updatePageRich(shape.pageId) { rich ->
-            rich.copy(shapes = rich.shapes.filterNot { it.id == shape.id } + shape)
+        val isNew = _uiState.value.richElementsByPage[shape.pageId]?.shapes?.none { it.id == shape.id } ?: true
+        val finalShape = if (isNew && shape.zOrder == 0L) shape.copy(zOrder = nextRichZOrder(shape.pageId)) else shape
+        updatePageRich(finalShape.pageId) { rich ->
+            rich.copy(shapes = rich.shapes.filterNot { it.id == finalShape.id } + finalShape)
         }
-        viewModelScope.launch(Dispatchers.IO) { repository.upsertShape(shape) }
+        viewModelScope.launch(Dispatchers.IO) { repository.upsertShape(finalShape) }
     }
 
     fun deleteShape(shapeId: String) {
@@ -1503,10 +1566,12 @@ class EditorViewModel @Inject constructor(
     }
 
     fun saveImage(item: ImageItem) {
-        updatePageRich(item.pageId) { rich ->
-            rich.copy(images = rich.images.filterNot { it.id == item.id } + item)
+        val isNew = _uiState.value.richElementsByPage[item.pageId]?.images?.none { it.id == item.id } ?: true
+        val finalItem = if (isNew && item.zOrder == 0L) item.copy(zOrder = nextRichZOrder(item.pageId)) else item
+        updatePageRich(finalItem.pageId) { rich ->
+            rich.copy(images = rich.images.filterNot { it.id == finalItem.id } + finalItem)
         }
-        viewModelScope.launch(Dispatchers.IO) { repository.upsertImage(item) }
+        viewModelScope.launch(Dispatchers.IO) { repository.upsertImage(finalItem) }
     }
 
     fun deleteImage(pageId: String, id: String) {
@@ -1820,10 +1885,12 @@ class EditorViewModel @Inject constructor(
     }
 
     fun saveTable(table: TableItem) {
-        updatePageRich(table.pageId) { rich ->
-            rich.copy(tables = rich.tables.filterNot { it.id == table.id } + table)
+        val isNew = _uiState.value.richElementsByPage[table.pageId]?.tables?.none { it.id == table.id } ?: true
+        val finalTable = if (isNew && table.zOrder == 0L) table.copy(zOrder = nextRichZOrder(table.pageId)) else table
+        updatePageRich(finalTable.pageId) { rich ->
+            rich.copy(tables = rich.tables.filterNot { it.id == finalTable.id } + finalTable)
         }
-        viewModelScope.launch(Dispatchers.IO) { repository.upsertTable(table) }
+        viewModelScope.launch(Dispatchers.IO) { repository.upsertTable(finalTable) }
     }
 
     fun deleteTable(pageId: String, id: String) {
@@ -3323,6 +3390,7 @@ class EditorViewModel @Inject constructor(
         )
 
     fun addPage(onAdded: (Int) -> Unit = {}) {
+        if (_uiState.value.content?.unboundedNote == true) return
         val meta = _uiState.value.noteMeta ?: return
         val afterIdx = _uiState.value.currentPageIndex
         val template = _uiState.value.pages.getOrNull(afterIdx)
@@ -3337,6 +3405,7 @@ class EditorViewModel @Inject constructor(
     }
 
     fun addPageWithTheme(theme: PaperTheme, onAdded: (Int) -> Unit = {}) {
+        if (_uiState.value.content?.unboundedNote == true) return
         val meta = _uiState.value.noteMeta ?: return
         val afterIdx = _uiState.value.currentPageIndex
         val template = _uiState.value.pages.getOrNull(afterIdx)
@@ -3515,6 +3584,7 @@ class EditorViewModel @Inject constructor(
     }
 
     fun duplicatePage(pageId: String) {
+        if (_uiState.value.content?.unboundedNote == true) return
         val meta = _uiState.value.noteMeta ?: return
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) { repository.duplicatePage(meta.id, pageId) } ?: return@launch

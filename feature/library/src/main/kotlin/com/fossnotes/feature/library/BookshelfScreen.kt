@@ -3,6 +3,7 @@ import com.fossnotes.core.designsystem.AppStrings
 import com.fossnotes.core.designsystem.tr
 
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
@@ -37,7 +38,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,6 +72,7 @@ import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.ViewStream
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
@@ -107,6 +111,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -145,6 +150,48 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+
+/** Bounded in-memory thumbnail cache so sorting/filtering never flickers or re-decodes PNGs from disk. */
+private object LibraryThumbnailCache {
+    private val cache = LruCache<String, ImageBitmap>(64)
+
+    fun key(path: String, modifiedAt: Long): String = "$path#$modifiedAt"
+
+    fun get(path: String, modifiedAt: Long): ImageBitmap? {
+        if (path.isEmpty()) return null
+        return cache.get(key(path, modifiedAt))
+    }
+
+    fun decodeAndCache(path: String, modifiedAt: Long, maxSidePx: Int = 360): ImageBitmap? {
+        if (path.isEmpty()) return null
+        val k = key(path, modifiedAt)
+        cache.get(k)?.let { return it }
+        val file = File(path)
+        if (!file.exists()) return null
+        val decoded = runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            var sample = 1
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            while (longest / (sample * 2) >= maxSidePx) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample.coerceAtLeast(1) }
+            BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
+        }.getOrNull() ?: return null
+        cache.put(k, decoded)
+        return decoded
+    }
+}
+
+private val libraryShortDateFormat = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yy/MM/dd", Locale.getDefault())
+}
+
+private fun formatLibraryShortDate(timestampMs: Long): String {
+    val ts = if (timestampMs > 0L) timestampMs else System.currentTimeMillis()
+    return libraryShortDateFormat.get()?.format(Date(ts)) ?: ""
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -213,6 +260,14 @@ fun BookshelfScreen(
         val file = path?.let { File(it) }
         if (success && file != null && file.exists()) {
             viewModel.createScannedDocumentNote(file.absolutePath, onFossNotes)
+        }
+    }
+
+    val firstLaunchBackupTreeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.completeFirstLaunchBackupFolder(uri)
         }
     }
 
@@ -1143,6 +1198,10 @@ fun BookshelfScreen(
                         }
                     }
                 } else if (state.isGridMode) {
+                    val gridState = rememberLazyGridState()
+                    LaunchedEffect(state.settings.librarySortBy, state.section, state.currentFolderId) {
+                        gridState.scrollToItem(0)
+                    }
                     androidx.compose.foundation.layout.BoxWithConstraints(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     ) {
@@ -1153,6 +1212,7 @@ fun BookshelfScreen(
                         }
                         LazyVerticalGrid(
                             columns = gridCells,
+                            state = gridState,
                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1204,7 +1264,12 @@ fun BookshelfScreen(
                     }
                     }
                 } else {
+                    val listState = rememberLazyListState()
+                    LaunchedEffect(state.settings.librarySortBy, state.section, state.currentFolderId) {
+                        listState.scrollToItem(0)
+                    }
                     LazyColumn(
+                        state = listState,
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f),
@@ -1546,6 +1611,73 @@ fun BookshelfScreen(
             confirmButton = { TextButton(onClick = { labelTargetNote = null }) { Text(tr("Done")) } },
         )
     }
+
+    if (
+        state.settingsLoaded &&
+        !state.settings.hasCompletedBackupSetup &&
+        state.settings.autoLocalBackupTreeUri.isBlank()
+    ) {
+        FirstLaunchBackupSetupDialog(
+            onChooseFolder = { firstLaunchBackupTreeLauncher.launch(null) },
+            onSkip = { viewModel.skipFirstLaunchBackupSetup() },
+        )
+    }
+}
+
+@Composable
+private fun FirstLaunchBackupSetupDialog(
+    onChooseFolder: () -> Unit,
+    onSkip: () -> Unit,
+) {
+    val colors = NoteinTheme.colors
+    AlertDialog(
+        onDismissRequest = onSkip,
+        containerColor = colors.surfacePopover,
+        icon = {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.accentBlue.copy(alpha = if (colors.isDark) 0.22f else 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = LucideIcons.Folder,
+                    contentDescription = null,
+                    tint = colors.accentBlue,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        },
+        title = {
+            Text(
+                text = tr("Set Up Daily Local Backup"),
+                color = colors.textPrimary,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+        },
+        text = {
+            Text(
+                text = tr(
+                    "Choose a folder on your device so FossNotes can automatically back up all your notes and PDFs every day. Each daily backup safely overwrites the previous archive to save storage, and you can change or disable this anytime in Settings.",
+                ),
+                color = colors.textSecondary,
+                fontSize = 13.5.sp,
+                lineHeight = 19.sp,
+            )
+        },
+        confirmButton = {
+            Button(onClick = onChooseFolder) {
+                Text(tr("Choose Backup Folder"))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onSkip) {
+                Text(tr("Skip for now"), color = colors.textSecondary)
+            }
+        },
+    )
 }
 
 @Composable
@@ -1602,6 +1734,76 @@ private fun CreateMenuRow(
 }
 
 @Composable
+private fun FolderCoverGraphic(
+    tint: Color,
+    isDark: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val bgTop = if (isDark) Color(0xFF1A1C22) else Color(0xFFF3F5FA)
+    val tabColor = tint.copy(alpha = if (isDark) 0.78f else 0.72f)
+    val bodyColor = tint
+    val sheetColor = if (isDark) Color(0xFFE7ECF4) else Color.White
+    val highlightColor = Color.White.copy(alpha = if (isDark) 0.16f else 0.24f)
+    Canvas(modifier = modifier.background(bgTop)) {
+        val w = size.width
+        val h = size.height
+        val padX = w * 0.13f
+        val folderW = w - padX * 2f
+        val folderH = folderW * 0.78f
+        val topY = (h - folderH) * 0.50f
+        val cornerR = folderW * 0.10f
+        val tabW = folderW * 0.42f
+        val tabH = folderH * 0.17f
+
+        // Back folder plate + top tab
+        val backPath = Path().apply {
+            moveTo(padX + cornerR * 0.7f, topY)
+            lineTo(padX + tabW - cornerR * 0.6f, topY)
+            lineTo(padX + tabW + tabH * 0.55f, topY + tabH)
+            lineTo(padX + folderW - cornerR, topY + tabH)
+            lineTo(padX + folderW, topY + tabH + cornerR)
+            lineTo(padX + folderW, topY + folderH - cornerR)
+            lineTo(padX, topY + folderH - cornerR)
+            lineTo(padX, topY + cornerR * 0.7f)
+            close()
+        }
+        drawPath(backPath, color = tabColor)
+        drawRoundRect(
+            color = tabColor,
+            topLeft = Offset(padX, topY),
+            size = Size(tabW, tabH + cornerR),
+            cornerRadius = CornerRadius(cornerR * 0.75f, cornerR * 0.75f),
+        )
+
+        // Subtle paper sheet peeking inside the folder
+        drawRoundRect(
+            color = sheetColor.copy(alpha = 0.92f),
+            topLeft = Offset(padX + folderW * 0.08f, topY + tabH * 0.78f),
+            size = Size(folderW * 0.84f, folderH * 0.34f),
+            cornerRadius = CornerRadius(cornerR * 0.5f, cornerR * 0.5f),
+        )
+
+        // Front folder body
+        val bodyTop = topY + tabH * 1.18f
+        val bodyHeight = folderH - tabH * 1.18f
+        drawRoundRect(
+            color = bodyColor,
+            topLeft = Offset(padX, bodyTop),
+            size = Size(folderW, bodyHeight),
+            cornerRadius = CornerRadius(cornerR, cornerR),
+        )
+
+        // Soft top bevel highlight for depth
+        drawRoundRect(
+            color = highlightColor,
+            topLeft = Offset(padX + folderW * 0.04f, bodyTop + bodyHeight * 0.06f),
+            size = Size(folderW * 0.92f, bodyHeight * 0.08f),
+            cornerRadius = CornerRadius(cornerR * 0.4f, cornerR * 0.4f),
+        )
+    }
+}
+
+@Composable
 private fun FolderCard(
     folder: Folder,
     inTrash: Boolean,
@@ -1614,83 +1816,93 @@ private fun FolderCard(
     val colors = NoteinTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
     val folderTint = Color(folder.coverColorArgb)
-    val dateLabel = remember(folder.modifiedAt) {
-        SimpleDateFormat("yy/MM/dd", Locale.getDefault()).format(Date(folder.modifiedAt.takeIf { it > 0L } ?: System.currentTimeMillis()))
-    }
+    val dateLabel = remember(folder.modifiedAt) { formatLibraryShortDate(folder.modifiedAt) }
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
         color = colors.surfaceCard,
-        border = BorderStroke(0.75.dp, colors.divider.copy(alpha = 0.65f)),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 10.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Column {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(folderTint.copy(alpha = if (colors.isDark) 0.18f else 0.12f)),
+                    .fillMaxWidth()
+                    .padding(start = 8.dp, end = 8.dp, top = 8.dp)
+                    .aspectRatio(0.74f)
+                    .clip(RoundedCornerShape(6.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = LucideIcons.Folder,
-                    contentDescription = "Folder",
+                FolderCoverGraphic(
                     tint = folderTint,
-                    modifier = Modifier.size(18.dp),
+                    isDark = colors.isDark,
+                    modifier = Modifier.fillMaxSize(),
                 )
+
+                // Overflow 3-dots menu (bottom-right inside cover, matching NoteCard)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(2.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable { menuExpanded = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "Options",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    if (menuExpanded) {
+                        DropdownMenu(
+                            expanded = true,
+                            onDismissRequest = { menuExpanded = false },
+                            containerColor = colors.surfacePopover,
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            if (!inTrash) {
+                                DropdownMenuItem(text = { Text(tr("Rename"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
+                                DropdownMenuItem(text = { Text(tr("Move to Trash"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
+                            } else {
+                                DropdownMenuItem(text = { Text(tr("Restore"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
+                                DropdownMenuItem(text = { Text(tr("Delete Forever"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
+                            }
+                        }
+                    }
+                }
             }
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Text(
                     text = folder.title,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 2,
+                    minLines = 2,
+                    textAlign = TextAlign.Center,
                     overflow = TextOverflow.Ellipsis,
                     color = colors.textPrimary,
                 )
+                Spacer(Modifier.height(2.dp))
                 Text(
-                    text = dateLabel,
-                    fontSize = 11.sp,
+                    text = "$dateLabel · ${tr("Folder")}",
+                    fontSize = 12.sp,
                     maxLines = 1,
+                    textAlign = TextAlign.Center,
                     color = colors.textSecondary,
                 )
-            }
-            Box {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .clickable { menuExpanded = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = LucideIcons.EllipsisVertical,
-                        contentDescription = "Options",
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    containerColor = colors.surfacePopover,
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    if (!inTrash) {
-                        DropdownMenuItem(text = { Text(tr("Rename"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
-                        DropdownMenuItem(text = { Text(tr("Move to Trash"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
-                    } else {
-                        DropdownMenuItem(text = { Text(tr("Restore"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
-                        DropdownMenuItem(text = { Text(tr("Delete Forever"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
-                    }
-                }
             }
         }
     }
@@ -1703,20 +1915,20 @@ private fun TrashedPageLibraryRow(
     onDeleteForever: () -> Unit,
 ) {
     val colors = NoteinTheme.colors
+    val cachedThumb = if (!entry.noteIsLocked) {
+        LibraryThumbnailCache.get(entry.page.thumbnailPath, entry.page.modifiedAt)
+    } else null
     var thumbBmp by remember(entry.page.thumbnailPath, entry.page.modifiedAt, entry.noteIsLocked) {
-        mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
+        mutableStateOf(cachedThumb)
     }
     LaunchedEffect(entry.page.thumbnailPath, entry.page.modifiedAt, entry.noteIsLocked) {
-        thumbBmp = if (!entry.noteIsLocked && entry.page.thumbnailPath.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val f = File(entry.page.thumbnailPath)
-                    if (!f.exists()) return@runCatching null
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                    BitmapFactory.decodeFile(f.absolutePath, opts)?.asImageBitmap()
-                }.getOrNull()
+        if (entry.noteIsLocked || entry.page.thumbnailPath.isEmpty()) {
+            thumbBmp = null
+        } else if (thumbBmp == null) {
+            thumbBmp = withContext(Dispatchers.IO) {
+                LibraryThumbnailCache.decodeAndCache(entry.page.thumbnailPath, entry.page.modifiedAt, maxSidePx = 180)
             }
-        } else null
+        }
     }
     val dateLabel = remember(entry.page.trashedAt) {
         if (entry.page.trashedAt > 0L) {
@@ -1793,26 +2005,22 @@ private fun NoteCard(
 ) {
     val colors = NoteinTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
-    var thumbBitmap by remember(note.thumbnailPath, note.modifiedAt) {
-        mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
+    val initialThumb = if (!note.isLocked) {
+        LibraryThumbnailCache.get(note.thumbnailPath, note.modifiedAt)
+    } else null
+    var thumbBitmap by remember(note.thumbnailPath, note.modifiedAt, note.isLocked) {
+        mutableStateOf(initialThumb)
     }
-    LaunchedEffect(note.thumbnailPath, note.modifiedAt) {
-        thumbBitmap = if (note.thumbnailPath.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val f = File(note.thumbnailPath)
-                    if (!f.exists()) return@runCatching null
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                    BitmapFactory.decodeFile(f.absolutePath, opts)?.asImageBitmap()
-                }.getOrNull()
+    LaunchedEffect(note.thumbnailPath, note.modifiedAt, note.isLocked) {
+        if (note.isLocked || note.thumbnailPath.isEmpty()) {
+            thumbBitmap = null
+        } else if (thumbBitmap == null) {
+            thumbBitmap = withContext(Dispatchers.IO) {
+                LibraryThumbnailCache.decodeAndCache(note.thumbnailPath, note.modifiedAt)
             }
-        } else {
-            null
         }
     }
-    val dateLabel = remember(note.modifiedAt) {
-        SimpleDateFormat("yy/MM/dd", Locale.getDefault()).format(Date(note.modifiedAt.takeIf { it > 0L } ?: System.currentTimeMillis()))
-    }
+    val dateLabel = remember(note.modifiedAt) { formatLibraryShortDate(note.modifiedAt) }
     val pageLabel = if (note.unboundedNote) "∞" else "${note.totalPagesCount}P"
     val showLightBacking = note.isPdfDocument && !note.isLocked && thumbBitmap == null
 
@@ -1982,24 +2190,26 @@ private fun NoteCard(
                                 modifier = Modifier.size(18.dp),
                             )
                         }
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false },
-                            containerColor = colors.surfacePopover,
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            if (!inTrash) {
-                                DropdownMenuItem(text = { Text(tr("Rename"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
-                                DropdownMenuItem(text = { Text(tr("Labels"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onAssignLabels() })
-                                DropdownMenuItem(text = { Text(tr("Move to Folder"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onMove() })
-                                DropdownMenuItem(
-                                    text = { Text(if (note.isLocked) "Unlock Note" else "Lock Note", color = colors.textPrimary) },
-                                    onClick = { menuExpanded = false; onToggleLock() },
-                                )
-                                DropdownMenuItem(text = { Text(tr("Move to Trash"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
-                            } else {
-                                DropdownMenuItem(text = { Text(tr("Restore"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
-                                DropdownMenuItem(text = { Text(tr("Delete Forever"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
+                        if (menuExpanded) {
+                            DropdownMenu(
+                                expanded = true,
+                                onDismissRequest = { menuExpanded = false },
+                                containerColor = colors.surfacePopover,
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                if (!inTrash) {
+                                    DropdownMenuItem(text = { Text(tr("Rename"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
+                                    DropdownMenuItem(text = { Text(tr("Labels"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onAssignLabels() })
+                                    DropdownMenuItem(text = { Text(tr("Move to Folder"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onMove() })
+                                    DropdownMenuItem(
+                                        text = { Text(if (note.isLocked) "Unlock Note" else "Lock Note", color = colors.textPrimary) },
+                                        onClick = { menuExpanded = false; onToggleLock() },
+                                    )
+                                    DropdownMenuItem(text = { Text(tr("Move to Trash"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
+                                } else {
+                                    DropdownMenuItem(text = { Text(tr("Restore"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
+                                    DropdownMenuItem(text = { Text(tr("Delete Forever"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
+                                }
                             }
                         }
                     }
@@ -2047,9 +2257,7 @@ private fun FolderListRow(
 ) {
     val colors = NoteinTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
-    val dateLabel = remember(folder.modifiedAt) {
-        SimpleDateFormat("yy/MM/dd", Locale.getDefault()).format(Date(folder.modifiedAt.takeIf { it > 0L } ?: System.currentTimeMillis()))
-    }
+    val dateLabel = remember(folder.modifiedAt) { formatLibraryShortDate(folder.modifiedAt) }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -2064,33 +2272,35 @@ private fun FolderListRow(
             val folderTint = Color(folder.coverColorArgb)
             Box(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(folderTint.copy(alpha = if (colors.isDark) 0.18f else 0.12f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(LucideIcons.Folder, contentDescription = null, tint = folderTint, modifier = Modifier.size(18.dp))
+                Icon(LucideIcons.Folder, contentDescription = null, tint = folderTint, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(folder.title, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("$dateLabel · ${tr("Folder")}", fontSize = 11.5.sp, color = colors.textSecondary)
+                Text("$dateLabel · ${tr("Folder")}", fontSize = 12.sp, color = colors.textSecondary)
             }
             Box {
                 IconButton(onClick = { menuExpanded = true }) {
                     Icon(LucideIcons.EllipsisVertical, contentDescription = "Options", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
                 }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    containerColor = colors.surfacePopover,
-                ) {
-                    if (!inTrash) {
-                        DropdownMenuItem(text = { Text(tr("Rename"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
-                        DropdownMenuItem(text = { Text(tr("Move to Trash"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
-                    } else {
-                        DropdownMenuItem(text = { Text(tr("Restore"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
-                        DropdownMenuItem(text = { Text(tr("Delete Forever"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
+                if (menuExpanded) {
+                    DropdownMenu(
+                        expanded = true,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = colors.surfacePopover,
+                    ) {
+                        if (!inTrash) {
+                            DropdownMenuItem(text = { Text(tr("Rename"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
+                            DropdownMenuItem(text = { Text(tr("Move to Trash"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
+                        } else {
+                            DropdownMenuItem(text = { Text(tr("Restore"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
+                            DropdownMenuItem(text = { Text(tr("Delete Forever"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
+                        }
                     }
                 }
             }
@@ -2116,10 +2326,9 @@ private fun NoteListRow(
 ) {
     val colors = NoteinTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
-    val dateLabel = remember(note.modifiedAt) {
-        SimpleDateFormat("yy/MM/dd", Locale.getDefault()).format(Date(note.modifiedAt.takeIf { it > 0L } ?: System.currentTimeMillis()))
-    }
+    val dateLabel = remember(note.modifiedAt) { formatLibraryShortDate(note.modifiedAt) }
     val pageLabel = if (note.unboundedNote) "∞" else "${note.totalPagesCount}P"
+    val itemTint = if (note.isPdfDocument) Color(0xFFE05252) else colors.accentBlue
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -2129,7 +2338,7 @@ private fun NoteListRow(
         border = if (selectionMode && isSelected) BorderStroke(1.5.dp, colors.accentBlue) else null,
     ) {
         Row(
-            modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+            modifier = Modifier.padding(start = 12.dp, top = 9.dp, bottom = 9.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (selectionMode) {
@@ -2147,14 +2356,23 @@ private fun NoteListRow(
                 }
                 Spacer(Modifier.width(12.dp))
             }
-            Icon(
-                imageVector = if (note.isPdfDocument) Icons.Default.PictureAsPdf else Icons.Default.Description,
-                contentDescription = null,
-                tint = if (note.isPdfDocument) Color(0xFFE05252) else colors.accentBlue,
-            )
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(itemTint.copy(alpha = if (colors.isDark) 0.18f else 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (note.isPdfDocument) Icons.Default.PictureAsPdf else Icons.Default.Description,
+                    contentDescription = null,
+                    tint = itemTint,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(note.title, fontSize = 15.sp, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(note.title, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("$dateLabel · $pageLabel", fontSize = 12.sp, color = colors.textSecondary)
             }
             if (note.isLocked) {
@@ -2173,25 +2391,27 @@ private fun NoteListRow(
             if (!selectionMode) {
                 Box {
                     IconButton(onClick = { menuExpanded = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = colors.textSecondary)
+                        Icon(LucideIcons.EllipsisVertical, contentDescription = "Options", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
                     }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        containerColor = colors.surfacePopover,
-                    ) {
-                        if (!inTrash) {
-                            DropdownMenuItem(text = { Text(tr("Rename"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
-                            DropdownMenuItem(text = { Text(tr("Labels"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onAssignLabels() })
-                            DropdownMenuItem(text = { Text(tr("Move to Folder"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onMove() })
-                            DropdownMenuItem(
-                                text = { Text(if (note.isLocked) "Unlock Note" else "Lock Note", color = colors.textPrimary) },
-                                onClick = { menuExpanded = false; onToggleLock() },
-                            )
-                            DropdownMenuItem(text = { Text(tr("Move to Trash"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
-                        } else {
-                            DropdownMenuItem(text = { Text(tr("Restore"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
-                            DropdownMenuItem(text = { Text(tr("Delete Forever"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
+                    if (menuExpanded) {
+                        DropdownMenu(
+                            expanded = true,
+                            onDismissRequest = { menuExpanded = false },
+                            containerColor = colors.surfacePopover,
+                        ) {
+                            if (!inTrash) {
+                                DropdownMenuItem(text = { Text(tr("Rename"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRename() })
+                                DropdownMenuItem(text = { Text(tr("Labels"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onAssignLabels() })
+                                DropdownMenuItem(text = { Text(tr("Move to Folder"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onMove() })
+                                DropdownMenuItem(
+                                    text = { Text(if (note.isLocked) "Unlock Note" else "Lock Note", color = colors.textPrimary) },
+                                    onClick = { menuExpanded = false; onToggleLock() },
+                                )
+                                DropdownMenuItem(text = { Text(tr("Move to Trash"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onTrash() })
+                            } else {
+                                DropdownMenuItem(text = { Text(tr("Restore"), color = colors.textPrimary) }, onClick = { menuExpanded = false; onRestore() })
+                                DropdownMenuItem(text = { Text(tr("Delete Forever"), color = Color(0xFFFF6B6B)) }, onClick = { menuExpanded = false; onDeleteForever() })
+                            }
                         }
                     }
                 }

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
@@ -21,7 +22,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.fossnotes.core.database.EditorPreferences
-import com.fossnotes.core.database.EditorSettings
 import com.fossnotes.core.designsystem.FossNotesTheme
 import com.fossnotes.core.model.AppDisplayTheme
 import com.fossnotes.core.model.DebugTraceLogger
@@ -32,6 +32,8 @@ import com.fossnotes.feature.library.DashboardScreen
 import com.fossnotes.feature.library.SettingsScreen
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -82,15 +84,23 @@ class MainActivity : FragmentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         setContent {
-            val settings by editorPreferences.settingsFlow.collectAsState(initial = EditorSettings())
+            val chromeSettingsFlow = remember(editorPreferences) {
+                editorPreferences.settingsFlow
+                    .map { s -> Triple(s.displayTheme, s.appLanguageTag, s.debugOverlayEnabled) }
+                    .distinctUntilChanged()
+            }
+            val chromeSettings by chromeSettingsFlow.collectAsState(
+                initial = Triple(AppDisplayTheme.DARK, "system", false),
+            )
+            val (displayTheme, appLanguageTag, debugOverlayEnabled) = chromeSettings
             val pendingNoteId by pendingOpenNoteId.collectAsState()
-            val darkTheme = when (settings.displayTheme) {
+            val darkTheme = when (displayTheme) {
                 AppDisplayTheme.SYSTEM -> isSystemInDarkTheme()
                 AppDisplayTheme.LIGHT -> false
                 AppDisplayTheme.DARK -> true
             }
-            LaunchedEffect(settings.debugOverlayEnabled) {
-                DebugTraceLogger.enabled = settings.debugOverlayEnabled
+            LaunchedEffect(debugOverlayEnabled) {
+                DebugTraceLogger.enabled = debugOverlayEnabled
             }
             LaunchedEffect(darkTheme) {
                 val barStyle = if (darkTheme) {
@@ -100,7 +110,7 @@ class MainActivity : FragmentActivity() {
                 }
                 enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
             }
-            FossNotesTheme(darkTheme = darkTheme, languageTag = settings.appLanguageTag) {
+            FossNotesTheme(darkTheme = darkTheme, languageTag = appLanguageTag) {
                 val navController = rememberNavController()
                 LaunchedEffect(pendingNoteId) {
                     val targetId = pendingNoteId ?: return@LaunchedEffect
@@ -138,7 +148,7 @@ class MainActivity : FragmentActivity() {
                         }
                     }
 
-                    if (settings.debugOverlayEnabled) {
+                    if (debugOverlayEnabled) {
                         DebugTraceOverlay(
                             onDisableOverlay = {
                                 lifecycleScope.launch {

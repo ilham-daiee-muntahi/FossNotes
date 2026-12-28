@@ -29,7 +29,7 @@ interface SyncWorkerEntryPoint {
 }
 
 /**
- * WorkManager periodic worker running automatic local backups (default ON, every 3 days).
+ * WorkManager periodic worker running automatic local backups (default ON, daily).
  * Always overwrites the previous rolling backup archive to save device storage.
  */
 class AutoBackupWorker(
@@ -80,7 +80,7 @@ class CloudSyncWorker(
 }
 
 /**
- * Schedules and updates WorkManager jobs for periodic local backups (default ON every 3 days)
+ * Schedules and updates WorkManager jobs for periodic local backups (default ON daily)
  * and background Google Drive sync.
  */
 object SyncWorkScheduler {

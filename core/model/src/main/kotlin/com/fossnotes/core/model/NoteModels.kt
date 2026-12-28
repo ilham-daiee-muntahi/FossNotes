@@ -256,7 +256,10 @@ data class RawStrokeData(
     val transform: DisplayTransform = DisplayTransform.IDENTITY,
     val masks: List<StrokeMask> = emptyList(),
     val behaviorParams: Map<String, Float> = emptyMap(),
+    val zOrder: Long = 0L,
 ) {
+    fun effectiveZOrder(): Long = if (zOrder != 0L) zOrder else creationTimeMs
+
     fun isHighlighter(): Boolean =
         brushFamilyId == BRUSH_HIGHLIGHTER || brushFamilyId == BRUSH_HIGHLIGHTER_ROUND
 

@@ -78,6 +78,7 @@ object DynamicStrokeRenderer {
     private var cachedTintRgb: Int = Int.MIN_VALUE
     private var cachedTintFilter: PorterDuffColorFilter? = null
 
+    @Synchronized
     private fun tintFilterFor(colorArgb: Int): PorterDuffColorFilter {
         val opaqueRgb = colorArgb or 0xFF000000.toInt()
         val existing = cachedTintFilter
@@ -99,6 +100,7 @@ object DynamicStrokeRenderer {
         return BrushDynamics.supportsDynamicRendering(raw.brushFamilyId) || hasDynamicBehaviorParams
     }
 
+    @Synchronized
     fun drawCommittedStroke(
         canvas: Canvas,
         raw: RawStrokeData,

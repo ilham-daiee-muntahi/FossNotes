@@ -829,7 +829,8 @@ internal fun SplitScreenSecondaryCanvasPane(
                         )
                     }
 
-                    // Independent Right-Edge Draggable Page Scrollbar for the Split PDF / Note
+                    // Independent Right-Edge Draggable Scrollbar for the Split PDF / Note
+                    val secIsVerticalInfinite = state.splitSecondaryPages.firstOrNull()?.paperSpec?.isVerticalScroll == true
                     if (!secContent.unboundedNote &&
                         state.splitSecondaryPages.isNotEmpty() &&
                         state.settings.pageNumberPosition != PageNumberPosition.HIDDEN
@@ -845,6 +846,24 @@ internal fun SplitScreenSecondaryCanvasPane(
                             },
                             onOpenOverview = { showSecondaryGoToPage = true },
                             onDoubleTapGoToPage = { showSecondaryGoToPage = true },
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .padding(top = 24.dp, bottom = 24.dp),
+                        )
+                    } else if (secIsVerticalInfinite &&
+                        state.settings.pageNumberPosition != PageNumberPosition.HIDDEN
+                    ) {
+                        val (secTopY, secVh, secBottomY) = remember(secondaryViewportTick, state.splitSecondaryRichElements) {
+                            secondaryCanvasRef?.getVerticalScrollMetrics() ?: Triple(0f, 1200f, 2400f)
+                        }
+                        DraggableVerticalInfiniteScrollHandle(
+                            topWorldY = secTopY,
+                            viewportHeightWorld = secVh,
+                            contentBottomWorldY = secBottomY,
+                            isLeftEdge = false,
+                            isActivelyScrolling = secondaryScrolling,
+                            onScrollToWorldY = { wy -> secondaryCanvasRef?.scrollToVerticalWorldY(wy) },
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)
                                 .fillMaxHeight()

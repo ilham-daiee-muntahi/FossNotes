@@ -71,6 +71,7 @@ internal class EditorUiOverlayState(
     var aiSheetInitialTab by mutableIntStateOf(0)
     var showMoreMenu by mutableStateOf(false)
     var showQuickAddMenu by mutableStateOf(false)
+    var showSplitMenu by mutableStateOf(false)
     var showToolbarMoreMenu by mutableStateOf(false)
     var showRenameDialog by mutableStateOf(false)
     var showPageBadge by mutableStateOf(false)
@@ -100,6 +101,7 @@ internal class EditorUiOverlayState(
     fun dismissPopovers() {
         showMoreMenu = false
         showQuickAddMenu = false
+        showSplitMenu = false
         showToolbarMoreMenu = false
     }
 }

@@ -1072,21 +1072,199 @@ class FossNotesCanvasView(
         clearSelection()
     }
 
+    fun computePageZOrderBounds(pageId: String): Pair<Long, Long> {
+        var minZ = Long.MAX_VALUE
+        var maxZ = Long.MIN_VALUE
+        fun track(z: Long) {
+            if (z < minZ) minZ = z
+            if (z > maxZ) maxZ = z
+        }
+        for (s in strokesByPage[pageId].orEmpty()) track(s.effectiveZOrder())
+        val rich = richByPage[pageId]
+        if (rich != null) {
+            for (img in rich.images) track(img.effectiveZOrder())
+            for (sh in rich.shapes) track(sh.effectiveZOrder())
+            for (tb in rich.textBoxes) track(tb.effectiveZOrder())
+            for (tbl in rich.tables) track(tbl.effectiveZOrder())
+            for (dl in rich.dualLinks) track(dl.effectiveZOrder())
+        }
+        val now = System.currentTimeMillis()
+        if (minZ == Long.MAX_VALUE) minZ = now
+        if (maxZ == Long.MIN_VALUE) maxZ = now
+        return minZ to maxZ
+    }
+
+    fun nextZOrder(pageId: String): Long {
+        val (_, maxZ) = computePageZOrderBounds(pageId)
+        val candidate = max(System.currentTimeMillis(), maxZ + 1L)
+        return if (candidate == 0L) 1L else candidate
+    }
+
+    fun bringSelectionToFront() {
+        val pageId = selectedPageId ?: return
+        if (totalSelectedCount() == 0) return
+        reorderSelectionZOrder(pageId, toFront = true)
+    }
+
+    fun sendSelectionToBack() {
+        val pageId = selectedPageId ?: return
+        if (totalSelectedCount() == 0) return
+        reorderSelectionZOrder(pageId, toFront = false)
+    }
+
+    private fun reorderSelectionZOrder(pageId: String, toFront: Boolean) {
+        val (minZ, maxZ) = computePageZOrderBounds(pageId)
+        val selStrokes = strokesByPage[pageId].orEmpty().filter { it.id in selectedIds }
+        val rich = richByPage[pageId]
+        val selShapes = rich?.shapes?.filter { it.id in selectedShapeIds }.orEmpty()
+        val selTextBoxes = rich?.textBoxes?.filter { it.id in selectedTextBoxIds }.orEmpty()
+        val selImages = rich?.images?.filter { it.id in selectedImageIds }.orEmpty()
+
+        // Preserve relative z-order among all selected items
+        data class SelRef(val kind: Int, val id: String, val curZ: Long)
+        val ordered = ArrayList<SelRef>(selStrokes.size + selShapes.size + selTextBoxes.size + selImages.size)
+        for (s in selStrokes) ordered.add(SelRef(0, s.id, s.effectiveZOrder()))
+        for (sh in selShapes) ordered.add(SelRef(1, sh.id, sh.effectiveZOrder()))
+        for (tb in selTextBoxes) ordered.add(SelRef(2, tb.id, tb.effectiveZOrder()))
+        for (img in selImages) ordered.add(SelRef(3, img.id, img.effectiveZOrder()))
+        if (ordered.isEmpty()) return
+        ordered.sortBy { it.curZ }
+
+        val baseZ = if (toFront) {
+            max(System.currentTimeMillis(), maxZ + 1L)
+        } else {
+            minZ - ordered.size.toLong() - 1L
+        }
+        val assigned = HashMap<String, Long>(ordered.size)
+        ordered.forEachIndexed { idx, ref ->
+            var z = baseZ + idx
+            if (z == 0L) z = if (toFront) 1L else -1L
+            assigned["${ref.kind}:${ref.id}"] = z
+        }
+
+        if (selStrokes.isNotEmpty()) {
+            val before = LinkedHashMap<String, Long>(selStrokes.size)
+            val after = LinkedHashMap<String, Long>(selStrokes.size)
+            for (s in selStrokes) {
+                before[s.id] = s.zOrder
+                after[s.id] = assigned["0:${s.id}"] ?: s.effectiveZOrder()
+            }
+            val delta = undoRedo.execute(CanvasCommand.ReorderStrokesZOrder(pageId, before, after), strokesByPage)
+            handleMutationDelta(delta)
+        }
+
+        if (rich != null && (selShapes.isNotEmpty() || selTextBoxes.isNotEmpty() || selImages.isNotEmpty())) {
+            val updatedShapes = ArrayList<ShapeItem>()
+            val newShapes = rich.shapes.map { sh ->
+                val nz = assigned["1:${sh.id}"]
+                if (nz != null) sh.copy(zOrder = nz).also { updatedShapes.add(it) } else sh
+            }
+            val updatedTextBoxes = ArrayList<TextBoxItem>()
+            val newTextBoxes = rich.textBoxes.map { tb ->
+                val nz = assigned["2:${tb.id}"]
+                if (nz != null) tb.copy(zOrder = nz).also { updatedTextBoxes.add(it) } else tb
+            }
+            val updatedImages = ArrayList<ImageItem>()
+            val newImages = rich.images.map { img ->
+                val nz = assigned["3:${img.id}"]
+                if (nz != null) img.copy(zOrder = nz).also { updatedImages.add(it) } else img
+            }
+            richByPage[pageId] = rich.copy(shapes = newShapes, textBoxes = newTextBoxes, images = newImages)
+            pageCache.invalidatePage(pageId)
+            dryView.invalidate()
+            callbacks?.onRichElementsBatchUpdated(pageId, updatedShapes, updatedTextBoxes, updatedImages)
+        }
+    }
+
+    fun reorderSingleRichElement(kind: SelectedRichKind, pageId: String, elementId: String, toFront: Boolean) {
+        val rich = richByPage[pageId] ?: return
+        val (minZ, maxZ) = computePageZOrderBounds(pageId)
+        var targetZ = if (toFront) max(System.currentTimeMillis(), maxZ + 1L) else (minZ - 1L)
+        if (targetZ == 0L) targetZ = if (toFront) 1L else -1L
+        when (kind) {
+            SelectedRichKind.IMAGE -> {
+                val img = rich.images.firstOrNull { it.id == elementId } ?: return
+                val updated = img.copy(zOrder = targetZ)
+                richByPage[pageId] = rich.copy(images = rich.images.map { if (it.id == elementId) updated else it })
+                pageCache.invalidatePage(pageId)
+                dryView.invalidate()
+                callbacks?.onImageUpdated(updated)
+            }
+            SelectedRichKind.SHAPE -> {
+                val sh = rich.shapes.firstOrNull { it.id == elementId } ?: return
+                val updated = sh.copy(zOrder = targetZ)
+                richByPage[pageId] = rich.copy(shapes = rich.shapes.map { if (it.id == elementId) updated else it })
+                pageCache.invalidatePage(pageId)
+                dryView.invalidate()
+                callbacks?.onShapeUpdated(updated)
+            }
+            SelectedRichKind.TEXT_BOX -> {
+                val tb = rich.textBoxes.firstOrNull { it.id == elementId } ?: return
+                val updated = tb.copy(zOrder = targetZ)
+                richByPage[pageId] = rich.copy(textBoxes = rich.textBoxes.map { if (it.id == elementId) updated else it })
+                pageCache.invalidatePage(pageId)
+                dryView.invalidate()
+                callbacks?.onTextBoxUpdated(updated)
+            }
+            SelectedRichKind.TABLE -> {
+                val tbl = rich.tables.firstOrNull { it.id == elementId } ?: return
+                val updated = tbl.copy(zOrder = targetZ)
+                richByPage[pageId] = rich.copy(tables = rich.tables.map { if (it.id == elementId) updated else it })
+                pageCache.invalidatePage(pageId)
+                dryView.invalidate()
+                callbacks?.onTableUpdated(updated)
+            }
+        }
+    }
+
+    /** Returns (topWorldY, viewportHeightWorld, contentBottomWorldY) for vertical-scroll infinite notes. */
+    fun getVerticalScrollMetrics(): Triple<Float, Float, Float> {
+        val page = pages.firstOrNull() ?: return Triple(0f, 1200f, 2400f)
+        val vis = viewport.visibleWorldRect()
+        val topWorldY = vis.top.coerceAtLeast(0f)
+        val vhWorld = vis.height.coerceAtLeast(200f)
+        val baseH = page.resolvedSizeWithMargins().second.coerceAtLeast(2400f)
+        val contentBottom = computePageContentBounds(page.id)?.bottom ?: 0f
+        val effectiveBottom = max(baseH, max(contentBottom + vhWorld * 0.55f, topWorldY + vhWorld))
+        return Triple(topWorldY, vhWorld, effectiveBottom)
+    }
+
+    fun scrollToVerticalWorldY(worldY: Float) {
+        if (!viewport.isVerticalScroll) return
+        viewport.scrollToVerticalWorldY(worldY)
+        dryView.invalidate()
+        overlayView.invalidate()
+        notifyViewportChanged()
+    }
+
     fun recolorSelection(colorArgb: Int) {
         val pageId = selectedPageId ?: return
         if (totalSelectedCount() == 0) return
+        val page = pages.firstOrNull { it.id == pageId }
+        val onDark = page != null && inversionPolicyForPage(page).isDarkBackground
 
         if (selectedIds.isNotEmpty()) {
             val before = LinkedHashMap<String, Int>()
             val after = LinkedHashMap<String, Int>()
+            val beforeBehavior = LinkedHashMap<String, Map<String, Float>>()
+            val afterBehavior = LinkedHashMap<String, Map<String, Float>>()
             for (s in strokesByPage[pageId].orEmpty()) {
                 if (s.id in selectedIds) {
                     before[s.id] = s.brushColorArgb
                     after[s.id] = colorArgb
+                    beforeBehavior[s.id] = s.behaviorParams
+                    afterBehavior[s.id] = if (onDark) {
+                        s.behaviorParams + (RawStrokeData.PARAM_DRAWN_ON_DARK to 1f)
+                    } else {
+                        s.behaviorParams - RawStrokeData.PARAM_DRAWN_ON_DARK
+                    }
                 }
             }
             if (before.isNotEmpty()) {
-                val delta = undoRedo.execute(CanvasCommand.RecolorStrokes(pageId, before, after), strokesByPage)
+                val delta = undoRedo.execute(
+                    CanvasCommand.RecolorStrokes(pageId, before, after, beforeBehavior, afterBehavior),
+                    strokesByPage,
+                )
                 handleMutationDelta(delta)
             }
         }
@@ -1098,7 +1276,11 @@ class FossNotesCanvasView(
                 if (sh.id in selectedShapeIds) {
                     val fillAlpha = (sh.fillColorArgb ushr 24) and 0xFF
                     val nextFill = if (fillAlpha > 0) (colorArgb and 0x00FFFFFF) or (fillAlpha shl 24) else 0
-                    sh.copy(strokeColorArgb = colorArgb, fillColorArgb = nextFill).also { updatedShapes.add(it) }
+                    sh.copy(
+                        strokeColorArgb = colorArgb,
+                        fillColorArgb = nextFill,
+                        drawnOnDark = onDark,
+                    ).also { updatedShapes.add(it) }
                 } else {
                     sh
                 }
@@ -1106,7 +1288,7 @@ class FossNotesCanvasView(
             val updatedTextBoxes = ArrayList<TextBoxItem>()
             val newTextBoxList = rich.textBoxes.map { tb ->
                 if (tb.id in selectedTextBoxIds) {
-                    tb.copy(textColorArgb = colorArgb).also { updatedTextBoxes.add(it) }
+                    tb.copy(textColorArgb = colorArgb, drawnOnDark = onDark).also { updatedTextBoxes.add(it) }
                 } else {
                     tb
                 }
@@ -1125,17 +1307,21 @@ class FossNotesCanvasView(
         if (totalSelectedCount() == 0) return
         val offset = 32f
         val now = System.currentTimeMillis()
+        var nextZ = nextZOrder(pageId)
 
         val newStrokeIds = LinkedHashSet<String>()
         if (selectedIds.isNotEmpty()) {
             val clonedStrokes = strokesByPage[pageId].orEmpty()
                 .filter { it.id in selectedIds }
+                .sortedBy { it.effectiveZOrder() }
                 .map { s ->
                     val nid = UUID.randomUUID().toString()
                     newStrokeIds.add(nid)
+                    val z = nextZ++
                     s.copy(
                         id = nid,
                         creationTimeMs = now,
+                        zOrder = z,
                         transform = s.transform.translated(offset, offset),
                     )
                 }
@@ -1150,7 +1336,7 @@ class FossNotesCanvasView(
         val newImageIds = LinkedHashSet<String>()
         val rich = richByPage[pageId]
         if (rich != null && (selectedShapeIds.isNotEmpty() || selectedTextBoxIds.isNotEmpty() || selectedImageIds.isNotEmpty())) {
-            val addedShapes = rich.shapes.filter { it.id in selectedShapeIds }.map { sh ->
+            val addedShapes = rich.shapes.filter { it.id in selectedShapeIds }.sortedBy { it.effectiveZOrder() }.map { sh ->
                 val nid = UUID.randomUUID().toString()
                 newShapeIds.add(nid)
                 sh.copy(
@@ -1160,17 +1346,18 @@ class FossNotesCanvasView(
                     endX = sh.endX + offset,
                     endY = sh.endY + offset,
                     createdAt = now,
+                    zOrder = nextZ++,
                 )
             }
-            val addedTextBoxes = rich.textBoxes.filter { it.id in selectedTextBoxIds }.map { tb ->
+            val addedTextBoxes = rich.textBoxes.filter { it.id in selectedTextBoxIds }.sortedBy { it.effectiveZOrder() }.map { tb ->
                 val nid = UUID.randomUUID().toString()
                 newTextBoxIds.add(nid)
-                tb.copy(id = nid, x = tb.x + offset, y = tb.y + offset, createdAt = now)
+                tb.copy(id = nid, x = tb.x + offset, y = tb.y + offset, createdAt = now, zOrder = nextZ++)
             }
-            val addedImages = rich.images.filter { it.id in selectedImageIds }.map { img ->
+            val addedImages = rich.images.filter { it.id in selectedImageIds }.sortedBy { it.effectiveZOrder() }.map { img ->
                 val nid = UUID.randomUUID().toString()
                 newImageIds.add(nid)
-                img.copy(id = nid, x = img.x + offset, y = img.y + offset, createdAt = now)
+                img.copy(id = nid, x = img.x + offset, y = img.y + offset, createdAt = now, zOrder = nextZ++)
             }
             if (addedShapes.isNotEmpty() || addedTextBoxes.isNotEmpty() || addedImages.isNotEmpty()) {
                 richByPage[pageId] = rich.copy(
@@ -1232,35 +1419,33 @@ class FossNotesCanvasView(
         canvas.translate(-bounds.left, -bounds.top)
 
         val rich = richByPage[pageId]
-        if (rich != null) {
-            for (img in rich.images) {
-                if (img.id in selectedImageIds) RichElementPainter.drawImageOrSticker(canvas, img)
-            }
-            for (sh in rich.shapes) {
-                if (sh.id in selectedShapeIds) RichElementPainter.drawShape(canvas, sh, darkInvert = false)
-            }
-            for (tb in rich.textBoxes) {
-                if (tb.id in selectedTextBoxIds) RichElementPainter.drawTextBox(canvas, tb, darkInvert = false)
-            }
+        val selectedRich = if (rich != null) {
+            PageRichElements(
+                images = rich.images.filter { it.id in selectedImageIds },
+                shapes = rich.shapes.filter { it.id in selectedShapeIds },
+                textBoxes = rich.textBoxes.filter { it.id in selectedTextBoxIds },
+            )
+        } else {
+            PageRichElements()
         }
         val selStrokes = strokesByPage[pageId].orEmpty().filter { it.id in selectedIds }
-        if (selStrokes.isNotEmpty()) {
-            val visibleIds = layers.filter { it.visible }.mapTo(LinkedHashSet()) { it.id }
-            pageCache.drawStrokesList(
-                canvas = canvas,
-                strokes = selStrokes,
-                visibleLayerIds = visibleIds,
-                layerOrder = layers.map { it.id },
-                invertExistingInk = false,
-                canvasScale = scale,
-            )
-        }
+        val visibleIds = layers.filter { it.visible }.mapTo(LinkedHashSet()) { it.id }
+        pageCache.drawUnifiedCanvasElements(
+            canvas = canvas,
+            strokes = selStrokes,
+            richElements = selectedRich,
+            visibleLayerIds = visibleIds,
+            layerOrder = layers.map { it.id },
+            inversionPolicy = PageInversionPolicy.NONE,
+            canvasScale = scale,
+        )
         return bmp
     }
 
     fun pasteClipboardAt(pageId: String, pageX: Float, pageY: Float): Boolean {
         val payload = CanvasClipboardStore.current ?: return false
         val now = System.currentTimeMillis()
+        var nextZ = nextZOrder(pageId)
         val targetLayer = activeLayerId.ifEmpty { layers.firstOrNull()?.id.orEmpty() }
         val rich = richByPage[pageId] ?: PageRichElements()
 
@@ -1274,6 +1459,7 @@ class FossNotesCanvasView(
                     y = (pageY - payload.item.height * 0.5f).coerceAtLeast(16f),
                     isLocked = false,
                     createdAt = now,
+                    zOrder = nextZ,
                 )
                 richByPage[pageId] = rich.copy(textBoxes = rich.textBoxes + tb)
                 pageCache.invalidatePage(pageId)
@@ -1291,6 +1477,7 @@ class FossNotesCanvasView(
                     y = (pageY - payload.item.height * 0.5f).coerceAtLeast(16f),
                     isLocked = false,
                     createdAt = now,
+                    zOrder = nextZ,
                 )
                 richByPage[pageId] = rich.copy(tables = rich.tables + tbl)
                 pageCache.invalidatePage(pageId)
@@ -1308,6 +1495,7 @@ class FossNotesCanvasView(
                     y = (pageY - payload.item.height * 0.5f).coerceAtLeast(16f),
                     isLocked = false,
                     createdAt = now,
+                    zOrder = nextZ,
                 )
                 richByPage[pageId] = rich.copy(images = rich.images + img)
                 pageCache.invalidatePage(pageId)
@@ -1321,7 +1509,7 @@ class FossNotesCanvasView(
                 val dy = pageY - payload.originBounds.centerY
                 val pastedStrokeIds = LinkedHashSet<String>()
                 if (payload.strokes.isNotEmpty()) {
-                    val cloned = payload.strokes.map { s ->
+                    val cloned = payload.strokes.sortedBy { it.effectiveZOrder() }.map { s ->
                         val nid = UUID.randomUUID().toString()
                         pastedStrokeIds.add(nid)
                         s.copy(
@@ -1329,13 +1517,14 @@ class FossNotesCanvasView(
                             pageId = pageId,
                             layerId = targetLayer,
                             creationTimeMs = now,
+                            zOrder = nextZ++,
                             transform = s.transform.translated(dx, dy),
                         )
                     }
                     val delta = undoRedo.execute(CanvasCommand.AddStrokes(cloned), strokesByPage)
                     handleMutationDelta(delta)
                 }
-                val addedShapes = payload.shapes.map { sh ->
+                val addedShapes = payload.shapes.sortedBy { it.effectiveZOrder() }.map { sh ->
                     sh.copy(
                         id = UUID.randomUUID().toString(),
                         pageId = pageId,
@@ -1345,9 +1534,10 @@ class FossNotesCanvasView(
                         endX = sh.endX + dx,
                         endY = sh.endY + dy,
                         createdAt = now,
+                        zOrder = nextZ++,
                     )
                 }
-                val addedTextBoxes = payload.textBoxes.map { tb ->
+                val addedTextBoxes = payload.textBoxes.sortedBy { it.effectiveZOrder() }.map { tb ->
                     tb.copy(
                         id = UUID.randomUUID().toString(),
                         pageId = pageId,
@@ -1355,9 +1545,10 @@ class FossNotesCanvasView(
                         x = tb.x + dx,
                         y = tb.y + dy,
                         createdAt = now,
+                        zOrder = nextZ++,
                     )
                 }
-                val addedImages = payload.images.map { img ->
+                val addedImages = payload.images.sortedBy { it.effectiveZOrder() }.map { img ->
                     img.copy(
                         id = UUID.randomUUID().toString(),
                         pageId = pageId,
@@ -1365,6 +1556,7 @@ class FossNotesCanvasView(
                         x = img.x + dx,
                         y = img.y + dy,
                         createdAt = now,
+                        zOrder = nextZ++,
                     )
                 }
                 if (addedShapes.isNotEmpty() || addedTextBoxes.isNotEmpty() || addedImages.isNotEmpty()) {
@@ -1482,13 +1674,13 @@ class FossNotesCanvasView(
                 )
             }
             if (withElements) {
-                RichElementPainter.drawAll(canvas, pageRich, visibleIds, false)
-                pageCache.drawStrokesList(
+                pageCache.drawUnifiedCanvasElements(
                     canvas = canvas,
                     strokes = pageStrokes,
+                    richElements = pageRich,
                     visibleLayerIds = visibleIds,
                     layerOrder = order,
-                    invertExistingInk = false,
+                    inversionPolicy = PageInversionPolicy.NONE,
                     canvasScale = scale,
                 )
             }
@@ -2229,7 +2421,7 @@ class FossNotesCanvasView(
     override fun onPan(dx: Float, dy: Float) {
         val atBottomBefore = viewport.isAtBottomEdge()
         viewport.panBy(dx, dy)
-        if (swipeUpToAddPageEnabled && !viewport.isUnbounded && atBottomBefore && dy < -4f) {
+        if (swipeUpToAddPageEnabled && !viewport.isInfinite && atBottomBefore && dy < -4f) {
             bottomOverscrollAccum += -dy
             val now = System.currentTimeMillis()
             if (bottomOverscrollAccum > 220f && now - lastSwipeAddTriggerMs > 1200L) {
@@ -3318,6 +3510,8 @@ class FossNotesCanvasView(
                         shapeFillEnabled -> (activeColorArgb and 0x00FFFFFF) or 0x33000000
                         else -> 0x00000000
                     }
+                    val targetPage = pages.firstOrNull { it.id == pid }
+                    val onDark = targetPage != null && inversionPolicyForPage(targetPage).isDarkBackground
                     val shape = ShapeItem(
                         id = UUID.randomUUID().toString(),
                         pageId = pid,
@@ -3333,6 +3527,8 @@ class FossNotesCanvasView(
                         isDashed = shapeLineStyle != StrokeLineStyle.SOLID,
                         lineStyle = shapeLineStyle,
                         createdAt = System.currentTimeMillis(),
+                        zOrder = nextZOrder(pid),
+                        drawnOnDark = onDark,
                     )
                     callbacks?.onShapeCreated(shape)
                 }
@@ -3629,6 +3825,7 @@ class FossNotesCanvasView(
             toolType = toolType,
             points = rawPoints,
             behaviorParams = behaviorMap,
+            zOrder = nextZOrder(pageId),
         )
 
         // 1. Scribble to Erase (evaluate on UNSMOOTHED raw stylus points so stroke stability never dampens zigzags!)
@@ -3658,6 +3855,8 @@ class FossNotesCanvasView(
                     isDashed = params.lineStyle != StrokeLineStyle.SOLID,
                     lineStyle = params.lineStyle,
                     createdAt = System.currentTimeMillis(),
+                    zOrder = nextZOrder(pageId),
+                    drawnOnDark = drawnOnDark,
                 )
                 val delta = undoRedo.execute(CanvasCommand.AddShape(shape), strokesByPage, richByPage)
                 handleMutationDelta(delta)
@@ -3702,6 +3901,7 @@ class FossNotesCanvasView(
             brushColorArgb = activeColorArgb,
             points = pts,
             behaviorParams = if (drawnOnDark) mapOf(RawStrokeData.PARAM_DRAWN_ON_DARK to 1f) else emptyMap(),
+            zOrder = nextZOrder(pageId),
         )
         val delta = undoRedo.execute(CanvasCommand.AddStroke(raw), strokesByPage)
         handleMutationDelta(delta)
@@ -3750,6 +3950,7 @@ class FossNotesCanvasView(
             brushColorArgb = activeColorArgb,
             points = pts,
             behaviorParams = finalBehavior,
+            zOrder = nextZOrder(pageId),
         )
         val delta = undoRedo.execute(CanvasCommand.AddStroke(raw), strokesByPage)
         handleMutationDelta(delta)
@@ -3772,8 +3973,14 @@ class FossNotesCanvasView(
         }
 
         val rich = richByPage[pageId] ?: return false
-        // 1. Check Dual Links
-        for (link in rich.dualLinks.asReversed()) {
+        val visibleIds = layers.filter { it.visible }.mapTo(LinkedHashSet()) { it.id }
+        val layerRankMap = HashMap<String, Int>(layers.size)
+        layers.forEachIndexed { idx, l -> layerRankMap[l.id] = idx }
+        fun isVisible(layerId: String) = visibleIds.isEmpty() || layerId.isEmpty() || layerId in visibleIds
+        fun rank(layerId: String) = layerRankMap[layerId] ?: Int.MAX_VALUE
+
+        // 1. Check Dual Links (topmost first)
+        for (link in rich.dualLinks.sortedByDescending { it.effectiveZOrder() }) {
             if (pt.x in link.targetX..(link.targetX + link.targetWidth) &&
                 pt.y in link.targetY..(link.targetY + link.targetHeight)
             ) {
@@ -3781,49 +3988,61 @@ class FossNotesCanvasView(
                 return true
             }
         }
-        // 2. Check Study Tape toggle
-        for (shape in rich.shapes.asReversed()) {
-            if (shape.kind == ShapeKind.STUDY_TAPE) {
-                val left = min(shape.startX, shape.endX)
-                val right = max(shape.startX, shape.endX)
-                val top = min(shape.startY, shape.endY)
-                val bottom = max(shape.startY, shape.endY)
-                if (pt.x in left..right && pt.y in top..bottom) {
-                    callbacks?.onStudyTapeToggled(shape.copy(tapeRevealed = !shape.tapeRevealed))
-                    return true
-                }
+        // 2. Check Study Tape toggle (topmost first)
+        for (shape in rich.shapes.filter { it.kind == ShapeKind.STUDY_TAPE && isVisible(it.layerId) }
+            .sortedWith(compareByDescending<ShapeItem> { rank(it.layerId) }.thenByDescending { it.effectiveZOrder() })
+        ) {
+            val left = min(shape.startX, shape.endX)
+            val right = max(shape.startX, shape.endX)
+            val top = min(shape.startY, shape.endY)
+            val bottom = max(shape.startY, shape.endY)
+            if (pt.x in left..right && pt.y in top..bottom) {
+                callbacks?.onStudyTapeToggled(shape.copy(tapeRevealed = !shape.tapeRevealed))
+                return true
             }
         }
-        // 3. Check TextBox, Table & Image selection / edit
+        // 3. Check TextBox, Table & Image selection / edit in reverse (layerRank, effectiveZOrder) order
         if (tool == ToolKind.TEXT_BOX || tool == ToolKind.HAND) {
-            for (tb in rich.textBoxes.asReversed()) {
+            data class HitCandidate(val layerRank: Int, val zOrder: Long, val onHit: () -> Unit)
+            val hits = ArrayList<HitCandidate>()
+
+            for (tb in rich.textBoxes) {
+                if (!isVisible(tb.layerId)) continue
                 if (pt.x in tb.x..(tb.x + tb.width) && pt.y in tb.y..(tb.y + tb.height)) {
-                    if (selectedRichKind == SelectedRichKind.TEXT_BOX && selectedRichId == tb.id) {
-                        callbacks?.onTextBoxTapped(tb)
-                    } else {
-                        selectRichElement(SelectedRichKind.TEXT_BOX, pageId, tb.id)
-                    }
-                    return true
+                    hits.add(
+                        HitCandidate(rank(tb.layerId), tb.effectiveZOrder()) {
+                            if (selectedRichKind == SelectedRichKind.TEXT_BOX && selectedRichId == tb.id) {
+                                callbacks?.onTextBoxTapped(tb)
+                            } else {
+                                selectRichElement(SelectedRichKind.TEXT_BOX, pageId, tb.id)
+                            }
+                        },
+                    )
                 }
             }
-            for (table in rich.tables.asReversed()) {
+            for (table in rich.tables) {
+                if (!isVisible(table.layerId)) continue
                 if (pt.x in table.x..(table.x + table.width) && pt.y in table.y..(table.y + table.height)) {
-                    if (selectedRichKind == SelectedRichKind.TABLE && selectedRichId == table.id) {
-                        val rows = table.rows.coerceAtLeast(1)
-                        val cols = table.cols.coerceAtLeast(1)
-                        val relX = ((pt.x - table.x) / table.width.coerceAtLeast(1f)).coerceIn(0f, 0.9999f)
-                        val relY = ((pt.y - table.y) / table.height.coerceAtLeast(1f)).coerceIn(0f, 0.9999f)
-                        val tappedCol = (relX * cols).toInt().coerceIn(0, cols - 1)
-                        val tappedRow = (relY * rows).toInt().coerceIn(0, rows - 1)
-                        callbacks?.onTableCellTapped(table, tappedRow, tappedCol)
-                        callbacks?.onTableTapped(table)
-                    } else {
-                        selectRichElement(SelectedRichKind.TABLE, pageId, table.id)
-                    }
-                    return true
+                    hits.add(
+                        HitCandidate(rank(table.layerId), table.effectiveZOrder()) {
+                            if (selectedRichKind == SelectedRichKind.TABLE && selectedRichId == table.id) {
+                                val rows = table.rows.coerceAtLeast(1)
+                                val cols = table.cols.coerceAtLeast(1)
+                                val relX = ((pt.x - table.x) / table.width.coerceAtLeast(1f)).coerceIn(0f, 0.9999f)
+                                val relY = ((pt.y - table.y) / table.height.coerceAtLeast(1f)).coerceIn(0f, 0.9999f)
+                                val tappedCol = (relX * cols).toInt().coerceIn(0, cols - 1)
+                                val tappedRow = (relY * rows).toInt().coerceIn(0, rows - 1)
+                                callbacks?.onTableCellTapped(table, tappedRow, tappedCol)
+                                callbacks?.onTableTapped(table)
+                            } else {
+                                selectRichElement(SelectedRichKind.TABLE, pageId, table.id)
+                            }
+                        },
+                    )
                 }
             }
-            for (img in rich.images.asReversed()) {
+            for (img in rich.images) {
+                if (!isVisible(img.layerId)) continue
                 val cx = img.x + img.width * 0.5f
                 val cy = img.y + img.height * 0.5f
                 val localPt = if (abs(img.rotationDeg) > 0.1f) {
@@ -3837,13 +4056,21 @@ class FossNotesCanvasView(
                     pt
                 }
                 if (localPt.x in img.x..(img.x + img.width) && localPt.y in img.y..(img.y + img.height)) {
-                    if (selectedRichKind == SelectedRichKind.IMAGE && selectedRichId == img.id) {
-                        callbacks?.onImageTapped(img)
-                    } else {
-                        selectRichElement(SelectedRichKind.IMAGE, pageId, img.id)
-                    }
-                    return true
+                    hits.add(
+                        HitCandidate(rank(img.layerId), img.effectiveZOrder()) {
+                            if (selectedRichKind == SelectedRichKind.IMAGE && selectedRichId == img.id) {
+                                callbacks?.onImageTapped(img)
+                            } else {
+                                selectRichElement(SelectedRichKind.IMAGE, pageId, img.id)
+                            }
+                        },
+                    )
                 }
+            }
+            val topHit = hits.maxWithOrNull(compareBy<HitCandidate> { it.layerRank }.thenBy { it.zOrder })
+            if (topHit != null) {
+                topHit.onHit()
+                return true
             }
         }
         return false
@@ -3866,7 +4093,10 @@ class FossNotesCanvasView(
                 pageId = meta.pageId,
                 layerId = meta.layerId,
                 brushFamilyId = meta.brushFamilyId,
-            ).copy(brushColorArgb = meta.originalColorArgb)
+            ).copy(
+                brushColorArgb = meta.originalColorArgb,
+                zOrder = nextZOrder(meta.pageId),
+            )
             if (meta.drawnOnDark) {
                 raw = raw.copy(behaviorParams = raw.behaviorParams + (RawStrokeData.PARAM_DRAWN_ON_DARK to 1f))
             }
@@ -3899,6 +4129,8 @@ class FossNotesCanvasView(
                         isDashed = strokeLineStyle != StrokeLineStyle.SOLID,
                         lineStyle = strokeLineStyle,
                         createdAt = System.currentTimeMillis(),
+                        zOrder = nextZOrder(meta.pageId),
+                        drawnOnDark = meta.drawnOnDark,
                     )
                     val delta = undoRedo.execute(CanvasCommand.AddShape(shape), strokesByPage, richByPage)
                     pageIdsToRefresh.addAll(delta.affectedPageIds)
@@ -4680,30 +4912,25 @@ class FossNotesCanvasView(
                     canvas.save()
                     canvas.concat(pageMatrixScratch)
                     canvas.concat(lassoDragLiveMatrix)
-                    if (dragBeforeImages.isNotEmpty() || dragBeforeShapes.isNotEmpty() || dragBeforeTextBoxes.isNotEmpty()) {
-                        for (img in dragBeforeImages.values) {
-                            RichElementPainter.drawImageOrSticker(canvas, img)
-                        }
-                        for (sh in dragBeforeShapes.values) {
-                            RichElementPainter.drawShape(canvas, sh, policy.invertRichContent)
-                        }
-                        for (tb in dragBeforeTextBoxes.values) {
-                            RichElementPainter.drawTextBox(canvas, tb, policy.invertRichContent)
-                        }
+                    val dragRich = PageRichElements(
+                        images = dragBeforeImages.values.toList(),
+                        shapes = dragBeforeShapes.values.toList(),
+                        textBoxes = dragBeforeTextBoxes.values.toList(),
+                    )
+                    val selStrokes = if (selectedIds.isNotEmpty()) {
+                        strokesByPage[dragPid].orEmpty().filter { it.id in selectedIds }
+                    } else {
+                        emptyList()
                     }
-                    if (selectedIds.isNotEmpty()) {
-                        val selStrokes = strokesByPage[dragPid].orEmpty().filter { it.id in selectedIds }
-                        if (selStrokes.isNotEmpty()) {
-                            pageCache.drawStrokesList(
-                                canvas = canvas,
-                                strokes = selStrokes,
-                                visibleLayerIds = visibleLayerIds,
-                                layerOrder = layerOrder,
-                                invertExistingInk = policy.invertExistingInk,
-                                canvasScale = viewport.zoom * max(dragLastScaleX, dragLastScaleY),
-                            )
-                        }
-                    }
+                    pageCache.drawUnifiedCanvasElements(
+                        canvas = canvas,
+                        strokes = selStrokes,
+                        richElements = dragRich,
+                        visibleLayerIds = visibleLayerIds,
+                        layerOrder = layerOrder,
+                        inversionPolicy = policy,
+                        canvasScale = viewport.zoom * max(dragLastScaleX, dragLastScaleY),
+                    )
                     canvas.restore()
                 }
             }

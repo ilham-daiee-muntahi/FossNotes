@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -89,6 +90,7 @@ data class LibraryUiState(
     val totalActiveNotes: Int = 0,
     val storageUsedBytes: Long = 0L,
     val settings: EditorSettings = EditorSettings(),
+    val settingsLoaded: Boolean = false,
     val syncState: CloudSyncUiState = CloudSyncUiState(),
     val oauthState: GoogleOAuthFlowState = GoogleOAuthFlowState(),
     val autoBackupInfo: AutoBackupStatusInfo = AutoBackupStatusInfo(false, "", 0L, 0L),
@@ -113,7 +115,8 @@ class LibraryViewModel @Inject constructor(
     private val folderStack = MutableStateFlow<List<Folder>>(emptyList())
     private val selectedLabelId = MutableStateFlow<String?>(null)
     private val searchQuery = MutableStateFlow("")
-    private val isGridMode = MutableStateFlow(true)
+    private val optimisticGridMode = MutableStateFlow<Boolean?>(null)
+    private val optimisticSortBy = MutableStateFlow<LibrarySortBy?>(null)
     private val storageUsedBytes = MutableStateFlow(0L)
     private val statusMessage = MutableStateFlow<String?>(null)
     private val autoBackupInfo = MutableStateFlow(AutoBackupStatusInfo(false, "", 0L, 0L))
@@ -171,10 +174,24 @@ class LibraryViewModel @Inject constructor(
         )
     }
 
+    private val effectiveSettingsFlow = combine(
+        preferences.settingsFlow,
+        optimisticSortBy,
+        optimisticGridMode,
+    ) { settings, optSort, optGrid ->
+        val resolvedSort = optSort ?: settings.librarySortBy
+        val resolvedGrid = optGrid ?: settings.libraryGridMode
+        if (resolvedSort == settings.librarySortBy && resolvedGrid == settings.libraryGridMode) {
+            settings
+        } else {
+            settings.copy(librarySortBy = resolvedSort, libraryGridMode = resolvedGrid)
+        }
+    }
+
     private val metaFlow = combine(
         repository.observeActiveNoteCount(),
         storageUsedBytes,
-        preferences.settingsFlow,
+        effectiveSettingsFlow,
         statusMessage,
     ) { noteCount, bytes, settings, status ->
         MetaPack(settings.libraryGridMode, noteCount, bytes, settings, status)
@@ -250,12 +267,14 @@ class LibraryViewModel @Inject constructor(
             totalActiveNotes = meta.totalActiveNotes,
             storageUsedBytes = meta.storageUsedBytes,
             settings = meta.settings,
+            settingsLoaded = true,
             syncState = extras.syncState,
             oauthState = extras.oauthState,
             autoBackupInfo = extras.autoBackupInfo,
             statusMessage = meta.statusMessage,
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
 
     fun refreshAutoBackupInfo() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -345,14 +364,16 @@ class LibraryViewModel @Inject constructor(
 
     fun toggleGridMode() {
         val next = !uiState.value.isGridMode
-        isGridMode.value = next
-        viewModelScope.launch {
+        optimisticGridMode.value = next
+        viewModelScope.launch(Dispatchers.IO) {
             preferences.setLibraryGridMode(next)
         }
     }
 
     fun setSortBy(sortBy: LibrarySortBy) {
-        viewModelScope.launch {
+        if (uiState.value.settings.librarySortBy == sortBy) return
+        optimisticSortBy.value = sortBy
+        viewModelScope.launch(Dispatchers.IO) {
             preferences.setLibrarySortBy(sortBy)
         }
     }
@@ -671,7 +692,37 @@ class LibraryViewModel @Inject constructor(
             runCatching { context.contentResolver.takePersistableUriPermission(treeUri, flags) }
             val label = withContext(Dispatchers.IO) { SafTreeHelper.resolveTreeLabel(context.contentResolver, treeUri) }
             preferences.setAutoLocalBackupFolder(treeUri.toString(), label)
-            statusMessage.value = "Auto-backup folder set to \"$label\" (overwrites previous backup)"
+            val updated = preferences.settingsFlow.first()
+            SyncWorkScheduler.syncAutoBackupSchedule(context, updated)
+            statusMessage.value = "Auto-backup folder set to \"$label\" (daily, overwrites previous backup)"
+            viewModelScope.launch(Dispatchers.IO) {
+                localBackupManager.performAutoLocalBackup()
+                refreshAutoBackupInfo()
+            }
+        }
+    }
+
+    fun completeFirstLaunchBackupFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(treeUri, flags) }
+            val label = withContext(Dispatchers.IO) { SafTreeHelper.resolveTreeLabel(context.contentResolver, treeUri) }
+            preferences.setAutoLocalBackupEnabled(true)
+            preferences.setAutoLocalBackupFolder(treeUri.toString(), label)
+            preferences.setBackupSetupCompleted(true)
+            val updated = preferences.settingsFlow.first()
+            SyncWorkScheduler.syncAutoBackupSchedule(context, updated)
+            statusMessage.value = "Daily local backup set to \"$label\""
+            viewModelScope.launch(Dispatchers.IO) {
+                localBackupManager.performAutoLocalBackup()
+                refreshAutoBackupInfo()
+            }
+        }
+    }
+
+    fun skipFirstLaunchBackupSetup() {
+        viewModelScope.launch(Dispatchers.IO) {
+            preferences.setBackupSetupCompleted(true)
         }
     }
 

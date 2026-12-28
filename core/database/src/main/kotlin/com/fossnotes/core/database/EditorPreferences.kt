@@ -132,11 +132,12 @@ data class EditorSettings(
     val cloudSyncFolderLabel: String = "",
     val lastCloudSyncTimestampMs: Long = 0L,
     val lastCloudSyncSummary: String = "",
-    // Periodic Local Backup (ON by default, every 3 days, overwrites previous backup to save space)
+    // Periodic Local Backup (ON by default, Daily, overwrites previous backup to save space)
     val autoLocalBackupEnabled: Boolean = true,
-    val autoLocalBackupIntervalDays: Int = 3,
+    val autoLocalBackupIntervalDays: Int = 1,
     val autoLocalBackupTreeUri: String = "",
     val autoLocalBackupTreeLabel: String = "",
+    val hasCompletedBackupSetup: Boolean = false,
     val lastAutoBackupTimestampMs: Long = 0L,
     val lastAutoBackupNoteCount: Int = 0,
     val lastAutoBackupSizeBytes: Long = 0L,
@@ -278,6 +279,7 @@ class EditorPreferences @Inject constructor(
         val AUTO_LOCAL_BACKUP_INTERVAL_DAYS = intPreferencesKey("auto_local_backup_interval_days")
         val AUTO_LOCAL_BACKUP_TREE_URI = stringPreferencesKey("auto_local_backup_tree_uri")
         val AUTO_LOCAL_BACKUP_TREE_LABEL = stringPreferencesKey("auto_local_backup_tree_label")
+        val HAS_COMPLETED_BACKUP_SETUP = booleanPreferencesKey("has_completed_backup_setup")
         val LAST_AUTO_BACKUP_MS = longPreferencesKey("last_auto_backup_ms")
         val LAST_AUTO_BACKUP_NOTE_COUNT = intPreferencesKey("last_auto_backup_note_count")
         val LAST_AUTO_BACKUP_SIZE_BYTES = longPreferencesKey("last_auto_backup_size_bytes")
@@ -444,9 +446,10 @@ class EditorPreferences @Inject constructor(
             lastCloudSyncTimestampMs = prefs[Keys.LAST_CLOUD_SYNC_MS] ?: 0L,
             lastCloudSyncSummary = prefs[Keys.LAST_CLOUD_SYNC_SUMMARY] ?: "",
             autoLocalBackupEnabled = prefs[Keys.AUTO_LOCAL_BACKUP_ENABLED] ?: true,
-            autoLocalBackupIntervalDays = (prefs[Keys.AUTO_LOCAL_BACKUP_INTERVAL_DAYS] ?: 3).coerceIn(1, 30),
+            autoLocalBackupIntervalDays = (prefs[Keys.AUTO_LOCAL_BACKUP_INTERVAL_DAYS] ?: 1).coerceIn(1, 30),
             autoLocalBackupTreeUri = prefs[Keys.AUTO_LOCAL_BACKUP_TREE_URI] ?: "",
             autoLocalBackupTreeLabel = prefs[Keys.AUTO_LOCAL_BACKUP_TREE_LABEL] ?: "",
+            hasCompletedBackupSetup = prefs[Keys.HAS_COMPLETED_BACKUP_SETUP] ?: false,
             lastAutoBackupTimestampMs = prefs[Keys.LAST_AUTO_BACKUP_MS] ?: 0L,
             lastAutoBackupNoteCount = prefs[Keys.LAST_AUTO_BACKUP_NOTE_COUNT] ?: 0,
             lastAutoBackupSizeBytes = prefs[Keys.LAST_AUTO_BACKUP_SIZE_BYTES] ?: 0L,
@@ -809,7 +812,14 @@ class EditorPreferences @Inject constructor(
         context.editorDataStore.edit {
             it[Keys.AUTO_LOCAL_BACKUP_TREE_URI] = treeUri.trim()
             it[Keys.AUTO_LOCAL_BACKUP_TREE_LABEL] = label.trim()
+            if (treeUri.isNotBlank()) {
+                it[Keys.HAS_COMPLETED_BACKUP_SETUP] = true
+            }
         }
+    }
+
+    suspend fun setBackupSetupCompleted(completed: Boolean) {
+        context.editorDataStore.edit { it[Keys.HAS_COMPLETED_BACKUP_SETUP] = completed }
     }
 
     suspend fun recordAutoBackupResult(

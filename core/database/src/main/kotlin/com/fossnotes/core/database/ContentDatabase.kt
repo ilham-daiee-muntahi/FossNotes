@@ -141,6 +141,8 @@ data class TextBoxEntity(
     val isLocked: Boolean = false,
     val attachmentFilePath: String = "",
     val attachmentMimeType: String = "",
+    val zOrder: Long = 0L,
+    val drawnOnDark: Boolean = false,
 )
 
 @Entity(tableName = "images", indices = [Index(value = ["page_id"])])
@@ -164,6 +166,7 @@ data class ImageEntity(
     val naturalHeight: Float = 0f,
     val opacity: Float = 1f,
     val lockAspectRatio: Boolean = true,
+    val zOrder: Long = 0L,
 )
 
 @Entity(tableName = "shapes", indices = [Index(value = ["page_id"])])
@@ -183,6 +186,8 @@ data class ShapeEntity(
     val tapeRevealed: Boolean,
     val createdAt: Long,
     val lineStyle: String = "SOLID",
+    val zOrder: Long = 0L,
+    val drawnOnDark: Boolean = false,
 )
 
 @Entity(tableName = "tables", indices = [Index(value = ["page_id"])])
@@ -204,6 +209,8 @@ data class TableEntity(
     val fontSizeSp: Float = 14f,
     val fontFamily: String = "sans-serif",
     val isLocked: Boolean = false,
+    val zOrder: Long = 0L,
+    val drawnOnDark: Boolean = false,
 )
 
 @Entity(tableName = "quote_markups", indices = [Index(value = ["page_id"])])
@@ -236,6 +243,7 @@ data class DualLinkEntity(
     val snippetPath: String,
     val label: String,
     val createdAt: Long,
+    val zOrder: Long = 0L,
 )
 
 @Entity(tableName = "outlines", indices = [Index(value = ["note_id"])])
@@ -651,7 +659,7 @@ interface AiChatDao {
         DocumentSummaryEntity::class,
         AiChatMessageEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class ContentDatabase : RoomDatabase() {
@@ -701,6 +709,19 @@ abstract class ContentDatabase : RoomDatabase() {
                         "PRIMARY KEY(`id`))",
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_chat_messages_note_id` ON `ai_chat_messages` (`note_id`)")
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `text_boxes` ADD COLUMN `zOrder` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `text_boxes` ADD COLUMN `drawnOnDark` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `images` ADD COLUMN `zOrder` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `shapes` ADD COLUMN `zOrder` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `shapes` ADD COLUMN `drawnOnDark` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `tables` ADD COLUMN `zOrder` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `tables` ADD COLUMN `drawnOnDark` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `dual_links` ADD COLUMN `zOrder` INTEGER NOT NULL DEFAULT 0")
             }
         }
     }

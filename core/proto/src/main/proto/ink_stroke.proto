@@ -31,4 +31,5 @@ message InkStrokeProto {
   repeated float stroke_to_world = 12 [packed = true];
   repeated StrokeMaskProto eraser_masks = 13;
   map<string, float> behavior_params = 14;
+  int64 z_order = 15;
 }

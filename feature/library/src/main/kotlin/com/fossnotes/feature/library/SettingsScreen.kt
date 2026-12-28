@@ -387,7 +387,7 @@ private fun AppearanceSettingsCard(
         SettingChipRow(
             label = "PDF Inversion",
             options = PdfInversionMode.entries,
-            selected = settings.effectivePdfInversionMode(),
+            selected = settings.pdfInversionMode,
             titleOf = { it.displayName },
             onSelect = viewModel::setPdfInversionMode,
         )

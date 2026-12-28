@@ -1957,6 +1957,8 @@ class NoteRepository private constructor(
         modifiedAt = modifiedAt,
         attachmentFilePath = attachmentFilePath,
         attachmentMimeType = attachmentMimeType,
+        zOrder = zOrder,
+        drawnOnDark = drawnOnDark,
     )
 
     private fun TextBoxItem.toEntity() = TextBoxEntity(
@@ -1982,6 +1984,8 @@ class NoteRepository private constructor(
         isLocked = isLocked,
         attachmentFilePath = attachmentFilePath,
         attachmentMimeType = attachmentMimeType,
+        zOrder = zOrder,
+        drawnOnDark = drawnOnDark,
     )
 
     private fun ImageEntity.toModel() = ImageItem(
@@ -2004,6 +2008,7 @@ class NoteRepository private constructor(
         naturalHeight = naturalHeight,
         opacity = opacity,
         lockAspectRatio = lockAspectRatio,
+        zOrder = zOrder,
     )
 
     private fun ImageItem.toEntity() = ImageEntity(
@@ -2026,6 +2031,7 @@ class NoteRepository private constructor(
         naturalHeight = naturalHeight,
         opacity = opacity,
         lockAspectRatio = lockAspectRatio,
+        zOrder = zOrder,
     )
 
     private fun ShapeEntity.toModel() = ShapeItem(
@@ -2046,6 +2052,8 @@ class NoteRepository private constructor(
         ),
         tapeRevealed = tapeRevealed,
         createdAt = createdAt,
+        zOrder = zOrder,
+        drawnOnDark = drawnOnDark,
     )
 
     private fun ShapeItem.toEntity() = ShapeEntity(
@@ -2064,6 +2072,8 @@ class NoteRepository private constructor(
         tapeRevealed = tapeRevealed,
         createdAt = createdAt,
         lineStyle = lineStyle.name,
+        zOrder = zOrder,
+        drawnOnDark = drawnOnDark,
     )
 
     private fun TableEntity.toModel() = TableItem(
@@ -2084,6 +2094,8 @@ class NoteRepository private constructor(
         fontFamily = fontFamily.ifBlank { "sans-serif" },
         isLocked = isLocked,
         createdAt = createdAt,
+        zOrder = zOrder,
+        drawnOnDark = drawnOnDark,
     )
 
     private fun TableItem.toEntity() = TableEntity(
@@ -2104,6 +2116,8 @@ class NoteRepository private constructor(
         fontSizeSp = fontSizeSp,
         fontFamily = fontFamily.ifBlank { "sans-serif" },
         isLocked = isLocked,
+        zOrder = zOrder,
+        drawnOnDark = drawnOnDark,
     )
 
     private fun QuoteMarkupEntity.toModel() = QuoteMarkupItem(
@@ -2121,12 +2135,12 @@ class NoteRepository private constructor(
     private fun DualLinkEntity.toModel() = DualLinkItem(
         id, sourceNoteId, sourcePageId,
         runCatching { json.decodeFromString<Rect2D>(sourceRectJson) }.getOrDefault(Rect2D.EMPTY),
-        targetNoteId, targetPageId, targetX, targetY, targetWidth, targetHeight, snippetPath, label, createdAt,
+        targetNoteId, targetPageId, targetX, targetY, targetWidth, targetHeight, snippetPath, label, createdAt, zOrder,
     )
 
     private fun DualLinkItem.toEntity() = DualLinkEntity(
         id, sourceNoteId, sourcePageId, json.encodeToString(sourceRect),
-        targetNoteId, targetPageId, targetX, targetY, targetWidth, targetHeight, snippetPath, label, createdAt,
+        targetNoteId, targetPageId, targetX, targetY, targetWidth, targetHeight, snippetPath, label, createdAt, zOrder,
     )
 
     private fun OutlineEntity.toModel() = OutlineEntry(id, noteId, pageId, title, level, sortOrder, isAiGenerated)

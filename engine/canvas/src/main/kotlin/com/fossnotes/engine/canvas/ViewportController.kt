@@ -217,6 +217,11 @@ class ViewportController(
         clampOffsets()
     }
 
+    fun scrollToVerticalWorldY(worldY: Float) {
+        offsetY = -worldY.coerceAtLeast(0f) * zoom + 16f
+        clampOffsets()
+    }
+
     fun centerOnWorldPoint(worldX: Float, worldY: Float) {
         offsetX = viewWidth * 0.5f - worldX * zoom
         offsetY = viewHeight * 0.5f - worldY * zoom

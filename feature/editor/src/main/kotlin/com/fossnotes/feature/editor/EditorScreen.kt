@@ -757,6 +757,200 @@ private fun PageScrubPreviewBubble(current: Int, total: Int) {
     }
 }
 
+/**
+ * Draggable edge scrollbar for Vertical-Scroll Infinite notes matching [DraggablePageScrollHandle].
+ * Auto-fades gently when idle, brightens during scrolling/dragging, scrubs smoothly through the
+ * continuous vertical strip, and double-taps back to the top.
+ */
+@Composable
+internal fun DraggableVerticalInfiniteScrollHandle(
+    topWorldY: Float,
+    viewportHeightWorld: Float,
+    contentBottomWorldY: Float,
+    isLeftEdge: Boolean,
+    isActivelyScrolling: Boolean,
+    onScrollToWorldY: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = NoteinTheme.colors
+    val density = LocalDensity.current
+    val trackCoordsRef = remember { ScrollHandleCoordsRef() }
+    val thumbCoordsRef = remember { ScrollHandleCoordsRef() }
+    var trackHeightPx by remember { mutableIntStateOf(0) }
+    var thumbHeightPx by remember { mutableIntStateOf(with(density) { 46.dp.roundToPx() }) }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+
+    val maxScrollTop = (contentBottomWorldY - viewportHeightWorld).coerceAtLeast(1f)
+    val latestMaxScrollTop by rememberUpdatedState(maxScrollTop)
+    val latestOnScroll by rememberUpdatedState(onScrollToWorldY)
+    val usableTrackPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1)
+    val latestUsableTrack by rememberUpdatedState(usableTrackPx.toFloat())
+    val latestThumbHeight by rememberUpdatedState(thumbHeightPx.toFloat())
+
+    val liveFraction = (topWorldY / maxScrollTop).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+    val safeFraction = if (isDragging) dragFraction.coerceIn(0f, 1f) else liveFraction
+    val thumbOffsetY = (safeFraction * usableTrackPx).roundToInt().coerceIn(0, usableTrackPx)
+    val percent = (safeFraction * 100f).roundToInt().coerceIn(0, 100)
+
+    val thumbShape = if (isLeftEdge) {
+        RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
+    } else {
+        RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp)
+    }
+    val thumbAlpha = when {
+        isDragging -> 1f
+        isActivelyScrolling -> 0.94f
+        else -> 0.42f
+    }
+
+    Box(
+        modifier = modifier
+            .onSizeChanged { trackHeightPx = it.height }
+            .onGloballyPositioned { trackCoordsRef.value = it },
+        contentAlignment = if (isLeftEdge) Alignment.TopStart else Alignment.TopEnd,
+    ) {
+        if (isDragging || isActivelyScrolling) {
+            Box(
+                modifier = Modifier
+                    .align(if (isLeftEdge) Alignment.CenterStart else Alignment.CenterEnd)
+                    .padding(horizontal = 3.dp)
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(colors.accentBlue.copy(alpha = if (isDragging) 0.32f else 0.16f)),
+            )
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .offset { IntOffset(0, thumbOffsetY) }
+                .onSizeChanged { if (it.height > 0) thumbHeightPx = it.height },
+        ) {
+            if (!isLeftEdge && isDragging) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.accentBlue,
+                    shadowElevation = 6.dp,
+                ) {
+                    Text(
+                        text = "$percent%",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
+            Surface(
+                shape = thumbShape,
+                color = if (isDragging) {
+                    colors.surfacePopover
+                } else {
+                    colors.surfaceBar.copy(alpha = thumbAlpha)
+                },
+                border = BorderStroke(
+                    width = if (isDragging) 1.5.dp else 1.dp,
+                    color = if (isDragging) colors.accentBlue else colors.pillBorder.copy(alpha = thumbAlpha),
+                ),
+                shadowElevation = if (isDragging) 8.dp else 3.dp,
+                modifier = Modifier
+                    .onGloballyPositioned { thumbCoordsRef.value = it }
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onDoubleTap = { latestOnScroll(0f) },
+                        )
+                    }
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val tCoords = trackCoordsRef.value
+                            val bCoords = thumbCoordsRef.value
+                            if (tCoords == null || bCoords == null || !tCoords.isAttached || !bCoords.isAttached) {
+                                return@awaitEachGesture
+                            }
+                            val startYInTrack = runCatching {
+                                tCoords.localPositionOf(bCoords, down.position).y
+                            }.getOrNull() ?: return@awaitEachGesture
+                            val touchSlop = viewConfiguration.touchSlop
+                            var dragged = false
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    if (dragged) {
+                                        change.consume()
+                                        isDragging = false
+                                    }
+                                    break
+                                }
+                                val curTrack = trackCoordsRef.value
+                                val curThumb = thumbCoordsRef.value
+                                if (curTrack == null || curThumb == null || !curTrack.isAttached || !curThumb.isAttached) continue
+                                val curYInTrack = runCatching {
+                                    curTrack.localPositionOf(curThumb, change.position).y
+                                }.getOrNull() ?: continue
+                                if (!dragged && kotlin.math.abs(curYInTrack - startYInTrack) > touchSlop * 0.45f) {
+                                    dragged = true
+                                    isDragging = true
+                                }
+                                if (dragged) {
+                                    change.consume()
+                                    val track = latestUsableTrack.coerceAtLeast(1f)
+                                    val frac = ((curYInTrack - latestThumbHeight * 0.5f) / track)
+                                        .takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+                                    dragFraction = frac
+                                    latestOnScroll(frac * latestMaxScrollTop)
+                                }
+                            }
+                            if (dragged) isDragging = false
+                        }
+                    },
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                ) {
+                    Icon(
+                        imageVector = LucideIcons.GripVertical,
+                        contentDescription = tr("Scroll"),
+                        tint = if (isDragging) colors.accentBlue else colors.textSecondary.copy(alpha = if (isActivelyScrolling) 0.9f else 0.7f),
+                        modifier = Modifier.size(13.dp),
+                    )
+                    if (isDragging || isActivelyScrolling) {
+                        Text(
+                            text = "$percent%",
+                            fontSize = 11.sp,
+                            fontWeight = if (isDragging) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isDragging) colors.accentBlue else colors.textPrimary,
+                        )
+                    }
+                }
+            }
+
+            if (isLeftEdge && isDragging) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.accentBlue,
+                    shadowElevation = 6.dp,
+                ) {
+                    Text(
+                        text = "$percent%",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun GoToPageDialog(
     currentPage: Int,

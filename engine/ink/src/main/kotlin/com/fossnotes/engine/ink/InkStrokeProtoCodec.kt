@@ -51,6 +51,9 @@ object InkStrokeProtoCodec {
         if (stroke.behaviorParams.isNotEmpty()) {
             builder.putAllBehaviorParams(stroke.behaviorParams)
         }
+        if (stroke.zOrder != 0L) {
+            builder.setZOrder(stroke.zOrder)
+        }
 
         return builder.build().toByteArray()
     }
@@ -104,6 +107,7 @@ object InkStrokeProtoCodec {
             transform = transform,
             masks = masks,
             behaviorParams = proto.behaviorParamsMap,
+            zOrder = proto.zOrder,
         )
     }
 

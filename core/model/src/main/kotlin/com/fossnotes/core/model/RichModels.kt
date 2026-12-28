@@ -92,7 +92,11 @@ data class TextBoxItem(
     val modifiedAt: Long = 0L,
     val attachmentFilePath: String = "",
     val attachmentMimeType: String = "",
-)
+    val zOrder: Long = 0L,
+    val drawnOnDark: Boolean = false,
+) {
+    fun effectiveZOrder(): Long = if (zOrder != 0L) zOrder else createdAt
+}
 
 @Serializable
 data class ImageItem(
@@ -115,7 +119,10 @@ data class ImageItem(
     val naturalHeight: Float = 0f,
     val opacity: Float = 1f,
     val lockAspectRatio: Boolean = true,
-)
+    val zOrder: Long = 0L,
+) {
+    fun effectiveZOrder(): Long = if (zOrder != 0L) zOrder else createdAt
+}
 
 @Serializable
 data class CustomSticker(
@@ -170,7 +177,11 @@ data class ShapeItem(
     val lineStyle: StrokeLineStyle = StrokeLineStyle.SOLID,
     val tapeRevealed: Boolean = false,
     val createdAt: Long = 0L,
-)
+    val zOrder: Long = 0L,
+    val drawnOnDark: Boolean = false,
+) {
+    fun effectiveZOrder(): Long = if (zOrder != 0L) zOrder else createdAt
+}
 
 @Serializable
 data class TableItem(
@@ -191,7 +202,11 @@ data class TableItem(
     val fontFamily: String = "sans-serif",
     val isLocked: Boolean = false,
     val createdAt: Long = 0L,
-)
+    val zOrder: Long = 0L,
+    val drawnOnDark: Boolean = false,
+) {
+    fun effectiveZOrder(): Long = if (zOrder != 0L) zOrder else createdAt
+}
 
 @Serializable
 enum class QuoteMarkupKind(val displayName: String) {
@@ -227,7 +242,10 @@ data class DualLinkItem(
     val snippetPath: String = "",
     val label: String = "Linked Snip",
     val createdAt: Long = 0L,
-)
+    val zOrder: Long = 0L,
+) {
+    fun effectiveZOrder(): Long = if (zOrder != 0L) zOrder else createdAt
+}
 
 @Serializable
 data class OutlineEntry(
@@ -382,26 +400,26 @@ enum class LibrarySortBy(val displayName: String, val shortLabel: String) {
     TYPE_NOTE_FIRST("Type (Notes First)", "Notes First");
 
     fun sortNotes(notes: List<NoteMeta>): List<NoteMeta> = when (this) {
-        MODIFIED_DESC -> notes.sortedWith(compareByDescending<NoteMeta> { it.modifiedAt }.thenBy { it.title.lowercase() })
-        MODIFIED_ASC -> notes.sortedWith(compareBy<NoteMeta> { it.modifiedAt }.thenBy { it.title.lowercase() })
-        CREATED_DESC -> notes.sortedWith(compareByDescending<NoteMeta> { it.createdAt }.thenBy { it.title.lowercase() })
-        CREATED_ASC -> notes.sortedWith(compareBy<NoteMeta> { it.createdAt }.thenBy { it.title.lowercase() })
-        NAME_ASC -> notes.sortedWith(compareBy<NoteMeta> { it.title.lowercase() }.thenByDescending { it.modifiedAt })
-        NAME_DESC -> notes.sortedWith(compareByDescending<NoteMeta> { it.title.lowercase() }.thenByDescending { it.modifiedAt })
-        PAGES_DESC -> notes.sortedWith(compareByDescending<NoteMeta> { it.totalPagesCount }.thenBy { it.title.lowercase() })
-        PAGES_ASC -> notes.sortedWith(compareBy<NoteMeta> { it.totalPagesCount }.thenBy { it.title.lowercase() })
+        MODIFIED_DESC -> notes.sortedWith(compareByDescending<NoteMeta> { it.modifiedAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+        MODIFIED_ASC -> notes.sortedWith(compareBy<NoteMeta> { it.modifiedAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+        CREATED_DESC -> notes.sortedWith(compareByDescending<NoteMeta> { it.createdAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+        CREATED_ASC -> notes.sortedWith(compareBy<NoteMeta> { it.createdAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+        NAME_ASC -> notes.sortedWith(compareBy<NoteMeta, String>(String.CASE_INSENSITIVE_ORDER) { it.title }.thenByDescending { it.modifiedAt })
+        NAME_DESC -> notes.sortedWith(compareByDescending<NoteMeta, String>(String.CASE_INSENSITIVE_ORDER) { it.title }.thenByDescending { it.modifiedAt })
+        PAGES_DESC -> notes.sortedWith(compareByDescending<NoteMeta> { it.totalPagesCount }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+        PAGES_ASC -> notes.sortedWith(compareBy<NoteMeta> { it.totalPagesCount }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title })
         TYPE_PDF_FIRST -> notes.sortedWith(compareByDescending<NoteMeta> { it.isPdfDocument }.thenByDescending { it.modifiedAt })
         TYPE_NOTE_FIRST -> notes.sortedWith(compareBy<NoteMeta> { it.isPdfDocument }.thenByDescending { it.modifiedAt })
     }
 
     fun sortFolders(folders: List<Folder>): List<Folder> = when (this) {
-        MODIFIED_DESC -> folders.sortedWith(compareByDescending<Folder> { it.modifiedAt }.thenBy { it.title.lowercase() })
-        MODIFIED_ASC -> folders.sortedWith(compareBy<Folder> { it.modifiedAt }.thenBy { it.title.lowercase() })
-        CREATED_DESC -> folders.sortedWith(compareByDescending<Folder> { it.createdAt }.thenBy { it.title.lowercase() })
-        CREATED_ASC -> folders.sortedWith(compareBy<Folder> { it.createdAt }.thenBy { it.title.lowercase() })
+        MODIFIED_DESC -> folders.sortedWith(compareByDescending<Folder> { it.modifiedAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+        MODIFIED_ASC -> folders.sortedWith(compareBy<Folder> { it.modifiedAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+        CREATED_DESC -> folders.sortedWith(compareByDescending<Folder> { it.createdAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+        CREATED_ASC -> folders.sortedWith(compareBy<Folder> { it.createdAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title })
         NAME_ASC, TYPE_PDF_FIRST, TYPE_NOTE_FIRST, PAGES_DESC, PAGES_ASC ->
-            folders.sortedWith(compareBy<Folder> { it.title.lowercase() }.thenByDescending { it.modifiedAt })
-        NAME_DESC -> folders.sortedWith(compareByDescending<Folder> { it.title.lowercase() }.thenByDescending { it.modifiedAt })
+            folders.sortedWith(compareBy<Folder, String>(String.CASE_INSENSITIVE_ORDER) { it.title }.thenByDescending { it.modifiedAt })
+        NAME_DESC -> folders.sortedWith(compareByDescending<Folder, String>(String.CASE_INSENSITIVE_ORDER) { it.title }.thenByDescending { it.modifiedAt })
     }
 }
 

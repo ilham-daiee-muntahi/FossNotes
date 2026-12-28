@@ -84,10 +84,11 @@ class LocalBackupAndDriveSyncTest {
     }
 
     @Test
-    fun defaultSettings_enablePeriodicLocalBackupEvery3Days() {
+    fun defaultSettings_enablePeriodicLocalBackupDaily() {
         val defaults = EditorSettings()
         assertThat(defaults.autoLocalBackupEnabled).isTrue()
-        assertThat(defaults.autoLocalBackupIntervalDays).isEqualTo(3)
+        assertThat(defaults.autoLocalBackupIntervalDays).isEqualTo(1)
+        assertThat(defaults.hasCompletedBackupSetup).isFalse()
     }
 
     @Test

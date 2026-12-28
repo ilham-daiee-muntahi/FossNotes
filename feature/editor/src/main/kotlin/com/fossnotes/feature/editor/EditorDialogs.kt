@@ -2641,37 +2641,39 @@ fun PageOverviewSheet(
                                         }
                                     }
 
-                                    // Dashed + tile at the end of the grid -> opens Add Page Menu Sheet
-                                    item(key = "add_page_tile") {
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(132.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(colors.surfaceBar)
-                                                    .clickable { onOpenAddPageMenu() },
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Canvas(modifier = Modifier.matchParentSize()) {
-                                                    drawRoundRect(
-                                                        color = Color(0xFF6A6A72),
-                                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(24f, 24f),
-                                                        style = Stroke(
-                                                            width = 3f,
-                                                            pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
-                                                        ),
+                                    // Dashed + tile at the end of the grid -> opens Add Page Menu Sheet (hidden for infinite notes)
+                                    if (state.content?.unboundedNote != true) {
+                                        item(key = "add_page_tile") {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(132.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(colors.surfaceBar)
+                                                        .clickable { onOpenAddPageMenu() },
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Canvas(modifier = Modifier.matchParentSize()) {
+                                                        drawRoundRect(
+                                                            color = Color(0xFF6A6A72),
+                                                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(24f, 24f),
+                                                            style = Stroke(
+                                                                width = 3f,
+                                                                pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
+                                                            ),
+                                                        )
+                                                    }
+                                                    Icon(
+                                                        Icons.Default.Add,
+                                                        contentDescription = "Add Page",
+                                                        tint = colors.accentBlue,
+                                                        modifier = Modifier.size(30.dp),
                                                     )
                                                 }
-                                                Icon(
-                                                    Icons.Default.Add,
-                                                    contentDescription = "Add Page",
-                                                    tint = colors.accentBlue,
-                                                    modifier = Modifier.size(30.dp),
-                                                )
+                                                Spacer(Modifier.height(4.dp))
+                                                Text(tr("Add"), fontSize = 12.sp, color = colors.textSecondary)
                                             }
-                                            Spacer(Modifier.height(4.dp))
-                                            Text(tr("Add"), fontSize = 12.sp, color = colors.textSecondary)
                                         }
                                     }
                                 }

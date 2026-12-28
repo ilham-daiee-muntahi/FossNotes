@@ -30,6 +30,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.FlipToBack
+import androidx.compose.material.icons.filled.FlipToFront
 import androidx.compose.material.icons.filled.FormatBold
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.AlertDialog
@@ -289,6 +291,8 @@ fun InlineTextFormattingBottomBar(
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onDone: () -> Unit,
+    onBringToFront: () -> Unit = {},
+    onSendToBack: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = NoteinTheme.colors
@@ -489,6 +493,12 @@ fun InlineTextFormattingBottomBar(
                             modifier = Modifier.size(16.dp),
                         )
                     }
+                    IconButton(onClick = onBringToFront, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.FlipToFront, tr("Bring to Front"), tint = colors.iconPrimary, modifier = Modifier.size(16.dp))
+                    }
+                    IconButton(onClick = onSendToBack, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.FlipToBack, tr("Send to Back"), tint = colors.iconPrimary, modifier = Modifier.size(16.dp))
+                    }
                     IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
                         Icon(LucideIcons.Trash2, tr("Delete"), tint = Color(0xFFFF6B63), modifier = Modifier.size(16.dp))
                     }
@@ -530,6 +540,8 @@ fun InlineTableFormattingBottomBar(
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onDone: () -> Unit,
+    onBringToFront: () -> Unit = {},
+    onSendToBack: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = NoteinTheme.colors
@@ -721,6 +733,12 @@ fun InlineTableFormattingBottomBar(
                             modifier = Modifier.size(16.dp),
                         )
                     }
+                    IconButton(onClick = onBringToFront, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.FlipToFront, tr("Bring to Front"), tint = colors.iconPrimary, modifier = Modifier.size(16.dp))
+                    }
+                    IconButton(onClick = onSendToBack, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.FlipToBack, tr("Send to Back"), tint = colors.iconPrimary, modifier = Modifier.size(16.dp))
+                    }
                     IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
                         Icon(LucideIcons.Trash2, tr("Delete"), tint = Color(0xFFFF6B63), modifier = Modifier.size(16.dp))
                     }
@@ -746,7 +764,7 @@ fun InlineTableFormattingBottomBar(
 
 /**
  * Floating Action Bar anchored near a selected Image (Crop, Duplicate, Cut, Copy, Lock, Delete, More:
- * Reset Aspect Ratio, Flip Horizontal, Flip Vertical, Save as Sticker, Save to Album).
+ * Bring to Front, Send to Back, Reset Aspect Ratio, Flip Horizontal, Flip Vertical, Save as Sticker, Save to Album).
  */
 @Composable
 fun ImageFloatingBar(
@@ -762,6 +780,8 @@ fun ImageFloatingBar(
     onFlipVertical: () -> Unit,
     onSaveAsSticker: () -> Unit,
     onSaveToAlbum: () -> Unit,
+    onBringToFront: () -> Unit = {},
+    onSendToBack: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = NoteinTheme.colors
@@ -821,6 +841,17 @@ fun ImageFloatingBar(
                     containerColor = colors.surfacePopover,
                 ) {
                     DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.FlipToFront, null, tint = colors.iconPrimary, modifier = Modifier.size(18.dp)) },
+                        text = { Text(tr("Bring to Front"), color = colors.textPrimary) },
+                        onClick = { showMoreMenu = false; onBringToFront() },
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.FlipToBack, null, tint = colors.iconPrimary, modifier = Modifier.size(18.dp)) },
+                        text = { Text(tr("Send to Back"), color = colors.textPrimary) },
+                        onClick = { showMoreMenu = false; onSendToBack() },
+                    )
+                    HorizontalDivider(color = colors.popoverDivider)
+                    DropdownMenuItem(
                         text = { Text(tr("Reset Aspect Ratio"), color = colors.textPrimary) },
                         onClick = { showMoreMenu = false; onResetAspectRatio() },
                     )
@@ -851,7 +882,7 @@ fun ImageFloatingBar(
 
 /**
  * Full-featured Lasso Selection Floating Action Bar with Color + Opacity % popover,
- * Duplicate, Copy, Cut, Save as Sticker, Delete, and Clear.
+ * Bring to Front, Send to Back, Duplicate, Copy, Cut, Save as Sticker, Delete, and Clear.
  */
 @Composable
 fun LassoFloatingBar(
@@ -866,6 +897,8 @@ fun LassoFloatingBar(
     onSaveAsSticker: () -> Unit,
     onDelete: () -> Unit,
     onClear: () -> Unit,
+    onBringToFront: () -> Unit = {},
+    onSendToBack: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = NoteinTheme.colors
@@ -884,7 +917,9 @@ fun LassoFloatingBar(
             shadowElevation = 10.dp,
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -902,6 +937,13 @@ fun LassoFloatingBar(
                     borderWidth = if (showColorPopover) 2.dp else 1.dp,
                     modifier = Modifier.clickable { showColorPopover = !showColorPopover },
                 )
+                VerticalBarDivider()
+                IconButton(onClick = onBringToFront, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.FlipToFront, tr("Bring to Front"), tint = colors.iconPrimary, modifier = Modifier.size(16.dp))
+                }
+                IconButton(onClick = onSendToBack, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.FlipToBack, tr("Send to Back"), tint = colors.iconPrimary, modifier = Modifier.size(16.dp))
+                }
                 VerticalBarDivider()
                 IconButton(onClick = onDuplicate, modifier = Modifier.size(30.dp)) {
                     Icon(LucideIcons.Plus, tr("Duplicate"), tint = colors.iconPrimary, modifier = Modifier.size(17.dp))

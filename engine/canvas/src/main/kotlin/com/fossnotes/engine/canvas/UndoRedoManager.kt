@@ -41,6 +41,16 @@ sealed class CanvasCommand {
         val pageId: String,
         val before: Map<String, Int>,
         val after: Map<String, Int>,
+        val beforeBehavior: Map<String, Map<String, Float>> = emptyMap(),
+        val afterBehavior: Map<String, Map<String, Float>> = emptyMap(),
+    ) : CanvasCommand() {
+        override val affectedPageIds: Set<String> = setOf(pageId)
+    }
+
+    data class ReorderStrokesZOrder(
+        val pageId: String,
+        val before: Map<String, Long>,
+        val after: Map<String, Long>,
     ) : CanvasCommand() {
         override val affectedPageIds: Set<String> = setOf(pageId)
     }
@@ -60,7 +70,7 @@ data class MutationDelta(
 
 /**
  * Pure Kotlin transactional command stack supporting lossless undo/redo across
- * ink additions, deletions, non-destructive mask erasing, transforms, recolors, and vector shapes.
+ * ink additions, deletions, non-destructive mask erasing, transforms, recolors, z-order, and vector shapes.
  */
 class UndoRedoManager(
     private val maxDepth: Int = 100,
@@ -146,7 +156,15 @@ class UndoRedoManager(
         }
         is CanvasCommand.RecolorStrokes -> {
             val updated = mutatePage(store, command.pageId, command.after.keys) { s ->
-                command.after[s.id]?.let { s.copy(brushColorArgb = it) } ?: s
+                val nextColor = command.after[s.id] ?: s.brushColorArgb
+                val nextBehavior = command.afterBehavior[s.id] ?: s.behaviorParams
+                s.copy(brushColorArgb = nextColor, behaviorParams = nextBehavior)
+            }
+            MutationDelta(command.affectedPageIds, updated, emptyList())
+        }
+        is CanvasCommand.ReorderStrokesZOrder -> {
+            val updated = mutatePage(store, command.pageId, command.after.keys) { s ->
+                command.after[s.id]?.let { s.copy(zOrder = it) } ?: s
             }
             MutationDelta(command.affectedPageIds, updated, emptyList())
         }
@@ -205,7 +223,15 @@ class UndoRedoManager(
         }
         is CanvasCommand.RecolorStrokes -> {
             val updated = mutatePage(store, command.pageId, command.before.keys) { s ->
-                command.before[s.id]?.let { s.copy(brushColorArgb = it) } ?: s
+                val prevColor = command.before[s.id] ?: s.brushColorArgb
+                val prevBehavior = command.beforeBehavior[s.id] ?: s.behaviorParams
+                s.copy(brushColorArgb = prevColor, behaviorParams = prevBehavior)
+            }
+            MutationDelta(command.affectedPageIds, updated, emptyList())
+        }
+        is CanvasCommand.ReorderStrokesZOrder -> {
+            val updated = mutatePage(store, command.pageId, command.before.keys) { s ->
+                command.before[s.id]?.let { s.copy(zOrder = it) } ?: s
             }
             MutationDelta(command.affectedPageIds, updated, emptyList())
         }

@@ -128,4 +128,59 @@ class InversionAndShareSheetTest {
         }
         assertThat(pm.queryIntentActivities(viewPdf, 0).any { it.activityInfo.name == MainActivity::class.java.name }).isTrue()
     }
+
+    @Test
+    fun symmetricInversion_darkAuthoredInkStaysLiteralOnDarkAndInvertsOnLight() {
+        val notebookPage = PageModel(id = "p1", noteId = "n1", paperTheme = PaperTheme.WHITE, pdfPageIndex = -1)
+        val darkPolicy = PaperStylePainter.resolvePageInversion(
+            notebookPage,
+            CanvasInversionMode.FULL_SMART,
+            PdfInversionMode.FOLLOW_CANVAS,
+        )
+        val lightPolicy = PaperStylePainter.resolvePageInversion(
+            notebookPage,
+            CanvasInversionMode.OFF,
+            PdfInversionMode.FOLLOW_CANVAS,
+        )
+
+        // Light-authored black ink -> inverts to light on dark canvas, stays black on light canvas
+        assertThat(PaperStylePainter.shouldInvertElementColor(drawnOnDark = false, policy = darkPolicy)).isTrue()
+        assertThat(PaperStylePainter.shouldInvertElementColor(drawnOnDark = false, policy = lightPolicy)).isFalse()
+
+        // Dark-authored white ink -> stays literal white on dark canvas, auto-inverts to dark on light canvas!
+        assertThat(PaperStylePainter.shouldInvertElementColor(drawnOnDark = true, policy = darkPolicy)).isFalse()
+        assertThat(PaperStylePainter.shouldInvertElementColor(drawnOnDark = true, policy = lightPolicy)).isTrue()
+
+        val resolvedWhiteOnDark = PaperStylePainter.resolveElementColor(0xFFF2F4F8.toInt(), drawnOnDark = true, policy = darkPolicy)
+        assertThat(resolvedWhiteOnDark).isEqualTo(0xFFF2F4F8.toInt())
+
+        val resolvedWhiteOnLight = PaperStylePainter.resolveElementColor(0xFFF2F4F8.toInt(), drawnOnDark = true, policy = lightPolicy)
+        assertThat(Color.red(resolvedWhiteOnLight)).isLessThan(70)
+    }
+
+    @Test
+    fun darkPaperTheme_invertsCleanlyInSmartAndBackgroundModes() {
+        val darkSlatePage = PageModel(id = "p_dark", noteId = "n1", paperTheme = PaperTheme.DARK_SLATE, pdfPageIndex = -1)
+        val smart = PaperStylePainter.resolvePageInversion(
+            darkSlatePage,
+            CanvasInversionMode.FULL_SMART,
+            PdfInversionMode.FOLLOW_CANVAS,
+        )
+        assertThat(smart.invertPaperBg).isTrue()
+        assertThat(smart.effectiveDarkCanvas).isFalse()
+
+        val (bgArgb, _, _) = PaperStylePainter.resolvePaperPalette(PaperTheme.DARK_SLATE, invertPaperBg = true)
+        assertThat(PaperStylePainter.isLightColor(bgArgb)).isTrue()
+    }
+
+    @Test
+    fun highlighterInversion_preservesVividChromaticYellow() {
+        val yellowHighlighter = 0x66FFEB3B.toInt()
+        val preserved = PaperStylePainter.invertColorPreservingHue(yellowHighlighter, isHighlighter = true)
+        assertThat(Color.alpha(preserved)).isEqualTo(0x66)
+        assertThat(Color.red(preserved)).isGreaterThan(220)
+        assertThat(Color.green(preserved)).isGreaterThan(200)
+        assertThat(Color.blue(preserved)).isLessThan(100)
+    }
 }
+

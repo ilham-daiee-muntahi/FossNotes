@@ -66,18 +66,24 @@ object RichElementPainter {
         excludedShapeIds: Set<String> = emptySet(),
         excludedTextBoxIds: Set<String> = emptySet(),
         excludedImageIds: Set<String> = emptySet(),
+        inversionPolicy: PageInversionPolicy? = null,
     ) {
+        val policy = inversionPolicy ?: PageInversionPolicy(
+            invertPaperBg = darkInvert,
+            invertRichContent = darkInvert,
+            effectiveDarkCanvas = darkInvert,
+        )
         for (q in elements.quotes) {
-            drawQuote(canvas, q)
+            drawQuote(canvas, q, policy.effectiveDarkCanvas)
         }
         for (img in elements.images) {
             if (img.id !in excludedImageIds && isLayerVisible(img.layerId, visibleLayerIds)) {
-                drawImageOrSticker(canvas, img)
+                drawImageOrSticker(canvas, img, policy.effectiveDarkCanvas)
             }
         }
         for (shape in elements.shapes) {
             if (shape.id !in excludedShapeIds && isLayerVisible(shape.layerId, visibleLayerIds)) {
-                drawShape(canvas, shape, darkInvert)
+                drawShape(canvas, shape, policy)
             }
         }
         for (table in elements.tables) {
@@ -87,33 +93,41 @@ object RichElementPainter {
                 } else {
                     null
                 }
-                drawTable(canvas, table, darkInvert, skipCell)
+                drawTable(canvas, table, policy, skipCell)
             }
         }
         for (tb in elements.textBoxes) {
             if (tb.id !in excludedTextBoxIds && isLayerVisible(tb.layerId, visibleLayerIds)) {
-                drawTextBox(canvas, tb, darkInvert, hideText = hiddenTextBoxTextId == tb.id)
+                drawTextBox(canvas, tb, policy, hideText = hiddenTextBoxTextId == tb.id)
             }
         }
         for (link in elements.dualLinks) {
-            drawDualLink(canvas, link)
+            drawDualLink(canvas, link, policy.effectiveDarkCanvas)
         }
     }
 
-    private fun drawQuote(canvas: Canvas, quote: QuoteMarkupItem) {
+    fun drawQuote(canvas: Canvas, quote: QuoteMarkupItem, darkCanvas: Boolean = false) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val baseColor = if (darkCanvas) {
+            PaperStylePainter.invertColorPreservingHue(
+                quote.colorArgb,
+                isHighlighter = quote.kind == QuoteMarkupKind.HIGHLIGHT,
+            )
+        } else {
+            quote.colorArgb
+        }
         for (r in quote.rects) {
             val isVerticalRun = (r.bottom - r.top) > (r.right - r.left) * 1.4f
             when (quote.kind) {
                 QuoteMarkupKind.HIGHLIGHT -> {
                     paint.style = Paint.Style.FILL
-                    paint.color = (quote.colorArgb and 0x00FFFFFF) or 0x55000000
+                    paint.color = (baseColor and 0x00FFFFFF) or 0x55000000
                     canvas.drawRoundRect(r.left, r.top, r.right, r.bottom, 4f, 4f, paint)
                 }
                 QuoteMarkupKind.UNDERLINE -> {
                     paint.style = Paint.Style.STROKE
                     paint.strokeWidth = 4f
-                    paint.color = (quote.colorArgb and 0x00FFFFFF) or 0xFF000000.toInt()
+                    paint.color = (baseColor and 0x00FFFFFF) or 0xFF000000.toInt()
                     if (isVerticalRun) {
                         canvas.drawLine(r.right, r.top, r.right, r.bottom, paint)
                     } else {
@@ -123,7 +137,7 @@ object RichElementPainter {
                 QuoteMarkupKind.STRIKETHROUGH -> {
                     paint.style = Paint.Style.STROKE
                     paint.strokeWidth = 3.5f
-                    paint.color = (quote.colorArgb and 0x00FFFFFF) or 0xFF000000.toInt()
+                    paint.color = (baseColor and 0x00FFFFFF) or 0xFF000000.toInt()
                     if (isVerticalRun) {
                         val cx = (r.left + r.right) * 0.5f
                         canvas.drawLine(cx, r.top, cx, r.bottom, paint)
@@ -136,7 +150,7 @@ object RichElementPainter {
         }
     }
 
-    fun drawImageOrSticker(canvas: Canvas, item: ImageItem) {
+    fun drawImageOrSticker(canvas: Canvas, item: ImageItem, darkCanvas: Boolean = false) {
         canvas.save()
         val cx = item.x + item.width * 0.5f
         val cy = item.y + item.height * 0.5f
@@ -155,9 +169,9 @@ object RichElementPainter {
         val dest = RectF(item.x, item.y, item.x + item.width, item.y + item.height)
         if (item.isSticker && item.stickerEmoji.isNotEmpty() && item.filePath.isBlank()) {
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0x16000000
+                color = if (darkCanvas) 0x26FFFFFF else 0x16000000
                 style = Paint.Style.FILL
-                alpha = (alphaInt * 0.15f).toInt()
+                alpha = (alphaInt * (if (darkCanvas) 0.18f else 0.15f)).toInt()
             }
             canvas.drawRoundRect(dest, 18f, 18f, bgPaint)
             val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -175,7 +189,7 @@ object RichElementPainter {
                 canvas.drawBitmap(bmp, null, dest, p)
             } else {
                 val placeholder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = 0xFFE8EDF5.toInt()
+                    color = if (darkCanvas) 0xFF282E38.toInt() else 0xFFE8EDF5.toInt()
                     style = Paint.Style.FILL
                 }
                 canvas.drawRoundRect(dest, 12f, 12f, placeholder)
@@ -184,8 +198,21 @@ object RichElementPainter {
         canvas.restore()
     }
 
+    fun drawShape(canvas: Canvas, shape: ShapeItem, policy: PageInversionPolicy) {
+        val invertColors = PaperStylePainter.shouldInvertElementColor(
+            drawnOnDark = shape.drawnOnDark,
+            policy = policy,
+            isRichElement = true,
+        )
+        drawShape(canvas, shape, darkInvert = invertColors)
+    }
+
     fun drawShape(canvas: Canvas, shape: ShapeItem, darkInvert: Boolean) {
-        val strokeColor = if (darkInvert) PaperStylePainter.invertColorPreservingHue(shape.strokeColorArgb) else shape.strokeColorArgb
+        val strokeColor = if (darkInvert && shape.kind != ShapeKind.STUDY_TAPE) {
+            PaperStylePainter.invertColorPreservingHue(shape.strokeColorArgb)
+        } else {
+            shape.strokeColorArgb
+        }
         val sw = shape.strokeWidth.coerceAtLeast(1.5f)
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = strokeColor
@@ -539,7 +566,21 @@ object RichElementPainter {
         }
     }
 
-    private fun drawTable(
+    fun drawTable(
+        canvas: Canvas,
+        table: TableItem,
+        policy: PageInversionPolicy,
+        hiddenCell: Pair<Int, Int>? = null,
+    ) {
+        val invertColors = PaperStylePainter.shouldInvertElementColor(
+            drawnOnDark = table.drawnOnDark,
+            policy = policy,
+            isRichElement = true,
+        )
+        drawTable(canvas, table, darkInvert = invertColors, hiddenCell = hiddenCell)
+    }
+
+    fun drawTable(
         canvas: Canvas,
         table: TableItem,
         darkInvert: Boolean,
@@ -551,13 +592,13 @@ object RichElementPainter {
         val colW = table.width / cols
 
         val headerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (darkInvert) 0xFF2B3544.toInt() else table.headerColorArgb
+            color = if (darkInvert) PaperStylePainter.invertColorPreservingHue(table.headerColorArgb) else table.headerColorArgb
             style = Paint.Style.FILL
         }
         canvas.drawRect(table.x, table.y, table.x + table.width, table.y + rowH, headerBg)
 
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (darkInvert) 0xFF8A94A6.toInt() else table.borderColorArgb
+            color = if (darkInvert) PaperStylePainter.invertColorPreservingHue(table.borderColorArgb) else table.borderColorArgb
             style = Paint.Style.STROKE
             strokeWidth = 2f
         }
@@ -595,6 +636,20 @@ object RichElementPainter {
                 }
             }
         }
+    }
+
+    fun drawTextBox(
+        canvas: Canvas,
+        tb: TextBoxItem,
+        policy: PageInversionPolicy,
+        hideText: Boolean = false,
+    ) {
+        val invertColors = PaperStylePainter.shouldInvertElementColor(
+            drawnOnDark = tb.drawnOnDark,
+            policy = policy,
+            isRichElement = true,
+        )
+        drawTextBox(canvas, tb, darkInvert = invertColors, hideText = hideText)
     }
 
     fun drawTextBox(
@@ -663,14 +718,14 @@ object RichElementPainter {
         canvas.restore()
     }
 
-    private fun drawDualLink(canvas: Canvas, link: DualLinkItem) {
+    fun drawDualLink(canvas: Canvas, link: DualLinkItem, darkCanvas: Boolean = false) {
         val card = RectF(link.targetX, link.targetY, link.targetX + link.targetWidth, link.targetY + link.targetHeight)
         val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFF3F7FD.toInt()
+            color = if (darkCanvas) 0xFF1F2733.toInt() else 0xFFF3F7FD.toInt()
             style = Paint.Style.FILL
         }
         val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF1976D2.toInt()
+            color = if (darkCanvas) 0xFF5B9BFF.toInt() else 0xFF1976D2.toInt()
             style = Paint.Style.STROKE
             strokeWidth = 2.5f
         }
@@ -684,7 +739,9 @@ object RichElementPainter {
         }
         canvas.drawRoundRect(card, 14f, 14f, border)
         val pill = RectF(card.left + 6f, card.top + 4f, card.right - 6f, card.top + 28f)
-        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1976D2.toInt() }
+        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (darkCanvas) 0xFF2B6CE6.toInt() else 0xFF1976D2.toInt()
+        }
         canvas.drawRoundRect(pill, 8f, 8f, pillPaint)
         val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE

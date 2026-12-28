@@ -17,47 +17,73 @@ import kotlin.math.min
 
 /**
  * Separated per-page inversion policy so canvas paper, PDF pages/tiles, pre-existing strokes,
- * and rich elements can be inverted independently without corrupting active pen colors.
+ * and rich elements can be inverted cleanly with symmetric light<->dark round-tripping.
  */
 data class PageInversionPolicy(
     val invertPaperBg: Boolean = false,
     val invertPdfBg: Boolean = false,
     val invertExistingInk: Boolean = false,
     val invertRichContent: Boolean = false,
+    val effectiveDarkCanvas: Boolean = invertPaperBg || invertPdfBg,
 ) {
-    val isDarkBackground: Boolean get() = invertPaperBg || invertPdfBg
+    val isDarkBackground: Boolean get() = effectiveDarkCanvas
 
     val cacheKey: Int
         get() = (if (invertPaperBg) 1 else 0) or
             (if (invertPdfBg) 2 else 0) or
             (if (invertExistingInk) 4 else 0) or
-            (if (invertRichContent) 8 else 0)
+            (if (invertRichContent) 8 else 0) or
+            (if (effectiveDarkCanvas) 16 else 0)
 
     companion object {
-        val NONE = PageInversionPolicy()
+        val NONE = PageInversionPolicy(effectiveDarkCanvas = false)
     }
 }
 
 /** Clean-room vector painter for notebook paper styles + chroma-safe dark-mode color & PDF inversion. */
 object PaperStylePainter {
 
+    fun isLightColor(colorArgb: Int): Boolean {
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(colorArgb, hsl)
+        return hsl[2] >= 0.5f
+    }
+
+    fun isNearBlack(colorArgb: Int): Boolean {
+        val r = Color.red(colorArgb) / 255f
+        val g = Color.green(colorArgb) / 255f
+        val b = Color.blue(colorArgb) / 255f
+        val chroma = max(r, max(g, b)) - min(r, min(g, b))
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(colorArgb, hsl)
+        return chroma < 0.10f && hsl[2] < 0.24f
+    }
+
+    fun isNearWhite(colorArgb: Int): Boolean {
+        val r = Color.red(colorArgb) / 255f
+        val g = Color.green(colorArgb) / 255f
+        val b = Color.blue(colorArgb) / 255f
+        val chroma = max(r, max(g, b)) - min(r, min(g, b))
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(colorArgb, hsl)
+        return chroma < 0.10f && hsl[2] > 0.82f
+    }
+
     fun shouldInvertForDarkMode(paperBgColorArgb: Int, darkInversionEnabled: Boolean): Boolean {
         if (!darkInversionEnabled) return false
-        val hsl = FloatArray(3)
-        ColorUtils.colorToHSL(paperBgColorArgb, hsl)
-        return hsl[2] >= 0.5f
+        return isLightColor(paperBgColorArgb)
     }
 
     /**
      * Resolves independent inversion flags for a notebook or PDF page based on the user's
-     * [CanvasInversionMode] and [PdfInversionMode].
+     * [CanvasInversionMode] and [PdfInversionMode]. Handles both light and naturally dark paper themes.
      */
     fun resolvePageInversion(
         page: PageModel,
         canvasMode: CanvasInversionMode,
         pdfMode: PdfInversionMode,
     ): PageInversionPolicy {
-        val isLightPaper = shouldInvertForDarkMode(page.paperTheme.backgroundColorArgb, true)
+        val isLightPaper = isLightColor(page.paperTheme.backgroundColorArgb)
         if (page.pdfPageIndex >= 0) {
             val effectivePdf = when (pdfMode) {
                 PdfInversionMode.FOLLOW_CANVAS -> when (canvasMode) {
@@ -68,46 +94,92 @@ object PaperStylePainter {
                 else -> pdfMode
             }
             return when (effectivePdf) {
-                PdfInversionMode.OFF, PdfInversionMode.FOLLOW_CANVAS -> PageInversionPolicy.NONE
+                PdfInversionMode.OFF, PdfInversionMode.FOLLOW_CANVAS -> PageInversionPolicy(
+                    invertPaperBg = false,
+                    invertPdfBg = false,
+                    invertExistingInk = false,
+                    invertRichContent = false,
+                    effectiveDarkCanvas = false,
+                )
                 PdfInversionMode.BACKGROUND_ONLY -> PageInversionPolicy(
                     invertPaperBg = isLightPaper,
                     invertPdfBg = true,
                     invertExistingInk = false,
                     invertRichContent = false,
+                    effectiveDarkCanvas = true,
                 )
                 PdfInversionMode.BACKGROUND_AND_ANNOTATIONS -> PageInversionPolicy(
                     invertPaperBg = isLightPaper,
                     invertPdfBg = true,
                     invertExistingInk = true,
                     invertRichContent = true,
+                    effectiveDarkCanvas = true,
                 )
             }
         }
 
         return when (canvasMode) {
-            CanvasInversionMode.OFF -> PageInversionPolicy.NONE
-            CanvasInversionMode.BACKGROUND_ONLY -> PageInversionPolicy(
-                invertPaperBg = isLightPaper,
+            CanvasInversionMode.OFF -> PageInversionPolicy(
+                invertPaperBg = false,
                 invertPdfBg = false,
                 invertExistingInk = false,
                 invertRichContent = false,
+                effectiveDarkCanvas = !isLightPaper,
+            )
+            CanvasInversionMode.BACKGROUND_ONLY -> PageInversionPolicy(
+                invertPaperBg = true,
+                invertPdfBg = false,
+                invertExistingInk = false,
+                invertRichContent = false,
+                effectiveDarkCanvas = isLightPaper,
             )
             CanvasInversionMode.FULL_SMART -> PageInversionPolicy(
-                invertPaperBg = isLightPaper,
+                invertPaperBg = true,
                 invertPdfBg = false,
-                invertExistingInk = isLightPaper,
-                invertRichContent = isLightPaper,
+                invertExistingInk = true,
+                invertRichContent = true,
+                effectiveDarkCanvas = isLightPaper,
             )
         }
     }
 
     /**
+     * Determines whether an element's authored color should be inverted for the current canvas polarity.
+     * - Elements authored on dark backgrounds stay literal on dark canvases, and symmetrically invert
+     *   back to dark when displayed on a light canvas (including OFF mode and light PDF/PNG exports).
+     * - Pre-existing light-authored elements invert on dark canvases when smart inversion is enabled.
+     */
+    fun shouldInvertElementColor(
+        drawnOnDark: Boolean,
+        policy: PageInversionPolicy,
+        isRichElement: Boolean = false,
+    ): Boolean {
+        if (drawnOnDark && !policy.effectiveDarkCanvas) return true
+        val smartAdapt = if (isRichElement) policy.invertRichContent else policy.invertExistingInk
+        if (!drawnOnDark && policy.effectiveDarkCanvas && smartAdapt) return true
+        return false
+    }
+
+    fun resolveElementColor(
+        colorArgb: Int,
+        drawnOnDark: Boolean,
+        policy: PageInversionPolicy,
+        isHighlighter: Boolean = false,
+        isRichElement: Boolean = false,
+    ): Int {
+        if (!shouldInvertElementColor(drawnOnDark, policy, isRichElement)) return colorArgb
+        return invertColorPreservingHue(colorArgb, isHighlighter = isHighlighter)
+    }
+
+    /**
      * Inverts perceived lightness while preserving RGB chroma and hue.
      * Critically prevents near-white or neutral colors (whose HSL saturation explodes near L=1)
-     * from turning green or tinted when lightness is inverted.
+     * from turning green or tinted when lightness is inverted, and keeps chromatic highlighters
+     * vivid instead of turning muddy on dark backgrounds.
      */
-    fun invertColorPreservingHue(colorArgb: Int): Int {
+    fun invertColorPreservingHue(colorArgb: Int, isHighlighter: Boolean = false): Int {
         val alpha = Color.alpha(colorArgb)
+        if (alpha == 0) return colorArgb
         val r = Color.red(colorArgb) / 255f
         val g = Color.green(colorArgb) / 255f
         val b = Color.blue(colorArgb) / 255f
@@ -115,6 +187,14 @@ object PaperStylePainter {
 
         val hsl = FloatArray(3)
         ColorUtils.colorToHSL(colorArgb, hsl)
+
+        if (isHighlighter && chroma >= 0.14f) {
+            // Keep chromatic highlighters bright and legible on dark canvas without muddy darkening
+            hsl[2] = hsl[2].coerceIn(0.48f, 0.72f)
+            val rgb = ColorUtils.HSLToColor(hsl)
+            return Color.argb(alpha, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+        }
+
         val newL = (1f - hsl[2]).coerceIn(0.08f, 0.94f)
 
         if (chroma < 0.06f) {
@@ -128,6 +208,42 @@ object PaperStylePainter {
         hsl[2] = newL
         val rgb = ColorUtils.HSLToColor(hsl)
         return Color.argb(alpha, Color.red(rgb), Color.green(rgb), Color.blue(rgb))
+    }
+
+    /**
+     * Resolves (background, line, accent) colors for a [PaperTheme] when paper inversion is active.
+     * Supports both light themes -> dark slate/tinted dark AND dark themes -> crisp light paper.
+     */
+    fun resolvePaperPalette(theme: PaperTheme, invertPaperBg: Boolean): Triple<Int, Int, Int> {
+        if (!invertPaperBg) {
+            return Triple(theme.backgroundColorArgb, theme.lineColorArgb, theme.accentColorArgb)
+        }
+        val wasLight = isLightColor(theme.backgroundColorArgb)
+        if (wasLight) {
+            val r = Color.red(theme.backgroundColorArgb) / 255f
+            val g = Color.green(theme.backgroundColorArgb) / 255f
+            val b = Color.blue(theme.backgroundColorArgb) / 255f
+            val chroma = max(r, max(g, b)) - min(r, min(g, b))
+            val bgColor = if (chroma < 0.03f) {
+                0xFF15181C.toInt()
+            } else {
+                // Preserve subtle paper tint (Cream/Warm/Sage/Ice) in dark mode
+                val hsl = FloatArray(3)
+                ColorUtils.colorToHSL(theme.backgroundColorArgb, hsl)
+                hsl[1] = (hsl[1] * 0.35f).coerceAtMost(0.28f)
+                hsl[2] = 0.11f
+                ColorUtils.HSLToColor(hsl)
+            }
+            val lineColor = 0xFF323942.toInt()
+            val accentColor = 0xFF8C5353.toInt()
+            return Triple(bgColor, lineColor, accentColor)
+        } else {
+            // Inverting a naturally dark paper theme (Dark Slate / Midnight) -> clean light paper
+            val bgColor = 0xFFF8F9FB.toInt()
+            val lineColor = 0xFFD0D7E2.toInt()
+            val accentColor = 0xFFE57373.toInt()
+            return Triple(bgColor, lineColor, accentColor)
+        }
     }
 
     /**
@@ -148,16 +264,24 @@ object PaperStylePainter {
         return ColorMatrixColorFilter(matrix)
     }
 
+    /**
+     * Draws a notebook paper background + template pattern across [0..width, 0..height].
+     * When extended margins are active, pass [originX], [originY], [innerWidth], [innerHeight]
+     * so lines, grids, dots, and template guides extend seamlessly into the margins while remaining
+     * phase-locked to the inner page content.
+     */
     fun drawPaperBackground(
         canvas: Canvas,
         width: Float,
         height: Float,
         theme: PaperTheme,
         darkInvert: Boolean,
+        originX: Float = 0f,
+        originY: Float = 0f,
+        innerWidth: Float = width,
+        innerHeight: Float = height,
     ) {
-        val bgColor = if (darkInvert) 0xFF15181C.toInt() else theme.backgroundColorArgb
-        val lineColor = if (darkInvert) 0xFF323942.toInt() else theme.lineColorArgb
-        val accentColor = if (darkInvert) 0xFF8C5353.toInt() else theme.accentColorArgb
+        val (bgColor, lineColor, accentColor) = resolvePaperPalette(theme, darkInvert)
 
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -180,13 +304,13 @@ object PaperStylePainter {
         val spacing = theme.spacingPx.coerceAtLeast(24f)
         when (theme.style) {
             PaperStyle.BLANK -> Unit
-            PaperStyle.RULED -> drawRuled(canvas, width, height, spacing, linePaint, accentPaint)
-            PaperStyle.SQUARE_GRID -> drawGrid(canvas, width, height, spacing, linePaint)
-            PaperStyle.DOT_GRID -> drawDotGrid(canvas, width, height, spacing, dotPaint)
-            PaperStyle.CORNELL -> drawCornell(canvas, width, height, spacing, linePaint, accentPaint)
-            PaperStyle.TWO_COLUMN -> drawTwoColumn(canvas, width, height, spacing, linePaint, accentPaint)
-            PaperStyle.MUSIC_STAFF -> drawMusicStaff(canvas, width, height, spacing, linePaint)
-            PaperStyle.PLANNER -> drawPlanner(canvas, width, height, spacing, linePaint, accentPaint)
+            PaperStyle.RULED -> drawRuled(canvas, width, height, spacing, linePaint, accentPaint, originX, originY)
+            PaperStyle.SQUARE_GRID -> drawGrid(canvas, width, height, spacing, linePaint, originX, originY)
+            PaperStyle.DOT_GRID -> drawDotGrid(canvas, width, height, spacing, dotPaint, originX, originY)
+            PaperStyle.CORNELL -> drawCornell(canvas, width, height, spacing, linePaint, accentPaint, originX, originY, innerWidth, innerHeight)
+            PaperStyle.TWO_COLUMN -> drawTwoColumn(canvas, width, height, spacing, linePaint, accentPaint, originX, originY, innerWidth)
+            PaperStyle.MUSIC_STAFF -> drawMusicStaff(canvas, width, height, spacing, linePaint, originX, originY)
+            PaperStyle.PLANNER -> drawPlanner(canvas, width, height, spacing, linePaint, accentPaint, originX, originY, innerWidth, innerHeight)
         }
     }
 
@@ -212,9 +336,7 @@ object PaperStylePainter {
         val bottom = if (isVerticalScroll) maxOf(top + 1f, worldBottom) else worldBottom
         if (right <= left || bottom <= top) return
 
-        val bgColor = if (darkInvert) 0xFF15181C.toInt() else theme.backgroundColorArgb
-        val lineColor = if (darkInvert) 0xFF323942.toInt() else theme.lineColorArgb
-        val accentColor = if (darkInvert) 0xFF8C5353.toInt() else theme.accentColorArgb
+        val (bgColor, lineColor, accentColor) = resolvePaperPalette(theme, darkInvert)
 
         val safeZoom = zoom.coerceAtLeast(0.1f)
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
@@ -336,35 +458,67 @@ object PaperStylePainter {
         }
     }
 
-    private fun drawRuled(canvas: Canvas, width: Float, height: Float, spacing: Float, linePaint: Paint, accentPaint: Paint) {
-        val topMargin = spacing * 2.5f
-        val leftMargin = spacing * 2.0f
-        var y = topMargin
+    private fun phaseStart(anchor: Float, spacing: Float, minCoord: Float): Float {
+        val k = kotlin.math.ceil(((minCoord - anchor) / spacing).toDouble()).toFloat()
+        return anchor + k * spacing
+    }
+
+    private fun drawRuled(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        spacing: Float,
+        linePaint: Paint,
+        accentPaint: Paint,
+        originX: Float,
+        originY: Float,
+    ) {
+        val anchorY = originY + spacing * 2.5f
+        val minY = if (originY > 0.5f) spacing * 0.5f else anchorY
+        var y = phaseStart(anchorY, spacing, minY)
         while (y < height - spacing * 0.5f) {
             canvas.drawLine(0f, y, width, y, linePaint)
             y += spacing
         }
+        val leftMargin = originX + spacing * 2.0f
         canvas.drawLine(leftMargin, 0f, leftMargin, height, accentPaint)
     }
 
-    private fun drawGrid(canvas: Canvas, width: Float, height: Float, spacing: Float, linePaint: Paint) {
-        var x = spacing
+    private fun drawGrid(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        spacing: Float,
+        linePaint: Paint,
+        originX: Float,
+        originY: Float,
+    ) {
+        var x = phaseStart(originX, spacing, 0.5f)
         while (x < width) {
             canvas.drawLine(x, 0f, x, height, linePaint)
             x += spacing
         }
-        var y = spacing
+        var y = phaseStart(originY, spacing, 0.5f)
         while (y < height) {
             canvas.drawLine(0f, y, width, y, linePaint)
             y += spacing
         }
     }
 
-    private fun drawDotGrid(canvas: Canvas, width: Float, height: Float, spacing: Float, dotPaint: Paint) {
+    private fun drawDotGrid(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        spacing: Float,
+        dotPaint: Paint,
+        originX: Float,
+        originY: Float,
+    ) {
         val radius = 2.6f
-        var y = spacing
+        val startX = phaseStart(originX, spacing, 0.5f)
+        var y = phaseStart(originY, spacing, 0.5f)
         while (y < height) {
-            var x = spacing
+            var x = startX
             while (x < width) {
                 canvas.drawCircle(x, y, radius, dotPaint)
                 x += spacing
@@ -373,38 +527,84 @@ object PaperStylePainter {
         }
     }
 
-    private fun drawCornell(canvas: Canvas, width: Float, height: Float, spacing: Float, linePaint: Paint, accentPaint: Paint) {
-        val headerY = height * 0.11f
-        val footerY = height * 0.84f
-        val cueX = width * 0.28f
+    private fun drawCornell(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        spacing: Float,
+        linePaint: Paint,
+        accentPaint: Paint,
+        originX: Float,
+        originY: Float,
+        innerWidth: Float,
+        innerHeight: Float,
+    ) {
+        val headerY = originY + innerHeight * 0.11f
+        val footerY = originY + innerHeight * 0.84f
+        val cueX = originX + innerWidth * 0.28f
 
         var y = headerY + spacing
         while (y < footerY) {
             canvas.drawLine(0f, y, width, y, linePaint)
             y += spacing
         }
+        // Extend ruled lines into top/bottom extended margins if margins exist
+        if (originY > spacing) {
+            var ty = headerY - spacing
+            while (ty > spacing * 0.5f) {
+                canvas.drawLine(0f, ty, width, ty, linePaint)
+                ty -= spacing
+            }
+        }
+        if (height - (originY + innerHeight) > spacing) {
+            var by = footerY + spacing
+            while (by < height - spacing * 0.5f) {
+                canvas.drawLine(0f, by, width, by, linePaint)
+                by += spacing
+            }
+        }
         canvas.drawLine(0f, headerY, width, headerY, accentPaint)
         canvas.drawLine(0f, footerY, width, footerY, accentPaint)
         canvas.drawLine(cueX, headerY, cueX, footerY, accentPaint)
     }
 
-    private fun drawTwoColumn(canvas: Canvas, width: Float, height: Float, spacing: Float, linePaint: Paint, accentPaint: Paint) {
-        val midX = width * 0.5f
-        val topMargin = spacing * 2.0f
-        var y = topMargin
-        while (y < height - spacing) {
+    private fun drawTwoColumn(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        spacing: Float,
+        linePaint: Paint,
+        accentPaint: Paint,
+        originX: Float,
+        originY: Float,
+        innerWidth: Float,
+    ) {
+        val midX = originX + innerWidth * 0.5f
+        val anchorY = originY + spacing * 2.0f
+        val minY = if (originY > 0.5f) spacing * 0.5f else anchorY
+        var y = phaseStart(anchorY, spacing, minY)
+        while (y < height - spacing * 0.5f) {
             canvas.drawLine(0f, y, width, y, linePaint)
             y += spacing
         }
         canvas.drawLine(midX, 0f, midX, height, accentPaint)
     }
 
-    private fun drawMusicStaff(canvas: Canvas, width: Float, height: Float, spacing: Float, linePaint: Paint) {
+    private fun drawMusicStaff(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        spacing: Float,
+        linePaint: Paint,
+        originX: Float,
+        originY: Float,
+    ) {
         val lineGap = (spacing * 0.28f).coerceAtLeast(10f)
         val groupGap = lineGap * 5f + spacing * 0.9f
-        var startY = spacing * 2f
-        val padX = spacing * 1.2f
-        while (startY + lineGap * 4f < height - spacing) {
+        val anchorY = originY + spacing * 2f
+        var startY = if (originY > groupGap) phaseStart(anchorY, groupGap, spacing * 0.5f) else anchorY
+        val padX = if (originX > 0.5f) spacing * 0.5f else spacing * 1.2f
+        while (startY + lineGap * 4f < height - spacing * 0.5f) {
             for (i in 0..4) {
                 val y = startY + i * lineGap
                 canvas.drawLine(padX, y, width - padX, y, linePaint)
@@ -413,14 +613,29 @@ object PaperStylePainter {
         }
     }
 
-    private fun drawPlanner(canvas: Canvas, width: Float, height: Float, spacing: Float, linePaint: Paint, accentPaint: Paint) {
+    private fun drawPlanner(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        spacing: Float,
+        linePaint: Paint,
+        accentPaint: Paint,
+        originX: Float,
+        originY: Float,
+        innerWidth: Float,
+        innerHeight: Float,
+    ) {
         val pad = spacing * 0.9f
-        val headerBottom = height * 0.12f
-        val midX = width * 0.56f
-        val notesTop = height * 0.72f
+        val left = originX + pad
+        val right = originX + innerWidth - pad
+        val headerTop = originY + pad
+        val headerBottom = originY + innerHeight * 0.12f
+        val midX = originX + innerWidth * 0.56f
+        val notesTop = originY + innerHeight * 0.72f
+        val bottom = height - pad
 
         // Header banner line & divider
-        canvas.drawRect(pad, pad, width - pad, headerBottom, accentPaint)
+        canvas.drawRect(left, headerTop, right, headerBottom, accentPaint)
         canvas.drawLine(midX, headerBottom + pad * 0.4f, midX, notesTop - pad * 0.4f, accentPaint)
         canvas.drawLine(pad, notesTop, width - pad, notesTop, accentPaint)
 
@@ -441,9 +656,9 @@ object PaperStylePainter {
             ty += spacing
         }
 
-        // Bottom notes section
+        // Bottom notes section (extends cleanly into extended bottom/side margins)
         var ny = notesTop + spacing
-        while (ny < height - pad) {
+        while (ny < bottom) {
             canvas.drawLine(pad, ny, width - pad, ny, linePaint)
             ny += spacing
         }

@@ -28,7 +28,11 @@ object DatabaseModule {
     fun provideContentDatabase(@ApplicationContext context: Context): ContentDatabase =
         Room.databaseBuilder(context, ContentDatabase::class.java, "fossnotes_content.db")
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-            .addMigrations(ContentDatabase.MIGRATION_3_4, ContentDatabase.MIGRATION_4_5)
+            .addMigrations(
+                ContentDatabase.MIGRATION_3_4,
+                ContentDatabase.MIGRATION_4_5,
+                ContentDatabase.MIGRATION_5_6,
+            )
             .fallbackToDestructiveMigrationFrom(1, 2)
             .build()
 
