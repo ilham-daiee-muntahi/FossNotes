@@ -690,10 +690,12 @@ class NoteRepository private constructor(
         libraryDb.noteMetaDao().touchModified(noteId, modifiedAt)
     }
 
-    suspend fun loadNoteBundle(noteId: String): LoadedNoteBundle? {
+    suspend fun loadNoteBundle(noteId: String, markAsOpened: Boolean = true): LoadedNoteBundle? {
         val metaEntity = libraryDb.noteMetaDao().getById(noteId) ?: return null
         val contentEntity = contentDb.noteContentDao().getByNoteId(noteId) ?: return null
-        libraryDb.noteMetaDao().markOpened(noteId, System.currentTimeMillis())
+        if (markAsOpened) {
+            libraryDb.noteMetaDao().markOpened(noteId, System.currentTimeMillis())
+        }
 
         val labelIds = libraryDb.labelDao().getLabelIdsForNote(noteId)
         val content = contentEntity.toModel()

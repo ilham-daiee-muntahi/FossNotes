@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -28,8 +29,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.fossnotes.core.model.AppDisplayTheme
 
 @Immutable
 data class NoteinColors(
@@ -110,6 +113,219 @@ val LightNoteinColors = NoteinColors(
     isDark = false,
 )
 
+private fun buildPalette(
+    canvasBg: Long,
+    surfaceBar: Long,
+    surfaceCard: Long,
+    surfacePopover: Long,
+    segmentTrack: Long,
+    accent: Long,
+    selectedItemBg: Long,
+    divider: Long,
+    border: Long,
+    textPrimary: Long,
+    textSecondary: Long,
+    textMuted: Long,
+    gold: Long,
+    red: Long,
+    isDark: Boolean,
+): NoteinColors {
+    val bg = Color(canvasBg)
+    val card = Color(surfaceCard)
+    val track = Color(segmentTrack)
+    val primaryText = Color(textPrimary)
+    val disabled = Color(textMuted).copy(alpha = if (isDark) 0.65f else 0.55f)
+    return NoteinColors(
+        canvasBg = bg,
+        surfaceBar = Color(surfaceBar),
+        surfaceCard = card,
+        surfacePopover = Color(surfacePopover),
+        segmentTrack = track,
+        segmentSelected = if (isDark) bg else Color.White,
+        drawerSegmentTrack = track,
+        drawerSegmentSelected = if (isDark) bg else Color.White,
+        drawerSelectedItemBg = Color(selectedItemBg),
+        fabPrimary = Color(accent),
+        fabSecondary = if (isDark) Color(border) else track,
+        accentBlue = Color(accent),
+        divider = Color(divider),
+        popoverDivider = Color(divider),
+        pillBorder = Color(border),
+        textPrimary = primaryText,
+        textSecondary = Color(textSecondary),
+        textMuted = Color(textMuted),
+        iconPrimary = primaryText.copy(alpha = 0.90f),
+        iconDisabled = disabled,
+        diamondGold = Color(gold),
+        favoriteRed = Color(red),
+        isDark = isDark,
+    )
+}
+
+// 10 Popular Dark VS Code Themes
+val OneDarkProColors = buildPalette(
+    canvasBg = 0xFF282C34, surfaceBar = 0xFF21252B, surfaceCard = 0xFF2C313A, surfacePopover = 0xFF21252B,
+    segmentTrack = 0xFF323842, accent = 0xFF61AFEF, selectedItemBg = 0xFF2C3E55, divider = 0xFF343A46,
+    border = 0xFF3E4451, textPrimary = 0xFFABB2BF, textSecondary = 0xFF8B929E, textMuted = 0xFF5C6370,
+    gold = 0xFFE5C07B, red = 0xFFE06C75, isDark = true,
+)
+val DraculaColors = buildPalette(
+    canvasBg = 0xFF282A36, surfaceBar = 0xFF21222C, surfaceCard = 0xFF313442, surfacePopover = 0xFF21222C,
+    segmentTrack = 0xFF383A4A, accent = 0xFFBD93F9, selectedItemBg = 0xFF44475A, divider = 0xFF3A3D4D,
+    border = 0xFF44475A, textPrimary = 0xFFF8F8F2, textSecondary = 0xFFB9BED6, textMuted = 0xFF6272A4,
+    gold = 0xFFF1FA8C, red = 0xFFFF5555, isDark = true,
+)
+val TokyoNightColors = buildPalette(
+    canvasBg = 0xFF1A1B26, surfaceBar = 0xFF16161E, surfaceCard = 0xFF24283B, surfacePopover = 0xFF1F2335,
+    segmentTrack = 0xFF292E42, accent = 0xFF7AA2F7, selectedItemBg = 0xFF283457, divider = 0xFF292E42,
+    border = 0xFF3B4261, textPrimary = 0xFFC0CAF5, textSecondary = 0xFF9AA5CE, textMuted = 0xFF565F89,
+    gold = 0xFFE0AF68, red = 0xFFF7768E, isDark = true,
+)
+val CatppuccinMochaColors = buildPalette(
+    canvasBg = 0xFF1E1E2E, surfaceBar = 0xFF181825, surfaceCard = 0xFF2A2B3D, surfacePopover = 0xFF1E1E2E,
+    segmentTrack = 0xFF313244, accent = 0xFF89B4FA, selectedItemBg = 0xFF313E59, divider = 0xFF313244,
+    border = 0xFF45475A, textPrimary = 0xFFCDD6F4, textSecondary = 0xFFA6ADC8, textMuted = 0xFF6C7086,
+    gold = 0xFFF9E2AF, red = 0xFFF38BA8, isDark = true,
+)
+val GitHubDarkColors = buildPalette(
+    canvasBg = 0xFF0D1117, surfaceBar = 0xFF161B22, surfaceCard = 0xFF1C2128, surfacePopover = 0xFF161B22,
+    segmentTrack = 0xFF21262D, accent = 0xFF58A6FF, selectedItemBg = 0xFF1F3452, divider = 0xFF21262D,
+    border = 0xFF30363D, textPrimary = 0xFFE6EDF3, textSecondary = 0xFF8B949E, textMuted = 0xFF6E7681,
+    gold = 0xFFD29922, red = 0xFFF85149, isDark = true,
+)
+val NordColors = buildPalette(
+    canvasBg = 0xFF2E3440, surfaceBar = 0xFF272C36, surfaceCard = 0xFF3B4252, surfacePopover = 0xFF2E3440,
+    segmentTrack = 0xFF434C5E, accent = 0xFF88C0D0, selectedItemBg = 0xFF3D5061, divider = 0xFF3E4656,
+    border = 0xFF4C566A, textPrimary = 0xFFECEFF4, textSecondary = 0xFFD8DEE9, textMuted = 0xFF81A1C1,
+    gold = 0xFFEBCB8B, red = 0xFFBF616A, isDark = true,
+)
+val GruvboxDarkColors = buildPalette(
+    canvasBg = 0xFF282828, surfaceBar = 0xFF1D2021, surfaceCard = 0xFF32302F, surfacePopover = 0xFF282828,
+    segmentTrack = 0xFF3C3836, accent = 0xFFFABD2F, selectedItemBg = 0xFF4A3F25, divider = 0xFF3C3836,
+    border = 0xFF504945, textPrimary = 0xFFEBDBB2, textSecondary = 0xFFBDAE93, textMuted = 0xFF928374,
+    gold = 0xFFD79921, red = 0xFFFB4934, isDark = true,
+)
+val MonokaiProColors = buildPalette(
+    canvasBg = 0xFF2D2A2E, surfaceBar = 0xFF221F22, surfaceCard = 0xFF363337, surfacePopover = 0xFF272428,
+    segmentTrack = 0xFF403E41, accent = 0xFFFFD866, selectedItemBg = 0xFF494230, divider = 0xFF3D3A3E,
+    border = 0xFF5B595C, textPrimary = 0xFFFCFCFA, textSecondary = 0xFFC1C0C0, textMuted = 0xFF727072,
+    gold = 0xFFFC9867, red = 0xFFFF6188, isDark = true,
+)
+val SolarizedDarkColors = buildPalette(
+    canvasBg = 0xFF002B36, surfaceBar = 0xFF00212B, surfaceCard = 0xFF073642, surfacePopover = 0xFF00252F,
+    segmentTrack = 0xFF0D404D, accent = 0xFF268BD2, selectedItemBg = 0xFF0C485C, divider = 0xFF0F3F4C,
+    border = 0xFF1A5261, textPrimary = 0xFFEEE8D5, textSecondary = 0xFF93A1A1, textMuted = 0xFF657B83,
+    gold = 0xFFB58900, red = 0xFFDC322F, isDark = true,
+)
+val RosePineColors = buildPalette(
+    canvasBg = 0xFF191724, surfaceBar = 0xFF1F1D2E, surfaceCard = 0xFF26233A, surfacePopover = 0xFF1F1D2E,
+    segmentTrack = 0xFF2D2A45, accent = 0xFFC4A7E7, selectedItemBg = 0xFF393259, divider = 0xFF2E2A42,
+    border = 0xFF403D52, textPrimary = 0xFFE0DEF4, textSecondary = 0xFF908CAA, textMuted = 0xFF6E6A86,
+    gold = 0xFFF6C177, red = 0xFFEB6F92, isDark = true,
+)
+
+// 4 Popular Light VS Code Themes
+val CatppuccinLatteColors = buildPalette(
+    canvasBg = 0xFFEFF1F5, surfaceBar = 0xFFE6E9EF, surfaceCard = 0xFFFFFFFF, surfacePopover = 0xFFEFF1F5,
+    segmentTrack = 0xFFCCD0DA, accent = 0xFF1E66F5, selectedItemBg = 0xFFD9E3FA, divider = 0xFFDCE0E8,
+    border = 0xFFBCC0CC, textPrimary = 0xFF4C4F69, textSecondary = 0xFF6C6F85, textMuted = 0xFF8C8FA1,
+    gold = 0xFFDF8E1D, red = 0xFFD20F39, isDark = false,
+)
+val GitHubLightColors = buildPalette(
+    canvasBg = 0xFFF6F8FA, surfaceBar = 0xFFFFFFFF, surfaceCard = 0xFFFFFFFF, surfacePopover = 0xFFFFFFFF,
+    segmentTrack = 0xFFEAECEF, accent = 0xFF0969DA, selectedItemBg = 0xFFDDF4FF, divider = 0xFFD8DEE4,
+    border = 0xFFD0D7DE, textPrimary = 0xFF1F2328, textSecondary = 0xFF59636E, textMuted = 0xFF818B98,
+    gold = 0xFF9A6700, red = 0xFFCF222E, isDark = false,
+)
+val SolarizedLightColors = buildPalette(
+    canvasBg = 0xFFFDF6E3, surfaceBar = 0xFFEEE8D5, surfaceCard = 0xFFFFFBF0, surfacePopover = 0xFFFDF6E3,
+    segmentTrack = 0xFFE4DEC9, accent = 0xFF268BD2, selectedItemBg = 0xFFDCE9EE, divider = 0xFFDFD8C2,
+    border = 0xFFD3CCB4, textPrimary = 0xFF3E5258, textSecondary = 0xFF657B83, textMuted = 0xFF839496,
+    gold = 0xFFB58900, red = 0xFFDC322F, isDark = false,
+)
+val OneLightColors = buildPalette(
+    canvasBg = 0xFFFAFAFA, surfaceBar = 0xFFEAEAEB, surfaceCard = 0xFFFFFFFF, surfacePopover = 0xFFFFFFFF,
+    segmentTrack = 0xFFE2E2E5, accent = 0xFF4078F2, selectedItemBg = 0xFFDFE8FD, divider = 0xFFE0E0E4,
+    border = 0xFFD0D0D5, textPrimary = 0xFF383A42, textSecondary = 0xFF696C77, textMuted = 0xFF9D9FA6,
+    gold = 0xFFC18401, red = 0xFFE45649, isDark = false,
+)
+
+fun resolveThemeIsDark(theme: AppDisplayTheme, systemDark: Boolean): Boolean =
+    theme.isDarkVariant ?: systemDark
+
+fun themeColorsFor(theme: AppDisplayTheme, systemDark: Boolean = true): NoteinColors = when (theme) {
+    AppDisplayTheme.SYSTEM -> if (systemDark) DarkNoteinColors else LightNoteinColors
+    AppDisplayTheme.DARK -> DarkNoteinColors
+    AppDisplayTheme.LIGHT -> LightNoteinColors
+    AppDisplayTheme.ONE_DARK_PRO -> OneDarkProColors
+    AppDisplayTheme.DRACULA -> DraculaColors
+    AppDisplayTheme.TOKYO_NIGHT -> TokyoNightColors
+    AppDisplayTheme.CATPPUCCIN_MOCHA -> CatppuccinMochaColors
+    AppDisplayTheme.GITHUB_DARK -> GitHubDarkColors
+    AppDisplayTheme.NORD -> NordColors
+    AppDisplayTheme.GRUVBOX_DARK -> GruvboxDarkColors
+    AppDisplayTheme.MONOKAI_PRO -> MonokaiProColors
+    AppDisplayTheme.SOLARIZED_DARK -> SolarizedDarkColors
+    AppDisplayTheme.ROSE_PINE -> RosePineColors
+    AppDisplayTheme.CATPPUCCIN_LATTE -> CatppuccinLatteColors
+    AppDisplayTheme.GITHUB_LIGHT -> GitHubLightColors
+    AppDisplayTheme.SOLARIZED_LIGHT -> SolarizedLightColors
+    AppDisplayTheme.ONE_LIGHT -> OneLightColors
+}
+
+private fun buildMaterialColorScheme(palette: NoteinColors): ColorScheme {
+    val onAccent = if (palette.accentBlue.luminance() > 0.45f) Color(0xFF14151A) else Color.White
+    return if (palette.isDark) {
+        darkColorScheme(
+            primary = palette.accentBlue,
+            onPrimary = onAccent,
+            primaryContainer = palette.drawerSelectedItemBg,
+            onPrimaryContainer = palette.textPrimary,
+            secondary = palette.textSecondary,
+            onSecondary = palette.canvasBg,
+            secondaryContainer = palette.segmentTrack,
+            onSecondaryContainer = palette.textPrimary,
+            background = palette.canvasBg,
+            onBackground = palette.textPrimary,
+            surface = palette.surfaceCard,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.segmentTrack,
+            onSurfaceVariant = palette.textSecondary,
+            surfaceContainerLowest = palette.canvasBg,
+            surfaceContainerLow = palette.canvasBg,
+            surfaceContainer = palette.surfaceCard,
+            surfaceContainerHigh = palette.surfacePopover,
+            surfaceContainerHighest = palette.segmentTrack,
+            outline = palette.pillBorder,
+            outlineVariant = palette.divider,
+        )
+    } else {
+        lightColorScheme(
+            primary = palette.accentBlue,
+            onPrimary = onAccent,
+            primaryContainer = palette.drawerSelectedItemBg,
+            onPrimaryContainer = palette.textPrimary,
+            secondary = palette.textSecondary,
+            onSecondary = Color.White,
+            secondaryContainer = palette.segmentTrack,
+            onSecondaryContainer = palette.textPrimary,
+            background = palette.canvasBg,
+            onBackground = palette.textPrimary,
+            surface = palette.surfaceCard,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.segmentTrack,
+            onSurfaceVariant = palette.textSecondary,
+            surfaceContainerLowest = palette.surfaceCard,
+            surfaceContainerLow = palette.canvasBg,
+            surfaceContainer = palette.surfaceCard,
+            surfaceContainerHigh = palette.surfacePopover,
+            surfaceContainerHighest = palette.segmentTrack,
+            outline = palette.pillBorder,
+            outlineVariant = palette.divider,
+        )
+    }
+}
+
 val LocalNoteinColors = staticCompositionLocalOf { DarkNoteinColors }
 
 object NoteinTheme {
@@ -117,53 +333,8 @@ object NoteinTheme {
         @Composable get() = LocalNoteinColors.current
 }
 
-private val LightColors = lightColorScheme(
-    primary = Color(0xFF3B6EF5),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFDCE8FF),
-    onPrimaryContainer = Color(0xFF0A2463),
-    secondary = Color(0xFF475569),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE5E6EB),
-    onSecondaryContainer = Color(0xFF18191C),
-    background = Color(0xFFEFF1F5),
-    onBackground = Color(0xFF18191C),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF18191C),
-    surfaceVariant = Color(0xFFE5E6EB),
-    onSurfaceVariant = Color(0xFF6E717A),
-    surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFEFF1F5),
-    surfaceContainer = Color(0xFFFFFFFF),
-    surfaceContainerHigh = Color(0xFFFFFFFF),
-    surfaceContainerHighest = Color(0xFFE5E6EB),
-    outline = Color(0xFFD8DCE4),
-    outlineVariant = Color(0xFFE2E4E9),
-)
-
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFF81A6FF),
-    onPrimary = Color(0xFF0F172A),
-    primaryContainer = Color(0xFF233A59),
-    onPrimaryContainer = Color(0xFFE6EEFF),
-    secondary = Color(0xFF9E9EA4),
-    onSecondary = Color(0xFF1C1C1E),
-    secondaryContainer = Color(0xFF323136),
-    onSecondaryContainer = Color(0xFFF2F2F4),
-    background = Color(0xFF1C1C1E),
-    onBackground = Color(0xFFF2F2F4),
-    surface = Color(0xFF2C2C2E),
-    onSurface = Color(0xFFF2F2F4),
-    surfaceVariant = Color(0xFF323136),
-    onSurfaceVariant = Color(0xFF9E9EA4),
-    surfaceContainerLowest = Color(0xFF1C1C1E),
-    surfaceContainerLow = Color(0xFF1C1C1E),
-    surfaceContainer = Color(0xFF2C2C2E),
-    surfaceContainerHigh = Color(0xFF232323),
-    surfaceContainerHighest = Color(0xFF323136),
-    outline = Color(0xFF3B3B3F),
-    outlineVariant = Color(0xFF2E2E30),
-)
+private val LightColors = buildMaterialColorScheme(LightNoteinColors)
+private val DarkColors = buildMaterialColorScheme(DarkNoteinColors)
 
 object InkColorPalette {
     val STANDARD = listOf(
@@ -208,20 +379,25 @@ object InkColorPalette {
 @Composable
 fun FossNotesTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    displayTheme: AppDisplayTheme? = null,
     dynamicColor: Boolean = false,
     languageTag: String = "system",
     content: @Composable () -> Unit,
 ) {
-    val noteinColors = if (darkTheme) DarkNoteinColors else LightNoteinColors
+    val systemDark = isSystemInDarkTheme()
+    val effectiveTheme = displayTheme ?: if (darkTheme) AppDisplayTheme.DARK else AppDisplayTheme.LIGHT
+    val noteinColors = themeColorsFor(effectiveTheme, systemDark = systemDark)
+    val resolvedDark = noteinColors.isDark
     val resolvedLang = resolveAppLanguage(languageTag)
     AppStrings.currentLanguage = resolvedLang
     val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+        dynamicColor && displayTheme == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val ctx = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+            if (resolvedDark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
         }
-        darkTheme -> DarkColors
-        else -> LightColors
+        effectiveTheme == AppDisplayTheme.DARK || (effectiveTheme == AppDisplayTheme.SYSTEM && resolvedDark) -> DarkColors
+        effectiveTheme == AppDisplayTheme.LIGHT || (effectiveTheme == AppDisplayTheme.SYSTEM && !resolvedDark) -> LightColors
+        else -> buildMaterialColorScheme(noteinColors)
     }
     CompositionLocalProvider(
         LocalNoteinColors provides noteinColors,

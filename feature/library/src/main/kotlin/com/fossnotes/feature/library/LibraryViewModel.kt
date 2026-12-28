@@ -35,13 +35,14 @@ import com.fossnotes.core.model.ToolbarItemId
 import com.fossnotes.core.sync.AutoBackupStatusInfo
 import com.fossnotes.core.sync.CloudSyncManager
 import com.fossnotes.core.sync.CloudSyncUiState
+import com.fossnotes.core.sync.ExistingBackupInfo
 import com.fossnotes.core.sync.GoogleDriveOAuthManager
 import com.fossnotes.core.sync.GoogleOAuthFlowState
 import com.fossnotes.core.sync.LocalBackupManager
+import com.fossnotes.core.sync.NoteArchiveBuilder
 import com.fossnotes.core.sync.SafTreeHelper
 import com.fossnotes.core.sync.SyncWorkScheduler
 import com.fossnotes.engine.ink.InkStrokeProtoCodec
-import com.fossnotes.engine.pdf.FossNotesArchiveCodec
 import com.fossnotes.engine.pdf.PdfDocumentEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -50,6 +51,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -63,6 +65,13 @@ import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
+
+data class PendingExistingBackupPrompt(
+    val treeUri: Uri,
+    val label: String,
+    val info: ExistingBackupInfo,
+    val fromFirstLaunch: Boolean,
+)
 
 enum class LibrarySection(val label: String) {
     ALL("All"),
@@ -106,9 +115,13 @@ class LibraryViewModel @Inject constructor(
     private val repository: NoteRepository,
     private val preferences: EditorPreferences,
     private val localBackupManager: LocalBackupManager,
+    private val archiveBuilder: NoteArchiveBuilder,
     private val cloudSyncManager: CloudSyncManager,
     private val googleDriveOAuthManager: GoogleDriveOAuthManager,
 ) : ViewModel() {
+
+    private val _pendingExistingBackup = MutableStateFlow<PendingExistingBackupPrompt?>(null)
+    val pendingExistingBackup: StateFlow<PendingExistingBackupPrompt?> = _pendingExistingBackup.asStateFlow()
 
     private val section = MutableStateFlow(LibrarySection.ALL)
     private val typeFilter = MutableStateFlow(LibraryItemTypeFilter.ALL)
@@ -509,36 +522,14 @@ class LibraryViewModel @Inject constructor(
 
     private suspend fun importFossNotesStream(uri: Uri): String? {
         return runCatching {
-            val payload = context.contentResolver.openInputStream(uri)?.use { input ->
-                FossNotesArchiveCodec.readArchive(input)
+            val bundle = context.contentResolver.openInputStream(uri)?.use { input ->
+                archiveBuilder.importNoteFromStream(
+                    input = input,
+                    preserveIds = false,
+                    parentFolderId = folderStack.value.lastOrNull()?.id,
+                )
             } ?: return null
-            val strokesEntityMap = payload.strokesByPage.mapValues { (_, list) ->
-                list.map { raw ->
-                    val b = raw.computeWorldBounds()
-                    StrokeEntity(
-                        id = raw.id,
-                        pageId = raw.pageId,
-                        layerId = raw.layerId,
-                        creationTimeMs = raw.creationTimeMs,
-                        inkStrokeBlob = InkStrokeProtoCodec.encode(raw),
-                        left = b.left,
-                        top = b.top,
-                        right = b.right,
-                        bottom = b.bottom,
-                        localTransform = raw.transform.serialize(),
-                    )
-                }
-            }
-            val bundle = LoadedNoteBundle(
-                meta = payload.meta,
-                content = payload.content,
-                pages = payload.pages,
-                layers = payload.layers,
-                strokesByPage = strokesEntityMap,
-                richElementsByPage = payload.richElementsByPage,
-                outlines = payload.outlines,
-            )
-            repository.importLoadedBundle(bundle, parentFolderId = folderStack.value.lastOrNull()?.id).id
+            bundle.meta.id
         }.getOrNull()
     }
 
@@ -583,38 +574,6 @@ class LibraryViewModel @Inject constructor(
             } else {
                 statusMessage.value = "Image import failed"
             }
-        }
-    }
-
-    fun createScannedDocumentNote(filePath: String, onCreated: (String) -> Unit) {
-        viewModelScope.launch {
-            val noteId = withContext(Dispatchers.IO) {
-                val meta = repository.createNote(
-                    title = "Scanned Document",
-                    parentFolderId = folderStack.value.lastOrNull()?.id,
-                    paperSpec = PaperSpec.A4,
-                    paperTheme = PaperTheme.WHITE.copy(style = PaperStyle.BLANK),
-                )
-                val bundle = repository.loadNoteBundle(meta.id) ?: return@withContext meta.id
-                val page = bundle.pages.firstOrNull() ?: return@withContext meta.id
-                val layer = bundle.layers.firstOrNull()?.id.orEmpty()
-                repository.upsertImage(
-                    ImageItem(
-                        id = UUID.randomUUID().toString(),
-                        pageId = page.id,
-                        layerId = layer,
-                        filePath = filePath,
-                        x = 60f,
-                        y = 60f,
-                        width = 1120f,
-                        height = 1580f,
-                        createdAt = System.currentTimeMillis(),
-                    ),
-                )
-                meta.id
-            }
-            refreshStorageStats()
-            onCreated(noteId)
         }
     }
 
@@ -687,31 +646,74 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun setAutoLocalBackupFolder(treeUri: Uri) {
+        handleBackupFolderSelected(treeUri, fromFirstLaunch = false)
+    }
+
+    fun completeFirstLaunchBackupFolder(treeUri: Uri) {
+        handleBackupFolderSelected(treeUri, fromFirstLaunch = true)
+    }
+
+    private fun handleBackupFolderSelected(treeUri: Uri, fromFirstLaunch: Boolean) {
         viewModelScope.launch {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             runCatching { context.contentResolver.takePersistableUriPermission(treeUri, flags) }
-            val label = withContext(Dispatchers.IO) { SafTreeHelper.resolveTreeLabel(context.contentResolver, treeUri) }
-            preferences.setAutoLocalBackupFolder(treeUri.toString(), label)
-            val updated = preferences.settingsFlow.first()
-            SyncWorkScheduler.syncAutoBackupSchedule(context, updated)
-            statusMessage.value = "Auto-backup folder set to \"$label\" (daily, overwrites previous backup)"
-            viewModelScope.launch(Dispatchers.IO) {
-                localBackupManager.performAutoLocalBackup()
-                refreshAutoBackupInfo()
+            val (label, existingBackup) = withContext(Dispatchers.IO) {
+                val lbl = SafTreeHelper.resolveTreeLabel(context.contentResolver, treeUri)
+                val existing = localBackupManager.inspectBackupInFolder(treeUri)
+                lbl to existing
+            }
+            if (existingBackup != null) {
+                _pendingExistingBackup.value = PendingExistingBackupPrompt(
+                    treeUri = treeUri,
+                    label = label,
+                    info = existingBackup,
+                    fromFirstLaunch = fromFirstLaunch,
+                )
+                return@launch
+            }
+            finalizeBackupFolderLink(treeUri, label, runInitialBackup = true)
+        }
+    }
+
+    fun confirmRestoreExistingBackup() {
+        val prompt = _pendingExistingBackup.value ?: return
+        _pendingExistingBackup.value = null
+        viewModelScope.launch {
+            statusMessage.value = "Restoring notes & PDFs from \"${prompt.label}\"..."
+            val restored = runCatching {
+                localBackupManager.restoreBackupFromUri(prompt.info.uri, preserveIds = true)
+            }.getOrElse { -1 }
+            finalizeBackupFolderLink(prompt.treeUri, prompt.label, runInitialBackup = false)
+            refreshStorageStats()
+            refreshAutoBackupInfo()
+            statusMessage.value = if (restored >= 0) {
+                "Restored $restored note(s) and PDFs from \"${prompt.label}\""
+            } else {
+                "Could not restore existing backup in \"${prompt.label}\""
             }
         }
     }
 
-    fun completeFirstLaunchBackupFolder(treeUri: Uri) {
+    fun keepFolderWithoutRestoring() {
+        val prompt = _pendingExistingBackup.value ?: return
+        _pendingExistingBackup.value = null
         viewModelScope.launch {
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            runCatching { context.contentResolver.takePersistableUriPermission(treeUri, flags) }
-            val label = withContext(Dispatchers.IO) { SafTreeHelper.resolveTreeLabel(context.contentResolver, treeUri) }
-            preferences.setAutoLocalBackupEnabled(true)
-            preferences.setAutoLocalBackupFolder(treeUri.toString(), label)
-            preferences.setBackupSetupCompleted(true)
-            val updated = preferences.settingsFlow.first()
-            SyncWorkScheduler.syncAutoBackupSchedule(context, updated)
+            finalizeBackupFolderLink(prompt.treeUri, prompt.label, runInitialBackup = false)
+            statusMessage.value = "Linked \"${prompt.label}\" (existing backup left intact)"
+        }
+    }
+
+    fun dismissExistingBackupPrompt() {
+        _pendingExistingBackup.value = null
+    }
+
+    private suspend fun finalizeBackupFolderLink(treeUri: Uri, label: String, runInitialBackup: Boolean) {
+        preferences.setAutoLocalBackupEnabled(true)
+        preferences.setAutoLocalBackupFolder(treeUri.toString(), label)
+        preferences.setBackupSetupCompleted(true)
+        val updated = preferences.settingsFlow.first()
+        SyncWorkScheduler.syncAutoBackupSchedule(context, updated)
+        if (runInitialBackup) {
             statusMessage.value = "Daily local backup set to \"$label\""
             viewModelScope.launch(Dispatchers.IO) {
                 localBackupManager.performAutoLocalBackup()

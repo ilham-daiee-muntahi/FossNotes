@@ -12,6 +12,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.zip.ZipEntry
@@ -25,9 +28,10 @@ data class FossNotesManifest(
     val exportedAtMs: Long = 0L,
     val pageCount: Int = 0,
     val strokeCount: Int = 0,
+    val pdfCount: Int = 0,
 ) {
     companion object {
-        const val CURRENT_FORMAT_VERSION = 1
+        const val CURRENT_FORMAT_VERSION = 2
     }
 }
 
@@ -40,22 +44,51 @@ data class FossNotesArchivePayload(
     val richElementsByPage: Map<String, PageRichElements> = emptyMap(),
     val outlines: List<OutlineEntry> = emptyList(),
     val mediaFiles: Map<String, ByteArray> = emptyMap(),
+    val pdfFiles: Map<String, ByteArray> = emptyMap(),
+)
+
+data class ExtractedFossNotesArchive(
+    val payload: FossNotesArchivePayload,
+    val extractedMediaFiles: Map<String, File>,
+    val extractedPdfFiles: Map<String, File>,
 )
 
 /**
  * Pure Kotlin/JVM ZIP archive codec for FossNotes's native `.fossnote` format.
- * Stores structured JSON manifests alongside binary protobuf ink strokes and optional media attachments.
+ * Supports streaming reads/writes for embedded media and deduplicated PDFs (`pdfs/<sha256>.pdf`)
+ * while remaining fully backward-compatible with v1 archives.
  */
 object FossNotesArchiveCodec {
-    private const val MAX_ARCHIVE_BYTES = 100L * 1024L * 1024L
-    private const val MAX_ENTRY_COUNT = 5_000
+    const val PDF_REF_PREFIX = "pdfs/"
+    private const val MAX_METADATA_BYTES = 100L * 1024L * 1024L
+    private const val MAX_ENTRY_COUNT = 20_000
+    private const val STREAM_BUFFER_BYTES = 64 * 1024
     private val SAFE_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
     private val SAFE_MEDIA_NAME_REGEX = Regex("^[A-Za-z0-9._-]{1,128}$")
+    private val SAFE_PDF_SHA_FILE_REGEX = Regex("^[a-f0-9]{64}\\.pdf$")
 
     fun isSafeId(id: String): Boolean = SAFE_ID_REGEX.matches(id)
 
     fun isSafeMediaFileName(name: String): Boolean =
         name.isNotBlank() && name != "." && name != ".." && !name.contains("..") && SAFE_MEDIA_NAME_REGEX.matches(name)
+
+    fun isSafePdfFileName(name: String): Boolean = SAFE_PDF_SHA_FILE_REGEX.matches(name)
+
+    fun isSafePdfRef(ref: String): Boolean =
+        ref.startsWith(PDF_REF_PREFIX) && isSafePdfFileName(ref.removePrefix(PDF_REF_PREFIX))
+
+    private fun isSafeEntryPath(name: String): Boolean {
+        if (name.isBlank() || name.startsWith("/") || name.contains("\\") || name.contains('\u0000') || name.contains("..")) {
+            return false
+        }
+        return name.split('/').none { it == "." || it == ".." }
+    }
+
+    private fun isInsideDir(file: File, dir: File): Boolean = runCatching {
+        val canonicalFile = file.canonicalFile.toPath()
+        val canonicalDir = dir.canonicalFile.toPath()
+        canonicalFile.startsWith(canonicalDir) && canonicalFile != canonicalDir
+    }.getOrDefault(false)
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -64,14 +97,33 @@ object FossNotesArchiveCodec {
     }
 
     fun writeArchive(payload: FossNotesArchivePayload, output: OutputStream) {
+        writeArchiveStreaming(
+            payload = payload,
+            output = output,
+            mediaFileSources = emptyMap(),
+            pdfFileSources = emptyMap(),
+            closeOutput = true,
+        )
+    }
+
+    fun writeArchiveStreaming(
+        payload: FossNotesArchivePayload,
+        output: OutputStream,
+        mediaFileSources: Map<String, File> = emptyMap(),
+        pdfFileSources: Map<String, File> = emptyMap(),
+        closeOutput: Boolean = true,
+    ) {
         val strokeCount = payload.strokesByPage.values.sumOf { it.size }
+        val totalPdfs = (payload.pdfFiles.keys + pdfFileSources.keys).size
         val manifest = FossNotesManifest(
             formatVersion = FossNotesManifest.CURRENT_FORMAT_VERSION,
             exportedAtMs = System.currentTimeMillis(),
             pageCount = payload.pages.size,
             strokeCount = strokeCount,
+            pdfCount = totalPdfs,
         )
-        ZipOutputStream(output).use { zos ->
+        val targetOut = if (closeOutput) output else NonClosingOutputStream(output)
+        ZipOutputStream(targetOut).use { zos ->
             writeUtf8Entry(zos, "manifest.json", json.encodeToString(manifest))
             writeUtf8Entry(zos, "meta.json", json.encodeToString(payload.meta))
             writeUtf8Entry(zos, "content.json", json.encodeToString(payload.content))
@@ -90,19 +142,62 @@ object FossNotesArchiveCodec {
                     zos.closeEntry()
                 }
             }
+
+            val writtenMedia = HashSet<String>()
             for ((mediaName, bytes) in payload.mediaFiles) {
                 val safeName = mediaName.substringAfterLast('/').substringAfterLast('\\')
-                if (!isSafeMediaFileName(safeName)) continue
+                if (!isSafeMediaFileName(safeName) || !writtenMedia.add(safeName)) continue
                 zos.putNextEntry(ZipEntry("media/$safeName"))
                 zos.write(bytes)
+                zos.closeEntry()
+            }
+            for ((mediaName, file) in mediaFileSources) {
+                val safeName = mediaName.substringAfterLast('/').substringAfterLast('\\')
+                if (!isSafeMediaFileName(safeName) || !writtenMedia.add(safeName)) continue
+                if (!file.exists() || !file.isFile) continue
+                zos.putNextEntry(ZipEntry("media/$safeName"))
+                streamFile(file, zos)
+                zos.closeEntry()
+            }
+
+            val writtenPdfs = HashSet<String>()
+            for ((pdfName, bytes) in payload.pdfFiles) {
+                val safeName = pdfName.substringAfterLast('/').substringAfterLast('\\')
+                if (!isSafePdfFileName(safeName) || !writtenPdfs.add(safeName)) continue
+                zos.putNextEntry(ZipEntry("$PDF_REF_PREFIX$safeName"))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
+            for ((pdfName, file) in pdfFileSources) {
+                val safeName = pdfName.substringAfterLast('/').substringAfterLast('\\')
+                if (!isSafePdfFileName(safeName) || !writtenPdfs.add(safeName)) continue
+                if (!file.exists() || !file.isFile) continue
+                zos.putNextEntry(ZipEntry("$PDF_REF_PREFIX$safeName"))
+                streamFile(file, zos)
                 zos.closeEntry()
             }
         }
     }
 
-    fun readArchive(input: InputStream): FossNotesArchivePayload {
+    fun readArchive(input: InputStream): FossNotesArchivePayload =
+        readArchiveStreaming(
+            input = input,
+            mediaTargetDir = null,
+            pdfTargetDir = null,
+        ).payload
+
+    fun readArchiveStreaming(
+        input: InputStream,
+        mediaTargetDir: File?,
+        pdfTargetDir: File?,
+    ): ExtractedFossNotesArchive {
         val entries = LinkedHashMap<String, ByteArray>()
-        var totalBytes = 0L
+        val mediaFiles = LinkedHashMap<String, ByteArray>()
+        val pdfFiles = LinkedHashMap<String, ByteArray>()
+        val extractedMediaFiles = LinkedHashMap<String, File>()
+        val extractedPdfFiles = LinkedHashMap<String, File>()
+
+        var totalMetadataBytes = 0L
         var entryCount = 0
         ZipInputStream(input).use { zis ->
             var entry = zis.nextEntry
@@ -113,20 +208,55 @@ object FossNotesArchiveCodec {
                 }
                 if (!entry.isDirectory) {
                     val name = entry.name
-                    val segments = name.split('/')
-                    require(
-                        name.isNotBlank() &&
-                            !name.startsWith("/") &&
-                            !name.contains("\\") &&
-                            !name.contains('\u0000') &&
-                            !name.contains("..") &&
-                            segments.none { it == "." || it == ".." },
-                    ) {
-                        "Unsafe zip entry path: $name"
+                    require(isSafeEntryPath(name)) { "Unsafe zip entry path: $name" }
+
+                    when {
+                        name.startsWith("media/") -> {
+                            val mediaName = name.removePrefix("media/")
+                            if (isSafeMediaFileName(mediaName)) {
+                                if (mediaTargetDir != null) {
+                                    mediaTargetDir.mkdirs()
+                                    val target = File(mediaTargetDir, mediaName)
+                                    if (isInsideDir(target, mediaTargetDir)) {
+                                        streamToFileAtomically(zis, target)
+                                        if (target.exists() && target.length() > 0L) {
+                                            extractedMediaFiles[mediaName] = target
+                                        }
+                                    }
+                                } else {
+                                    val bytes = readEntryBytes(zis, MAX_METADATA_BYTES - totalMetadataBytes)
+                                    totalMetadataBytes += bytes.size
+                                    mediaFiles[mediaName] = bytes
+                                }
+                            }
+                        }
+                        name.startsWith(PDF_REF_PREFIX) -> {
+                            val pdfName = name.removePrefix(PDF_REF_PREFIX)
+                            if (isSafePdfFileName(pdfName)) {
+                                if (pdfTargetDir != null) {
+                                    pdfTargetDir.mkdirs()
+                                    val target = File(pdfTargetDir, pdfName)
+                                    if (isInsideDir(target, pdfTargetDir)) {
+                                        if (!target.exists() || target.length() == 0L) {
+                                            streamToFileAtomically(zis, target)
+                                        }
+                                        if (target.exists() && target.length() > 0L) {
+                                            extractedPdfFiles[pdfName] = target
+                                        }
+                                    }
+                                } else {
+                                    val bytes = readEntryBytes(zis, MAX_METADATA_BYTES - totalMetadataBytes)
+                                    totalMetadataBytes += bytes.size
+                                    pdfFiles[pdfName] = bytes
+                                }
+                            }
+                        }
+                        else -> {
+                            val bytes = readEntryBytes(zis, MAX_METADATA_BYTES - totalMetadataBytes)
+                            totalMetadataBytes += bytes.size
+                            entries[name] = bytes
+                        }
                     }
-                    val bytes = readEntryBytes(zis, MAX_ARCHIVE_BYTES - totalBytes)
-                    totalBytes += bytes.size
-                    entries[name] = bytes
                 }
                 zis.closeEntry()
                 entry = zis.nextEntry
@@ -163,15 +293,7 @@ object FossNotesArchiveCodec {
 
         val strokesByPage = LinkedHashMap<String, MutableList<RawStrokeData>>()
         for (p in pages) strokesByPage[p.id] = ArrayList()
-        val mediaFiles = LinkedHashMap<String, ByteArray>()
         for ((name, bytes) in entries) {
-            if (name.startsWith("media/")) {
-                val mediaName = name.removePrefix("media/")
-                if (isSafeMediaFileName(mediaName)) {
-                    mediaFiles[mediaName] = bytes
-                }
-                continue
-            }
             if (!name.startsWith("strokes/") || !name.endsWith(".pb")) continue
             val parts = name.split("/")
             if (parts.size < 3) continue
@@ -184,7 +306,7 @@ object FossNotesArchiveCodec {
             list.sortBy { it.creationTimeMs }
         }
 
-        return FossNotesArchivePayload(
+        val payload = FossNotesArchivePayload(
             meta = meta,
             content = content,
             pages = pages,
@@ -193,6 +315,12 @@ object FossNotesArchiveCodec {
             richElementsByPage = elements,
             outlines = outlines,
             mediaFiles = mediaFiles,
+            pdfFiles = pdfFiles,
+        )
+        return ExtractedFossNotesArchive(
+            payload = payload,
+            extractedMediaFiles = extractedMediaFiles,
+            extractedPdfFiles = extractedPdfFiles,
         )
     }
 
@@ -200,6 +328,44 @@ object FossNotesArchiveCodec {
         zos.putNextEntry(ZipEntry(name))
         zos.write(content.toByteArray(Charsets.UTF_8))
         zos.closeEntry()
+    }
+
+    private fun streamFile(file: File, output: OutputStream) {
+        val buffer = ByteArray(STREAM_BUFFER_BYTES)
+        FileInputStream(file).use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                output.write(buffer, 0, read)
+            }
+        }
+    }
+
+    private fun streamToFileAtomically(input: InputStream, target: File) {
+        val parent = target.parentFile ?: return
+        val tmp = File(parent, ".${target.name}.${System.nanoTime()}.tmp")
+        try {
+            val buffer = ByteArray(STREAM_BUFFER_BYTES)
+            FileOutputStream(tmp).use { fos ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    fos.write(buffer, 0, read)
+                }
+            }
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                FileInputStream(tmp).use { src ->
+                    FileOutputStream(target, false).use { dst ->
+                        src.copyTo(dst, STREAM_BUFFER_BYTES)
+                    }
+                }
+                tmp.delete()
+            }
+        } catch (t: Throwable) {
+            runCatching { tmp.delete() }
+            throw t
+        }
     }
 
     private fun readEntryBytes(input: InputStream, maxRemainingBytes: Long): ByteArray {
@@ -210,9 +376,17 @@ object FossNotesArchiveCodec {
             val read = input.read(buffer)
             if (read <= 0) break
             readTotal += read
-            require(readTotal <= maxRemainingBytes) { "Archive exceeds maximum supported size" }
+            require(readTotal <= maxRemainingBytes) { "Archive metadata exceeds maximum supported size" }
             baos.write(buffer, 0, read)
         }
         return baos.toByteArray()
+    }
+
+    private class NonClosingOutputStream(private val delegate: OutputStream) : OutputStream() {
+        override fun write(b: Int) = delegate.write(b)
+        override fun write(b: ByteArray) = delegate.write(b)
+        override fun write(b: ByteArray, off: Int, len: Int) = delegate.write(b, off, len)
+        override fun flush() = delegate.flush()
+        override fun close() = delegate.flush()
     }
 }

@@ -16,8 +16,7 @@ import com.fossnotes.core.model.PaperSpec
 import com.fossnotes.core.model.PaperStyle
 import com.fossnotes.core.model.PaperTheme
 import com.fossnotes.core.model.TextBoxItem
-import com.fossnotes.engine.ink.InkStrokeProtoCodec
-import com.fossnotes.engine.pdf.FossNotesArchiveCodec
+import com.fossnotes.core.sync.NoteArchiveBuilder
 import com.fossnotes.engine.pdf.PdfDocumentEngine
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +36,7 @@ import javax.inject.Singleton
 class SharedImportHandler @Inject constructor(
     @ApplicationContext private val context: Context,
     private val repository: NoteRepository,
+    private val archiveBuilder: NoteArchiveBuilder,
 ) {
     fun isImportableIntent(intent: Intent?): Boolean {
         val action = intent?.action ?: return false
@@ -187,38 +187,11 @@ class SharedImportHandler @Inject constructor(
 
     private suspend fun importFossNotesStream(uri: Uri): String? {
         return runCatching {
-            val payload = context.contentResolver.openInputStream(uri)?.use { input ->
-                FossNotesArchiveCodec.readArchive(input)
+            val bundle = context.contentResolver.openInputStream(uri)?.use { input ->
+                archiveBuilder.importNoteFromStream(input, preserveIds = false)
             } ?: return null
-            val strokesEntityMap = payload.strokesByPage.mapValues { (_, list) ->
-                list.map { raw ->
-                    val b = raw.computeWorldBounds()
-                    StrokeEntity(
-                        id = raw.id,
-                        pageId = raw.pageId,
-                        layerId = raw.layerId,
-                        creationTimeMs = raw.creationTimeMs,
-                        inkStrokeBlob = InkStrokeProtoCodec.encode(raw),
-                        left = b.left,
-                        top = b.top,
-                        right = b.right,
-                        bottom = b.bottom,
-                        localTransform = raw.transform.serialize(),
-                    )
-                }
-            }
-            val bundle = LoadedNoteBundle(
-                meta = payload.meta,
-                content = payload.content,
-                pages = payload.pages,
-                layers = payload.layers,
-                strokesByPage = strokesEntityMap,
-                richElementsByPage = payload.richElementsByPage,
-                outlines = payload.outlines,
-            )
-            val id = repository.importLoadedBundle(bundle, parentFolderId = null).id
-            DebugTraceLogger.log("Share", "importFossNotesStream", "imported noteId=$id")
-            id
+            DebugTraceLogger.log("Share", "importFossNotesStream", "imported noteId=${bundle.meta.id}")
+            bundle.meta.id
         }.getOrNull()
     }
 

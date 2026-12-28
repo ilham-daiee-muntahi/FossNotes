@@ -9,7 +9,11 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,7 +29,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -35,6 +41,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ContentCopy
@@ -47,6 +54,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -78,12 +86,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -91,6 +101,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fossnotes.core.database.EditorSettings
 import com.fossnotes.core.designsystem.AppStrings
 import com.fossnotes.core.designsystem.NoteinTheme
+import com.fossnotes.core.designsystem.themeColorsFor
 import com.fossnotes.core.designsystem.tr
 import com.fossnotes.core.model.AddPageMode
 import com.fossnotes.core.model.AppDisplayTheme
@@ -297,6 +308,71 @@ fun SettingsScreen(
             }
         }
     }
+
+    val existingBackupPrompt by viewModel.pendingExistingBackup.collectAsStateWithLifecycle()
+    existingBackupPrompt?.let { prompt ->
+        ExistingBackupDetectedDialog(
+            prompt = prompt,
+            onRestore = viewModel::confirmRestoreExistingBackup,
+            onKeepWithoutRestore = viewModel::keepFolderWithoutRestoring,
+            onCancel = viewModel::dismissExistingBackupPrompt,
+        )
+    }
+}
+
+@Composable
+internal fun ExistingBackupDetectedDialog(
+    prompt: PendingExistingBackupPrompt,
+    onRestore: () -> Unit,
+    onKeepWithoutRestore: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val colors = NoteinTheme.colors
+    val sizeText = formatSettingsByteSize(prompt.info.sizeBytes)
+    val countLine = buildString {
+        if (prompt.info.noteCount != null) {
+            append("${prompt.info.noteCount} note(s)")
+            if ((prompt.info.pdfCount ?: 0) > 0) {
+                append(", ${prompt.info.pdfCount} PDF(s)")
+            }
+            append(" · ")
+        }
+        append(sizeText)
+    }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = colors.surfacePopover,
+        title = {
+            Text(
+                text = tr("Existing Backup Found"),
+                color = colors.textPrimary,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Text(
+                text = "Found \"${prompt.info.fileName}\" ($countLine) inside \"${prompt.label}\".\n\nWould you like to restore all backed-up notes, strokes, images, and PDFs before linking this folder? Nothing will be overwritten until you back up again.",
+                color = colors.textSecondary,
+                fontSize = 13.5.sp,
+                lineHeight = 19.sp,
+            )
+        },
+        confirmButton = {
+            Button(onClick = onRestore) {
+                Text(tr("Restore Backup"))
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onCancel) {
+                    Text(tr("Cancel"), color = colors.textSecondary)
+                }
+                TextButton(onClick = onKeepWithoutRestore) {
+                    Text(tr("Skip Restore"), color = colors.accentBlue)
+                }
+            }
+        },
+    )
 }
 
 @Composable
@@ -361,11 +437,8 @@ private fun AppearanceSettingsCard(
         title = "Appearance",
         subtitle = "Theme, canvas & PDF dark inversion, and language",
     ) {
-        SettingChipRow(
-            label = "Display Theme",
-            options = AppDisplayTheme.entries,
+        DisplayThemeSwatchGallery(
             selected = settings.displayTheme,
-            titleOf = { it.displayName },
             onSelect = viewModel::setDisplayTheme,
         )
 
@@ -413,6 +486,148 @@ private fun AppearanceSettingsCard(
                     label = { Text(label) },
                 )
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DisplayThemeSwatchGallery(
+    selected: AppDisplayTheme,
+    onSelect: (AppDisplayTheme) -> Unit,
+) {
+    val colors = NoteinTheme.colors
+    val systemDark = isSystemInDarkTheme()
+    val classics = remember { listOf(AppDisplayTheme.SYSTEM, AppDisplayTheme.DARK, AppDisplayTheme.LIGHT) }
+    val darkVsCode = remember {
+        AppDisplayTheme.entries.filter { it.isDarkOnly && it != AppDisplayTheme.DARK }
+    }
+    val lightVsCode = remember {
+        AppDisplayTheme.entries.filter { it.isLightOnly && it != AppDisplayTheme.LIGHT }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(tr("Display Theme"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+
+        ThemeGroupSection(
+            label = "Classic",
+            themes = classics,
+            selected = selected,
+            systemDark = systemDark,
+            onSelect = onSelect,
+        )
+        ThemeGroupSection(
+            label = "VS Code Dark Themes",
+            themes = darkVsCode,
+            selected = selected,
+            systemDark = systemDark,
+            onSelect = onSelect,
+        )
+        ThemeGroupSection(
+            label = "VS Code Light Themes",
+            themes = lightVsCode,
+            selected = selected,
+            systemDark = systemDark,
+            onSelect = onSelect,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ThemeGroupSection(
+    label: String,
+    themes: List<AppDisplayTheme>,
+    selected: AppDisplayTheme,
+    systemDark: Boolean,
+    onSelect: (AppDisplayTheme) -> Unit,
+) {
+    val colors = NoteinTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = tr(label),
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textSecondary,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            themes.forEach { theme ->
+                ThemeSwatchCard(
+                    theme = theme,
+                    isSelected = theme == selected,
+                    systemDark = systemDark,
+                    onClick = { onSelect(theme) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeSwatchCard(
+    theme: AppDisplayTheme,
+    isSelected: Boolean,
+    systemDark: Boolean,
+    onClick: () -> Unit,
+) {
+    val uiColors = NoteinTheme.colors
+    val preview = remember(theme, systemDark) { themeColorsFor(theme, systemDark = systemDark) }
+    val borderColor = if (isSelected) uiColors.accentBlue else preview.pillBorder
+    Surface(
+        modifier = Modifier
+            .width(124.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = preview.canvasBg,
+        border = BorderStroke(if (isSelected) 2.dp else 1.dp, borderColor),
+    ) {
+        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(preview.accentBlue))
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(preview.surfaceCard).border(0.75.dp, preview.pillBorder, CircleShape))
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(preview.favoriteRed))
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(preview.diamondGold))
+                }
+                if (isSelected) {
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(uiColors.accentBlue),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "Selected",
+                            tint = if (uiColors.isDark) Color(0xFF14151A) else Color.White,
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(preview.surfaceBar),
+            )
+            Text(
+                text = tr(theme.displayName),
+                fontSize = 11.5.sp,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                color = preview.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -1175,7 +1390,7 @@ private fun LocalBackupSettingsCard(
         val lastManualText = if (settings.lastBackupTimestampMs > 0L) {
             "Last backup: ${SimpleDateFormat("MMM d, yyyy HH:mm", Locale.getDefault()).format(Date(settings.lastBackupTimestampMs))}"
         } else {
-            "Export all active notes into a portable .zip of .fossnote archives"
+            "Export all notes (including locked), strokes, images, and deduplicated PDFs into a portable .zip"
         }
         Text(
             text = lastManualText,

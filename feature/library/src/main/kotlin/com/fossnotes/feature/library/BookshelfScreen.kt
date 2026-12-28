@@ -58,7 +58,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
@@ -125,7 +124,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -225,7 +223,6 @@ fun BookshelfScreen(
     var renameTargetFolder by remember { mutableStateOf<Folder?>(null) }
     var moveTargetNote by remember { mutableStateOf<NoteMeta?>(null) }
     var labelTargetNote by remember { mutableStateOf<NoteMeta?>(null) }
-    var pendingScanFilePath by rememberSaveable { mutableStateOf<String?>(null) }
     var showEmptyTrashDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.statusMessage) {
@@ -251,17 +248,6 @@ fun BookshelfScreen(
     val importPhotoLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri -> uri?.let { viewModel.importImageUriAsNote(it, "Photo Note", onFossNotes) } }
-
-    val scanDocLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.TakePicture(),
-    ) { success ->
-        val path = pendingScanFilePath
-        pendingScanFilePath = null
-        val file = path?.let { File(it) }
-        if (success && file != null && file.exists()) {
-            viewModel.createScannedDocumentNote(file.absolutePath, onFossNotes)
-        }
-    }
 
     val firstLaunchBackupTreeLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
@@ -1423,16 +1409,6 @@ fun BookshelfScreen(
                     showCreateMenuSheet = false
                     importPhotoLauncher.launch("image/*")
                 }
-                CreateMenuRow(Icons.Default.DocumentScanner, "Scan Document", "Capture page with device camera") {
-                    showCreateMenuSheet = false
-                    val scanDir = File(context.filesDir, "scans").apply { mkdirs() }
-                    val file = File(scanDir, "scan_${UUID.randomUUID()}.jpg")
-                    pendingScanFilePath = file.absolutePath
-                    runCatching {
-                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                        scanDocLauncher.launch(uri)
-                    }
-                }
             }
         }
     }
@@ -1612,10 +1588,21 @@ fun BookshelfScreen(
         )
     }
 
+    val existingBackupPrompt by viewModel.pendingExistingBackup.collectAsStateWithLifecycle()
+    existingBackupPrompt?.let { prompt ->
+        ExistingBackupDetectedDialog(
+            prompt = prompt,
+            onRestore = viewModel::confirmRestoreExistingBackup,
+            onKeepWithoutRestore = viewModel::keepFolderWithoutRestoring,
+            onCancel = viewModel::dismissExistingBackupPrompt,
+        )
+    }
+
     if (
         state.settingsLoaded &&
         !state.settings.hasCompletedBackupSetup &&
-        state.settings.autoLocalBackupTreeUri.isBlank()
+        state.settings.autoLocalBackupTreeUri.isBlank() &&
+        existingBackupPrompt == null
     ) {
         FirstLaunchBackupSetupDialog(
             onChooseFolder = { firstLaunchBackupTreeLauncher.launch(null) },

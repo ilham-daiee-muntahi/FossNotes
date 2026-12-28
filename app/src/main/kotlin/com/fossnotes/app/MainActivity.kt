@@ -94,11 +94,7 @@ class MainActivity : FragmentActivity() {
             )
             val (displayTheme, appLanguageTag, debugOverlayEnabled) = chromeSettings
             val pendingNoteId by pendingOpenNoteId.collectAsState()
-            val darkTheme = when (displayTheme) {
-                AppDisplayTheme.SYSTEM -> isSystemInDarkTheme()
-                AppDisplayTheme.LIGHT -> false
-                AppDisplayTheme.DARK -> true
-            }
+            val darkTheme = com.fossnotes.core.designsystem.resolveThemeIsDark(displayTheme, isSystemInDarkTheme())
             LaunchedEffect(debugOverlayEnabled) {
                 DebugTraceLogger.enabled = debugOverlayEnabled
             }
@@ -110,7 +106,7 @@ class MainActivity : FragmentActivity() {
                 }
                 enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
             }
-            FossNotesTheme(darkTheme = darkTheme, languageTag = appLanguageTag) {
+            FossNotesTheme(darkTheme = darkTheme, displayTheme = displayTheme, languageTag = appLanguageTag) {
                 val navController = rememberNavController()
                 LaunchedEffect(pendingNoteId) {
                     val targetId = pendingNoteId ?: return@LaunchedEffect

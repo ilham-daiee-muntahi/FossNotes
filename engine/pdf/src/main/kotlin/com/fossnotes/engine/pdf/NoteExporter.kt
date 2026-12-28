@@ -100,8 +100,14 @@ object NoteExporter {
                         outlines = payload.outlines.filter { it.pageId in pageIds },
                     )
                 }
+                val (sanitizedPayload, mediaSources, pdfSources) = sanitizeForStandaloneNativeExport(context, filteredPayload)
                 FileOutputStream(outputFile).use { fos ->
-                    FossNotesArchiveCodec.writeArchive(filteredPayload, fos)
+                    FossNotesArchiveCodec.writeArchiveStreaming(
+                        payload = sanitizedPayload,
+                        output = fos,
+                        mediaFileSources = mediaSources,
+                        pdfFileSources = pdfSources,
+                    )
                 }
             }
 
@@ -1323,4 +1329,94 @@ object NoteExporter {
 
     private fun sanitizePdfAscii(input: String): String =
         input.map { ch -> if (ch.code in 32..126) ch else ' ' }.joinToString("")
+
+    private fun sanitizeForStandaloneNativeExport(
+        context: Context,
+        payload: FossNotesArchivePayload,
+    ): Triple<FossNotesArchivePayload, Map<String, File>, Map<String, File>> {
+        val allowedMediaRoots = listOf("images", "synced_media", "snips", "stickers", "scans")
+            .map { File(context.filesDir, it).canonicalFile }
+        val allowedPdfRoot = File(context.filesDir, "pdfs").canonicalFile
+
+        fun isInsideDir(file: File, dir: File): Boolean = runCatching {
+            val fPath = file.canonicalFile.toPath()
+            val dPath = dir.canonicalFile.toPath()
+            fPath.startsWith(dPath) && fPath != dPath
+        }.getOrDefault(false)
+
+        val mediaSources = LinkedHashMap<String, File>()
+        for (rich in payload.richElementsByPage.values) {
+            for (img in rich.images) {
+                if (img.filePath.isBlank()) continue
+                val f = File(img.filePath)
+                if (!f.exists() || !f.isFile || allowedMediaRoots.none { isInsideDir(f, it) }) continue
+                val key = f.name
+                if (FossNotesArchiveCodec.isSafeMediaFileName(key) && key !in mediaSources) {
+                    mediaSources[key] = f
+                }
+            }
+        }
+
+        val pdfSources = LinkedHashMap<String, File>()
+        val hexChars = "0123456789abcdef".toCharArray()
+        val pathToRef = HashMap<String, String>()
+
+        fun resolvePdfRef(rawPath: String): String {
+            if (rawPath.isBlank()) return ""
+            pathToRef[rawPath]?.let { return it }
+            val f = File(rawPath)
+            if (!f.exists() || !f.isFile || !isInsideDir(f, allowedPdfRoot)) return ""
+            val shaName = runCatching {
+                val md = java.security.MessageDigest.getInstance("SHA-256")
+                val buf = ByteArray(64 * 1024)
+                java.io.FileInputStream(f).use { input ->
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        md.update(buf, 0, n)
+                    }
+                }
+                val digest = md.digest()
+                val chars = CharArray(digest.size * 2)
+                for (i in digest.indices) {
+                    val v = digest[i].toInt() and 0xFF
+                    chars[i * 2] = hexChars[v ushr 4]
+                    chars[i * 2 + 1] = hexChars[v and 0x0F]
+                }
+                "${String(chars)}.pdf"
+            }.getOrNull() ?: return ""
+            if (!FossNotesArchiveCodec.isSafePdfFileName(shaName)) return ""
+            pdfSources.putIfAbsent(shaName, f)
+            val ref = "${FossNotesArchiveCodec.PDF_REF_PREFIX}$shaName"
+            pathToRef[rawPath] = ref
+            return ref
+        }
+
+        val sanitizedMeta = payload.meta.copy(
+            pdfFilePath = resolvePdfRef(payload.meta.pdfFilePath),
+            thumbnailPath = "",
+        )
+        val sanitizedPages = payload.pages.map { p ->
+            p.copy(
+                sourcePdfPath = resolvePdfRef(p.sourcePdfPath),
+                thumbnailPath = "",
+            )
+        }
+        val sanitizedRich = payload.richElementsByPage.mapValues { (_, rich) ->
+            rich.copy(
+                images = rich.images.map { img ->
+                    val base = img.filePath.substringAfterLast('/').substringAfterLast('\\')
+                    img.copy(filePath = if (base in mediaSources) base else "")
+                },
+                textBoxes = rich.textBoxes.map { it.copy(attachmentFilePath = "") },
+                dualLinks = rich.dualLinks.map { it.copy(snippetPath = "") },
+            )
+        }
+        val sanitized = payload.copy(
+            meta = sanitizedMeta,
+            pages = sanitizedPages,
+            richElementsByPage = sanitizedRich,
+        )
+        return Triple(sanitized, mediaSources, pdfSources)
+    }
 }

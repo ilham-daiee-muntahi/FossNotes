@@ -353,10 +353,34 @@ enum class TextSelectionMode(val displayName: String) {
 }
 
 @Serializable
-enum class AppDisplayTheme(val displayName: String) {
-    SYSTEM("Follow System"),
-    LIGHT("Light"),
-    DARK("Dark"),
+enum class AppDisplayTheme(
+    val displayName: String,
+    val isDarkVariant: Boolean? = null,
+) {
+    SYSTEM("System", null),
+    DARK("Default Dark", true),
+    LIGHT("Default Light", false),
+
+    // Popular Dark VS Code Themes
+    ONE_DARK_PRO("One Dark Pro", true),
+    DRACULA("Dracula", true),
+    TOKYO_NIGHT("Tokyo Night", true),
+    CATPPUCCIN_MOCHA("Catppuccin Mocha", true),
+    GITHUB_DARK("GitHub Dark", true),
+    NORD("Nord", true),
+    GRUVBOX_DARK("Gruvbox Dark", true),
+    MONOKAI_PRO("Monokai Pro", true),
+    SOLARIZED_DARK("Solarized Dark", true),
+    ROSE_PINE("Rosé Pine", true),
+
+    // Popular Light VS Code Themes
+    CATPPUCCIN_LATTE("Catppuccin Latte", false),
+    GITHUB_LIGHT("GitHub Light", false),
+    SOLARIZED_LIGHT("Solarized Light", false),
+    ONE_LIGHT("One Light", false);
+
+    val isDarkOnly: Boolean get() = isDarkVariant == true
+    val isLightOnly: Boolean get() = isDarkVariant == false
 }
 
 @Serializable

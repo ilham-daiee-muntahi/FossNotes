@@ -164,6 +164,102 @@ class LocalBackupAndDriveSyncTest {
     }
 
     @Test
+    fun autoLocalBackup_deduplicatesAndRestoresPdfsAndLockedNotesAfterFullWipe() = runBlocking {
+        val pdfsDir = File(context.filesDir, "pdfs").apply { mkdirs() }
+        val sharedPdf = File(pdfsDir, "textbook.pdf")
+        val pdfBytes = "%PDF-1.4\n% FossNotes Test PDF Content\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n".toByteArray()
+        sharedPdf.writeBytes(pdfBytes)
+
+        val note1 = repository.createPdfNote(
+            title = "Anatomy Textbook",
+            pdfFilePath = sharedPdf.absolutePath,
+            pageSizesPt = listOf(595f to 842f),
+        )
+        val note2 = repository.createPdfNote(
+            title = "Locked Anatomy Copy",
+            pdfFilePath = sharedPdf.absolutePath,
+            pageSizesPt = listOf(595f to 842f),
+        )
+        repository.setNoteLocked(note2.id, true)
+        val originalOpenedAt = note1.lastOpenedAt
+
+        val backupRes = localBackupManager.performAutoLocalBackup()
+        assertThat(backupRes.success).isTrue()
+        assertThat(backupRes.noteCount).isEqualTo(2)
+        assertThat(backupRes.pdfCount).isEqualTo(1) // Deduplicated!
+
+        // Verify outer zip contains exactly 1 pdfs/<sha>.pdf entry
+        val backupFile = localBackupManager.getAutoBackupFile()
+        val zipEntries = ArrayList<String>()
+        java.util.zip.ZipInputStream(java.io.FileInputStream(backupFile)).use { zis ->
+            var e = zis.nextEntry
+            while (e != null) {
+                zipEntries.add(e.name)
+                zis.closeEntry()
+                e = zis.nextEntry
+            }
+        }
+        assertThat(zipEntries.count { it.startsWith("pdfs/") && it.endsWith(".pdf") }).isEqualTo(1)
+        assertThat(zipEntries).contains("backup_manifest.json")
+
+        // Verify backup did NOT clobber lastOpenedAt
+        val metaAfterBackup = repository.getNoteMeta(note1.id)!!
+        assertThat(metaAfterBackup.lastOpenedAt).isEqualTo(originalOpenedAt)
+
+        // Simulate clearing app data: delete both notes AND delete the PDF file from disk!
+        repository.deleteNotePermanently(note1.id)
+        repository.deleteNotePermanently(note2.id)
+        sharedPdf.delete()
+        assertThat(sharedPdf.exists()).isFalse()
+
+        // Ensure 0-note backup REFUSES to overwrite existing non-empty backup
+        val zeroRes = localBackupManager.performAutoLocalBackup()
+        assertThat(zeroRes.success).isFalse()
+        assertThat(backupFile.exists() && backupFile.length() > 0L).isTrue()
+
+        // Restore full backup and confirm PDF bytes, bindings, and locked flag are restored!
+        val restoredCount = localBackupManager.restoreLatestAutoBackup()
+        assertThat(restoredCount).isEqualTo(2)
+
+        val restored1 = repository.loadNoteBundle(note1.id, markAsOpened = false)!!
+        assertThat(restored1.meta.pdfFilePath).isNotEmpty()
+        val restoredPdfFile = File(restored1.meta.pdfFilePath)
+        assertThat(restoredPdfFile.exists()).isTrue()
+        assertThat(restoredPdfFile.readBytes()).isEqualTo(pdfBytes)
+        assertThat(restored1.pages.first().sourcePdfPath).isEqualTo(restored1.meta.pdfFilePath)
+
+        val restored2 = repository.loadNoteBundle(note2.id, markAsOpened = false)!!
+        assertThat(restored2.meta.isLocked).isTrue()
+        assertThat(File(restored2.meta.pdfFilePath).readBytes()).isEqualTo(pdfBytes)
+    }
+
+    @Test
+    fun standaloneFossnoteArchive_bundlesAndRestoresPdfBytes() = runBlocking {
+        val pdfsDir = File(context.filesDir, "pdfs").apply { mkdirs() }
+        val srcPdf = File(pdfsDir, "slides.pdf")
+        val pdfBytes = "%PDF-1.4\n% Standalone Slide Deck\n%%EOF\n".toByteArray()
+        srcPdf.writeBytes(pdfBytes)
+
+        val note = repository.createPdfNote(
+            title = "Lecture Slides",
+            pdfFilePath = srcPdf.absolutePath,
+            pageSizesPt = listOf(792f to 612f),
+        )
+        val exportedBytes = archiveBuilder.exportNoteToBytes(note.id)!!.second
+
+        // Wipe note and PDF
+        repository.deleteNotePermanently(note.id)
+        srcPdf.delete()
+        pdfsDir.listFiles()?.forEach { it.delete() }
+
+        // Re-import standalone .fossnote with fresh ID
+        val imported = archiveBuilder.importNoteFromBytes(exportedBytes, preserveIds = false)
+        assertThat(imported.meta.pdfFilePath).isNotEmpty()
+        assertThat(File(imported.meta.pdfFilePath).exists()).isTrue()
+        assertThat(File(imported.meta.pdfFilePath).readBytes()).isEqualTo(pdfBytes)
+    }
+
+    @Test
     fun googleDriveSync_uploadsUpdatesDownloadsAndOverwritesCloudBackup() = runBlocking {
         val mockDrive = FakeGoogleDriveServer()
         val serverJob = launch(Dispatchers.IO) { mockDrive.serve() }
