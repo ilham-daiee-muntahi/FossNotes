@@ -1065,10 +1065,11 @@ private fun FloatingPillCoreToolbar(
     onClickMore: () -> Unit,
 ) {
     val colors = NoteinTheme.colors
+    val density = LocalDensity.current
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = 14.dp, vertical = 6.dp),
     ) {
         Surface(
             shape = CircleShape,
@@ -1079,81 +1080,117 @@ private fun FloatingPillCoreToolbar(
                 .fillMaxWidth()
                 .height(44.dp),
         ) {
-            Row(
+            var leftWidthPx by remember { mutableIntStateOf(0) }
+            var rightWidthPx by remember { mutableIntStateOf(0) }
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = 6.dp),
             ) {
-                // Pinned Undo / Redo
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = state.canUndo, onClick = onUndo),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = LucideIcons.Undo2,
-                        contentDescription = "Undo",
-                        tint = if (state.canUndo) colors.iconPrimary else colors.iconDisabled,
-                        modifier = Modifier.size(18.dp),
-                    )
+                val pillInnerW = maxWidth
+                val leftDp = with(density) { leftWidthPx.toDp() }
+                val rightDp = with(density) { rightWidthPx.toDp() }
+                val symPadDp = maxOf(leftDp, rightDp)
+                val symAvailDp = (pillInnerW - symPadDp * 2).coerceAtLeast(0.dp)
+                val fullAvailDp = (pillInnerW - leftDp - rightDp).coerceAtLeast(0.dp)
+                // Each toolbar icon button is 36.dp + 2.dp gap
+                val neededStripDp = if (items.isEmpty()) 0.dp else (items.size * 38 - 2).dp
+                val (startPad, endPad) = when {
+                    neededStripDp <= symAvailDp -> symPadDp to symPadDp
+                    neededStripDp < fullAvailDp -> {
+                        if (leftDp >= rightDp) {
+                            leftDp to (pillInnerW - leftDp - neededStripDp).coerceAtLeast(rightDp)
+                        } else {
+                            (pillInnerW - rightDp - neededStripDp).coerceAtLeast(leftDp) to rightDp
+                        }
+                    }
+                    else -> leftDp to rightDp
                 }
-                Box(
+
+                // Pinned Undo / Redo + divider (left)
+                Row(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = state.canRedo, onClick = onRedo),
-                    contentAlignment = Alignment.Center,
+                        .align(Alignment.CenterStart)
+                        .onSizeChanged { leftWidthPx = it.width },
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = LucideIcons.Redo2,
-                        contentDescription = "Redo",
-                        tint = if (state.canRedo) colors.iconPrimary else colors.iconDisabled,
-                        modifier = Modifier.size(18.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = state.canUndo, onClick = onUndo),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.Undo2,
+                            contentDescription = "Undo",
+                            tint = if (state.canUndo) colors.iconPrimary else colors.iconDisabled,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = state.canRedo, onClick = onRedo),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.Redo2,
+                            contentDescription = "Redo",
+                            tint = if (state.canRedo) colors.iconPrimary else colors.iconDisabled,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp)
+                            .width(1.dp)
+                            .height(20.dp)
+                            .background(if (colors.isDark) Color(0xFF444448) else colors.divider),
                     )
                 }
 
-                // Thin vertical divider
-                Box(
-                    modifier = Modifier
-                        .padding(horizontal = 6.dp)
-                        .width(1.dp)
-                        .height(20.dp)
-                        .background(if (colors.isDark) Color(0xFF444448) else colors.divider),
-                )
-
-                // Scrollable icon-only tool strip
+                // Scrollable icon-only tool strip (mathematically centered when fitting)
                 ScrollableToolbarStrip(
                     items = items,
                     state = state,
                     penDockExpanded = penDockExpanded,
                     onClickItem = onClickItem,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth()
+                        .padding(start = startPad, end = endPad),
                 )
 
                 // Right divider + More button
-                Box(
+                Row(
                     modifier = Modifier
-                        .padding(horizontal = 6.dp)
-                        .width(1.dp)
-                        .height(20.dp)
-                        .background(if (colors.isDark) Color(0xFF444448) else colors.divider),
-                )
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onClickMore),
-                    contentAlignment = Alignment.Center,
+                        .align(Alignment.CenterEnd)
+                        .onSizeChanged { rightWidthPx = it.width },
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = LucideIcons.Ellipsis,
-                        contentDescription = "More Tools",
-                        tint = if (toolbarMoreOpen) colors.accentBlue else colors.iconPrimary,
-                        modifier = Modifier.size(18.dp),
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp)
+                            .width(1.dp)
+                            .height(20.dp)
+                            .background(if (colors.isDark) Color(0xFF444448) else colors.divider),
                     )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onClickMore),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.Ellipsis,
+                            contentDescription = "More Tools",
+                            tint = if (toolbarMoreOpen) colors.accentBlue else colors.iconPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }

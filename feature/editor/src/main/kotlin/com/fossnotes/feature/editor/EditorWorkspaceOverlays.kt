@@ -66,9 +66,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -106,6 +108,7 @@ import com.fossnotes.core.model.ImageItem
 import com.fossnotes.core.model.MiniMapPosition
 import com.fossnotes.core.model.PageModel
 import com.fossnotes.core.model.PageNumberPosition
+import com.fossnotes.core.model.PageRichElements
 import com.fossnotes.core.model.PdfInversionMode
 import com.fossnotes.core.model.QuoteMarkupItem
 import com.fossnotes.core.model.QuoteMarkupKind
@@ -141,64 +144,48 @@ internal fun EditorTopHeaderChrome(
     onClickToolbarItem: (ToolbarItemId) -> Unit,
 ) {
     val colors = NoteinTheme.colors
+    val density = LocalDensity.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.surfaceBar),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .height(46.dp)
-                .padding(horizontal = if (isLandscape) 8.dp else 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Left group: BackArrow, PageGrid (Overview), StylusSquiggle (Pen mode)
+        if (isLandscape && !state.readingMode) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 2.dp else 6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .height(46.dp)
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.size(36.dp),
+                // Left group: BackArrow, PageGrid (Overview), StylusSquiggle (Pen mode)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = LucideIcons.ArrowLeft,
-                        contentDescription = "Back",
-                        tint = colors.iconPrimary,
-                        modifier = Modifier.size(19.dp),
-                    )
+                    IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                        Icon(LucideIcons.ArrowLeft, "Back", tint = colors.iconPrimary, modifier = Modifier.size(19.dp))
+                    }
+                    IconButton(
+                        onClick = {
+                            ui.overviewInitialTab = OverviewTab.PAGES
+                            ui.showOverviewSheet = true
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(LucideIcons.LayoutGrid, "Page Overview", tint = colors.iconPrimary, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = viewModel::toggleStylusOnly, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = LucideIcons.PenLine,
+                            contentDescription = "Stylus-Only Mode",
+                            tint = if (state.settings.stylusOnlyMode) colors.accentBlue else colors.iconPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
-                IconButton(
-                    onClick = {
-                        ui.overviewInitialTab = OverviewTab.PAGES
-                        ui.showOverviewSheet = true
-                    },
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(
-                        imageVector = LucideIcons.LayoutGrid,
-                        contentDescription = "Page Overview",
-                        tint = colors.iconPrimary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                IconButton(
-                    onClick = viewModel::toggleStylusOnly,
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(
-                        imageVector = LucideIcons.PenLine,
-                        contentDescription = "Stylus-Only Mode",
-                        tint = if (state.settings.stylusOnlyMode) colors.accentBlue else colors.iconPrimary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
 
-            if (isLandscape && !state.readingMode) {
-                // Unified landscape order: [Back, Overview, Pen Mode] | [Doc Tab Switcher] | [Undo, Redo] | [Scrollable Tools + More] | [Add, Share, More]
                 Spacer(Modifier.width(4.dp))
                 HeaderDocumentTabSwitcher(
                     state = state,
@@ -281,12 +268,122 @@ internal fun EditorTopHeaderChrome(
                         .height(20.dp)
                         .background(if (colors.isDark) Color(0xFF444448) else colors.divider),
                 )
-            } else {
-                // Multi-Document Tab Switcher Pill centered in the top header toolbar
+
+                // Right group: Split Screen, Plus (Add), ShareExport, MoreHorizontal
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = {
+                            ui.showMoreMenu = false
+                            ui.showQuickAddMenu = false
+                            ui.showToolbarMoreMenu = false
+                            ui.showSplitMenu = !ui.showSplitMenu
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (state.splitScreenEnabled && state.splitOrientation == SplitOrientation.VERTICAL) {
+                                LucideIcons.Rows2
+                            } else {
+                                LucideIcons.Columns2
+                            },
+                            contentDescription = tr("Split Screen"),
+                            tint = if (state.splitScreenEnabled || ui.showSplitMenu) colors.accentBlue else colors.iconPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            ui.showMoreMenu = false
+                            ui.showSplitMenu = false
+                            ui.showToolbarMoreMenu = false
+                            ui.showQuickAddMenu = !ui.showQuickAddMenu
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.Plus,
+                            contentDescription = "Quick Add",
+                            tint = if (ui.showQuickAddMenu) colors.accentBlue else colors.iconPrimary,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            ui.exportSinglePageIndex = null
+                            ui.showExportDialog = true
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(LucideIcons.Share2, "Export", tint = colors.iconPrimary, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = {
+                            ui.showQuickAddMenu = false
+                            ui.showSplitMenu = false
+                            ui.showToolbarMoreMenu = false
+                            ui.showMoreMenu = !ui.showMoreMenu
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.Ellipsis,
+                            contentDescription = "Document Actions",
+                            tint = if (ui.showMoreMenu) colors.accentBlue else colors.iconPrimary,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            // Portrait / Reading mode: symmetric Box layout guarantees the tab switcher pill is
+            // mathematically dead-center at screenWidth / 2 regardless of left/right icon counts.
+            var leftGroupWidthPx by remember { mutableIntStateOf(0) }
+            var rightGroupWidthPx by remember { mutableIntStateOf(0) }
+            val symSidePadDp = with(density) { maxOf(leftGroupWidthPx, rightGroupWidthPx).toDp() } + 4.dp
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .height(46.dp)
+                    .padding(horizontal = 6.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .onSizeChanged { leftGroupWidthPx = it.width },
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onBack, modifier = Modifier.size(32.dp)) {
+                        Icon(LucideIcons.ArrowLeft, "Back", tint = colors.iconPrimary, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = {
+                            ui.overviewInitialTab = OverviewTab.PAGES
+                            ui.showOverviewSheet = true
+                        },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(LucideIcons.LayoutGrid, "Page Overview", tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
+                    }
+                    IconButton(onClick = viewModel::toggleStylusOnly, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = LucideIcons.PenLine,
+                            contentDescription = "Stylus-Only Mode",
+                            tint = if (state.settings.stylusOnlyMode) colors.accentBlue else colors.iconPrimary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 6.dp),
+                        .align(Alignment.Center)
+                        .fillMaxWidth()
+                        .padding(horizontal = symSidePadDp),
                     contentAlignment = Alignment.Center,
                 ) {
                     HeaderDocumentTabSwitcher(
@@ -297,78 +394,75 @@ internal fun EditorTopHeaderChrome(
                         modifier = Modifier.widthIn(max = 220.dp),
                     )
                 }
-            }
 
-            // Right group: Split Screen, Plus (Add), ShareExport, MoreHorizontal
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 2.dp else 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(
-                    onClick = {
-                        ui.showMoreMenu = false
-                        ui.showQuickAddMenu = false
-                        ui.showToolbarMoreMenu = false
-                        ui.showSplitMenu = !ui.showSplitMenu
-                    },
-                    modifier = Modifier.size(36.dp),
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .onSizeChanged { rightGroupWidthPx = it.width },
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = if (state.splitScreenEnabled && state.splitOrientation == SplitOrientation.VERTICAL) {
-                            LucideIcons.Rows2
-                        } else {
-                            LucideIcons.Columns2
+                    IconButton(
+                        onClick = {
+                            ui.showMoreMenu = false
+                            ui.showQuickAddMenu = false
+                            ui.showToolbarMoreMenu = false
+                            ui.showSplitMenu = !ui.showSplitMenu
                         },
-                        contentDescription = tr("Split Screen"),
-                        tint = if (state.splitScreenEnabled || ui.showSplitMenu) colors.accentBlue else colors.iconPrimary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        ui.showMoreMenu = false
-                        ui.showSplitMenu = false
-                        ui.showToolbarMoreMenu = false
-                        ui.showQuickAddMenu = !ui.showQuickAddMenu
-                    },
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(
-                        imageVector = LucideIcons.Plus,
-                        contentDescription = "Quick Add",
-                        tint = if (ui.showQuickAddMenu) colors.accentBlue else colors.iconPrimary,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        ui.exportSinglePageIndex = null
-                        ui.showExportDialog = true
-                    },
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(
-                        imageVector = LucideIcons.Share2,
-                        contentDescription = "Export",
-                        tint = colors.iconPrimary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        ui.showQuickAddMenu = false
-                        ui.showSplitMenu = false
-                        ui.showToolbarMoreMenu = false
-                        ui.showMoreMenu = !ui.showMoreMenu
-                    },
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(
-                        imageVector = LucideIcons.Ellipsis,
-                        contentDescription = "Document Actions",
-                        tint = if (ui.showMoreMenu) colors.accentBlue else colors.iconPrimary,
-                        modifier = Modifier.size(19.dp),
-                    )
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (state.splitScreenEnabled && state.splitOrientation == SplitOrientation.VERTICAL) {
+                                LucideIcons.Rows2
+                            } else {
+                                LucideIcons.Columns2
+                            },
+                            contentDescription = tr("Split Screen"),
+                            tint = if (state.splitScreenEnabled || ui.showSplitMenu) colors.accentBlue else colors.iconPrimary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            ui.showMoreMenu = false
+                            ui.showSplitMenu = false
+                            ui.showToolbarMoreMenu = false
+                            ui.showQuickAddMenu = !ui.showQuickAddMenu
+                        },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.Plus,
+                            contentDescription = "Quick Add",
+                            tint = if (ui.showQuickAddMenu) colors.accentBlue else colors.iconPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            ui.exportSinglePageIndex = null
+                            ui.showExportDialog = true
+                        },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(LucideIcons.Share2, "Export", tint = colors.iconPrimary, modifier = Modifier.size(17.dp))
+                    }
+                    IconButton(
+                        onClick = {
+                            ui.showQuickAddMenu = false
+                            ui.showSplitMenu = false
+                            ui.showToolbarMoreMenu = false
+                            ui.showMoreMenu = !ui.showMoreMenu
+                        },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.Ellipsis,
+                            contentDescription = "Document Actions",
+                            tint = if (ui.showMoreMenu) colors.accentBlue else colors.iconPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }
@@ -381,15 +475,20 @@ internal fun EditorTopHeaderChrome(
 
     // Optional Open-Note Tabs Bar (hidden by default; toggleable via ⋯ -> Tabs Bar)
     if (state.settings.showTabsBar && state.openTabs.isNotEmpty()) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(if (colors.isDark) Color(0xFF232325) else Color(0xFFE9ECF2))
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .background(if (colors.isDark) Color(0xFF232325) else Color(0xFFE9ECF2)),
+            contentAlignment = Alignment.Center,
         ) {
+            Row(
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .widthIn(min = maxWidth)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             state.openTabs.forEach { tab ->
                 val active = tab.id == state.noteMeta?.id
                 val isSplitSecondary = state.splitScreenEnabled && tab.id == state.splitSecondaryNote?.id
@@ -471,6 +570,7 @@ internal fun EditorTopHeaderChrome(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -726,6 +826,19 @@ internal fun EditorPrimaryCanvasPane(
     modifier: Modifier = Modifier,
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
+    DisposableEffect(viewModel, ui.canvasRef) {
+        val canvas = ui.canvasRef
+        if (canvas != null) {
+            viewModel.onRichElementsMutatedListener = { pid, before, after, coalesceKey ->
+                canvas.recordExternalRichMutation(pid, before, after, coalesceKey)
+            }
+        }
+        onDispose {
+            if (canvas != null && viewModel.onRichElementsMutatedListener != null) {
+                viewModel.onRichElementsMutatedListener = null
+            }
+        }
+    }
     Box(
         modifier = modifier.onSizeChanged { ui.canvasBoxSize = it },
     ) {
@@ -790,9 +903,9 @@ internal fun EditorPrimaryCanvasPane(
                             viewModel.addPage { idx -> view.jumpToPage(idx) }
                         }
 
-                        override fun onShapeCreated(shape: ShapeItem) = viewModel.saveShape(shape)
-                        override fun onShapeUpdated(shape: ShapeItem) = viewModel.saveShape(shape)
-                        override fun onStudyTapeToggled(shape: ShapeItem) = viewModel.saveShape(shape)
+                        override fun onShapeCreated(shape: ShapeItem) = viewModel.saveShape(shape, recordUndo = false)
+                        override fun onShapeUpdated(shape: ShapeItem) = viewModel.saveShape(shape, recordUndo = false)
+                        override fun onStudyTapeToggled(shape: ShapeItem) = viewModel.saveShape(shape, recordUndo = false)
                         override fun onTapPlaceTextBox(pageId: String, pageX: Float, pageY: Float) {
                             val currentState = viewModel.uiState.value
                             val now = System.currentTimeMillis()
@@ -857,7 +970,7 @@ internal fun EditorPrimaryCanvasPane(
                         }
 
                         override fun onTextBoxUpdated(item: TextBoxItem) {
-                            viewModel.saveTextBox(item)
+                            viewModel.saveTextBox(item, recordUndo = false)
                         }
 
                         override fun onTableCellTapped(item: TableItem, row: Int, col: Int) {
@@ -876,7 +989,7 @@ internal fun EditorPrimaryCanvasPane(
                         }
 
                         override fun onTableUpdated(item: TableItem) {
-                            viewModel.saveTable(item)
+                            viewModel.saveTable(item, recordUndo = false)
                         }
 
                         override fun onImageTapped(item: ImageItem) {
@@ -884,7 +997,7 @@ internal fun EditorPrimaryCanvasPane(
                         }
 
                         override fun onImageUpdated(item: ImageItem) {
-                            viewModel.saveImage(item)
+                            viewModel.saveImage(item, recordUndo = false)
                         }
 
                         override fun onRichElementSelected(
@@ -916,7 +1029,7 @@ internal fun EditorPrimaryCanvasPane(
                             textBoxes: List<TextBoxItem>,
                             images: List<ImageItem>,
                         ) {
-                            viewModel.saveRichElementsBatch(pageId, shapes, textBoxes, images)
+                            viewModel.saveRichElementsBatch(pageId, shapes, textBoxes, images, recordUndo = false)
                         }
 
                         override fun onRichElementsBatchCreated(
@@ -925,7 +1038,7 @@ internal fun EditorPrimaryCanvasPane(
                             textBoxes: List<TextBoxItem>,
                             images: List<ImageItem>,
                         ) {
-                            viewModel.saveRichElementsBatch(pageId, shapes, textBoxes, images)
+                            viewModel.saveRichElementsBatch(pageId, shapes, textBoxes, images, recordUndo = false)
                         }
 
                         override fun onRichElementsBatchDeleted(
@@ -934,7 +1047,11 @@ internal fun EditorPrimaryCanvasPane(
                             textBoxIds: Set<String>,
                             imageIds: Set<String>,
                         ) {
-                            viewModel.deleteRichElementsBatch(pageId, shapeIds, textBoxIds, imageIds)
+                            viewModel.deleteRichElementsBatch(pageId, shapeIds, textBoxIds, imageIds, recordUndo = false)
+                        }
+
+                        override fun onPageRichElementsReplaced(pageId: String, rich: PageRichElements) {
+                            viewModel.replacePageRichElementsAndSyncDb(pageId, rich)
                         }
 
                         override fun onRichElementCreatedFromPaste(
@@ -943,9 +1060,9 @@ internal fun EditorPrimaryCanvasPane(
                             table: TableItem?,
                             image: ImageItem?,
                         ) {
-                            textBox?.let { viewModel.saveTextBox(it) }
-                            table?.let { viewModel.saveTable(it) }
-                            image?.let { viewModel.saveImage(it) }
+                            textBox?.let { viewModel.saveTextBox(it, recordUndo = false) }
+                            table?.let { viewModel.saveTable(it, recordUndo = false) }
+                            image?.let { viewModel.saveImage(it, recordUndo = false) }
                         }
 
                         override fun onTryFollowPdfLink(pageId: String, pageX: Float, pageY: Float): Boolean {
@@ -987,8 +1104,8 @@ internal fun EditorPrimaryCanvasPane(
                         }
 
                         override fun onAnnotationCreated(quote: QuoteMarkupItem) = viewModel.saveQuote(quote)
-                        override fun onDeleteShape(shapeId: String) = viewModel.deleteShape(shapeId)
-                        override fun onDeleteQuote(quoteId: String) = viewModel.deleteQuote(quoteId)
+                        override fun onDeleteShape(shapeId: String) = viewModel.deleteShape(shapeId, recordUndo = false)
+                        override fun onDeleteQuote(quoteId: String) = viewModel.deleteQuote(quoteId, recordUndo = false)
 
                         override fun onRegionSnipped(pageId: String, pageRect: Rect2D, croppedBitmap: Bitmap?, isCircleToAsk: Boolean) {
                             viewModel.onRegionSnipped(pageId, pageRect, croppedBitmap, isCircleToAsk)
@@ -1470,8 +1587,13 @@ internal fun BoxScope.EditorFloatingOverlaysLayer(
                 onToggleScribbleToErase = viewModel::toggleScribbleToErase,
                 onClearCurrentPage = {
                     val pageId = viewModel.uiState.value.currentPage?.id ?: return@ToolPopoverCallbacks
-                    ui.canvasRef?.clearPageStrokes(pageId)
-                    viewModel.clearPageRichElements(pageId)
+                    val canvas = ui.canvasRef
+                    if (canvas != null) {
+                        canvas.clearPageAllContent(pageId)
+                        viewModel.showStatusMessage("Cleared current page")
+                    } else {
+                        viewModel.clearPageRichElements(pageId)
+                    }
                 },
                 onSetLassoMode = viewModel::setLassoMode,
                 onToggleLassoIncludeShapes = viewModel::toggleLassoIncludeShapes,

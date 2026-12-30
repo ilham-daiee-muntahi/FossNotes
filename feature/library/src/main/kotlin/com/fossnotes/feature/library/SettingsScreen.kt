@@ -437,7 +437,7 @@ private fun AppearanceSettingsCard(
         title = "Appearance",
         subtitle = "Theme, canvas & PDF dark inversion, and language",
     ) {
-        DisplayThemeSwatchGallery(
+        DisplayThemeDropdownRow(
             selected = settings.displayTheme,
             onSelect = viewModel::setDisplayTheme,
         )
@@ -490,145 +490,173 @@ private fun AppearanceSettingsCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DisplayThemeSwatchGallery(
+private fun DisplayThemeDropdownRow(
     selected: AppDisplayTheme,
     onSelect: (AppDisplayTheme) -> Unit,
 ) {
     val colors = NoteinTheme.colors
     val systemDark = isSystemInDarkTheme()
+    var expanded by remember { mutableStateOf(false) }
+    val selectedPreview = remember(selected, systemDark) { themeColorsFor(selected, systemDark = systemDark) }
     val classics = remember { listOf(AppDisplayTheme.SYSTEM, AppDisplayTheme.DARK, AppDisplayTheme.LIGHT) }
-    val darkVsCode = remember {
-        AppDisplayTheme.entries.filter { it.isDarkOnly && it != AppDisplayTheme.DARK }
-    }
-    val lightVsCode = remember {
-        AppDisplayTheme.entries.filter { it.isLightOnly && it != AppDisplayTheme.LIGHT }
-    }
+    val darkVsCode = remember { AppDisplayTheme.entries.filter { it.isDarkOnly && it != AppDisplayTheme.DARK } }
+    val lightVsCode = remember { AppDisplayTheme.entries.filter { it.isLightOnly && it != AppDisplayTheme.LIGHT } }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(tr("Display Theme"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
-
-        ThemeGroupSection(
-            label = "Classic",
-            themes = classics,
-            selected = selected,
-            systemDark = systemDark,
-            onSelect = onSelect,
-        )
-        ThemeGroupSection(
-            label = "VS Code Dark Themes",
-            themes = darkVsCode,
-            selected = selected,
-            systemDark = systemDark,
-            onSelect = onSelect,
-        )
-        ThemeGroupSection(
-            label = "VS Code Light Themes",
-            themes = lightVsCode,
-            selected = selected,
-            systemDark = systemDark,
-            onSelect = onSelect,
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ThemeGroupSection(
-    label: String,
-    themes: List<AppDisplayTheme>,
-    selected: AppDisplayTheme,
-    systemDark: Boolean,
-    onSelect: (AppDisplayTheme) -> Unit,
-) {
-    val colors = NoteinTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = tr(label),
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.textSecondary,
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            themes.forEach { theme ->
-                ThemeSwatchCard(
-                    theme = theme,
-                    isSelected = theme == selected,
-                    systemDark = systemDark,
-                    onClick = { onSelect(theme) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ThemeSwatchCard(
-    theme: AppDisplayTheme,
-    isSelected: Boolean,
-    systemDark: Boolean,
-    onClick: () -> Unit,
-) {
-    val uiColors = NoteinTheme.colors
-    val preview = remember(theme, systemDark) { themeColorsFor(theme, systemDark = systemDark) }
-    val borderColor = if (isSelected) uiColors.accentBlue else preview.pillBorder
-    Surface(
-        modifier = Modifier
-            .width(124.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(10.dp),
-        color = preview.canvasBg,
-        border = BorderStroke(if (isSelected) 2.dp else 1.dp, borderColor),
-    ) {
-        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+        Text(tr("Display Theme"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { expanded = true },
+                shape = RoundedCornerShape(12.dp),
+                color = colors.canvasBg,
+                border = BorderStroke(1.dp, if (expanded) colors.accentBlue else colors.pillBorder),
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(preview.accentBlue))
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(preview.surfaceCard).border(0.75.dp, preview.pillBorder, CircleShape))
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(preview.favoriteRed))
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(preview.diamondGold))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ThemePreviewDots(palette = selectedPreview)
+                    Text(
+                        text = tr(selected.displayName),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = tr("Choose Theme"),
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
-                if (isSelected) {
-                    Box(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(uiColors.accentBlue),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Check,
-                            contentDescription = "Selected",
-                            tint = if (uiColors.isDark) Color(0xFF14151A) else Color.White,
-                            modifier = Modifier.size(11.dp),
+            }
+
+            if (expanded) {
+                DropdownMenu(
+                    expanded = true,
+                    onDismissRequest = { expanded = false },
+                    containerColor = colors.surfacePopover,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.width(264.dp),
+                ) {
+                    ThemeDropdownGroupHeader("Classic")
+                    classics.forEach { theme ->
+                        ThemeDropdownItem(
+                            theme = theme,
+                            isSelected = theme == selected,
+                            systemDark = systemDark,
+                            onSelect = {
+                                expanded = false
+                                onSelect(theme)
+                            },
+                        )
+                    }
+                    HorizontalDivider(color = colors.popoverDivider, modifier = Modifier.padding(vertical = 4.dp))
+                    ThemeDropdownGroupHeader("VS Code Dark Themes")
+                    darkVsCode.forEach { theme ->
+                        ThemeDropdownItem(
+                            theme = theme,
+                            isSelected = theme == selected,
+                            systemDark = systemDark,
+                            onSelect = {
+                                expanded = false
+                                onSelect(theme)
+                            },
+                        )
+                    }
+                    HorizontalDivider(color = colors.popoverDivider, modifier = Modifier.padding(vertical = 4.dp))
+                    ThemeDropdownGroupHeader("VS Code Light Themes")
+                    lightVsCode.forEach { theme ->
+                        ThemeDropdownItem(
+                            theme = theme,
+                            isSelected = theme == selected,
+                            systemDark = systemDark,
+                            onSelect = {
+                                expanded = false
+                                onSelect(theme)
+                            },
                         )
                     }
                 }
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(preview.surfaceBar),
-            )
-            Text(
-                text = tr(theme.displayName),
-                fontSize = 11.5.sp,
-                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                color = preview.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
+    }
+}
+
+@Composable
+private fun ThemeDropdownGroupHeader(title: String) {
+    val colors = NoteinTheme.colors
+    Text(
+        text = tr(title),
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = colors.textMuted,
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+    )
+}
+
+@Composable
+private fun ThemeDropdownItem(
+    theme: AppDisplayTheme,
+    isSelected: Boolean,
+    systemDark: Boolean,
+    onSelect: () -> Unit,
+) {
+    val uiColors = NoteinTheme.colors
+    val preview = remember(theme, systemDark) { themeColorsFor(theme, systemDark = systemDark) }
+    DropdownMenuItem(
+        text = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                ThemePreviewDots(palette = preview)
+                Text(
+                    text = tr(theme.displayName),
+                    fontSize = 13.5.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isSelected) uiColors.accentBlue else uiColors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = "Selected",
+                        tint = uiColors.accentBlue,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        },
+        onClick = onSelect,
+    )
+}
+
+@Composable
+private fun ThemePreviewDots(palette: com.fossnotes.core.designsystem.NoteinColors) {
+    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .size(11.dp)
+                .clip(CircleShape)
+                .background(palette.canvasBg)
+                .border(0.75.dp, palette.pillBorder, CircleShape),
+        )
+        Box(Modifier.size(10.dp).clip(CircleShape).background(palette.accentBlue))
+        Box(Modifier.size(10.dp).clip(CircleShape).background(palette.favoriteRed))
     }
 }
 

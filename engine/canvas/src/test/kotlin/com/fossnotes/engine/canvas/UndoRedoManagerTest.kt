@@ -133,4 +133,184 @@ class UndoRedoManagerTest {
         assertThat(r2?.upsertedShapes?.map { it.id }).containsExactly("sh_1")
         assertThat(rich["p1"]?.shapes?.map { it.id }).containsExactly("sh_1")
     }
+
+    @Test
+    fun replaceRichElements_undoesAndRedoesAllRichKindsAndAttachments() {
+        val manager = UndoRedoManager()
+        val strokes = mutableMapOf<String, MutableList<RawStrokeData>>()
+        val rich = mutableMapOf<String, com.fossnotes.core.model.PageRichElements>()
+
+        val image = com.fossnotes.core.model.ImageItem(
+            id = "img_1",
+            pageId = "p1",
+            layerId = "l1",
+            filePath = "/data/images/photo.png",
+            x = 40f,
+            y = 60f,
+        )
+        val sticker = com.fossnotes.core.model.ImageItem(
+            id = "stk_1",
+            pageId = "p1",
+            layerId = "l1",
+            x = 120f,
+            y = 140f,
+            isSticker = true,
+            stickerEmoji = "⭐",
+        )
+        val attachment = com.fossnotes.core.model.TextBoxItem(
+            id = "att_1",
+            pageId = "p1",
+            layerId = "l1",
+            text = "lecture.pdf",
+            x = 80f,
+            y = 90f,
+            attachmentFilePath = "/data/attachments/lecture.pdf",
+            attachmentMimeType = "application/pdf",
+        )
+        val table = com.fossnotes.core.model.TableItem(
+            id = "tbl_1",
+            pageId = "p1",
+            layerId = "l1",
+            x = 100f,
+            y = 200f,
+            rows = 2,
+            cols = 2,
+            cells = listOf(listOf("A", "B"), listOf("C", "D")),
+        )
+        val quote = com.fossnotes.core.model.QuoteMarkupItem(
+            id = "q_1",
+            pageId = "p1",
+            kind = com.fossnotes.core.model.QuoteMarkupKind.HIGHLIGHT,
+            colorArgb = 0x55FFEB3B,
+            rects = listOf(com.fossnotes.core.model.Rect2D(0f, 0f, 100f, 20f)),
+            quotedText = "Important",
+        )
+        val link = com.fossnotes.core.model.DualLinkItem(
+            id = "dl_1",
+            sourceNoteId = "n0",
+            sourcePageId = "p0",
+            sourceRect = com.fossnotes.core.model.Rect2D(0f, 0f, 50f, 50f),
+            targetNoteId = "n1",
+            targetPageId = "p1",
+            targetX = 120f,
+            targetY = 140f,
+            label = "Snip Link",
+        )
+
+        val empty = com.fossnotes.core.model.PageRichElements()
+        val populated = com.fossnotes.core.model.PageRichElements(
+            textBoxes = listOf(attachment),
+            images = listOf(image, sticker),
+            tables = listOf(table),
+            quotes = listOf(quote),
+            dualLinks = listOf(link),
+        )
+
+        // Simulate ViewModel-applied insertion followed by canvas deletion
+        rich["p1"] = populated
+        manager.recordAlreadyApplied(
+            CanvasCommand.ReplaceRichElements(
+                beforeByPage = mapOf("p1" to empty),
+                afterByPage = mapOf("p1" to populated),
+            ),
+        )
+        assertThat(manager.canUndo).isTrue()
+
+        val undoDelta = manager.undo(strokes, rich)
+        assertThat(undoDelta?.richUpdatedByPage?.get("p1")).isEqualTo(empty)
+        assertThat(rich["p1"]).isEqualTo(empty)
+        assertThat(manager.canUndo).isFalse()
+        assertThat(manager.canRedo).isTrue()
+
+        val redoDelta = manager.redo(strokes, rich)
+        assertThat(redoDelta?.richUpdatedByPage?.get("p1")).isEqualTo(populated)
+        assertThat(rich["p1"]).isEqualTo(populated)
+        assertThat(rich["p1"]?.images?.map { it.id }).containsExactly("img_1", "stk_1").inOrder()
+        assertThat(rich["p1"]?.textBoxes?.single()?.attachmentFilePath).isEqualTo("/data/attachments/lecture.pdf")
+        assertThat(rich["p1"]?.tables?.single()?.cells).containsExactly(listOf("A", "B"), listOf("C", "D")).inOrder()
+        assertThat(rich["p1"]?.quotes?.single()?.id).isEqualTo("q_1")
+        assertThat(rich["p1"]?.dualLinks?.single()?.id).isEqualTo("dl_1")
+    }
+
+    @Test
+    fun compositeCommand_clearPageAndMixedDelete_undoAndRedoAtomically() {
+        val manager = UndoRedoManager()
+        val stroke = makeStroke("s_1")
+        val image = com.fossnotes.core.model.ImageItem(id = "img_1", pageId = "p1", layerId = "l1", filePath = "/tmp/a.png", x = 10f, y = 20f)
+        val textBox = com.fossnotes.core.model.TextBoxItem(id = "tb_1", pageId = "p1", layerId = "l1", text = "Hello", x = 30f, y = 40f)
+        val initialRich = com.fossnotes.core.model.PageRichElements(textBoxes = listOf(textBox), images = listOf(image))
+        val emptyRich = com.fossnotes.core.model.PageRichElements()
+
+        val strokes = mutableMapOf("p1" to mutableListOf(stroke))
+        val rich = mutableMapOf("p1" to initialRich)
+
+        val clearCmd = CanvasCommand.CompositeCommand(
+            listOf(
+                CanvasCommand.DeleteStrokes(listOf(stroke)),
+                CanvasCommand.ReplaceRichElements(
+                    beforeByPage = mapOf("p1" to initialRich),
+                    afterByPage = mapOf("p1" to emptyRich),
+                ),
+            ),
+        )
+        val execDelta = manager.execute(clearCmd, strokes, rich)
+        assertThat(execDelta.deletedIds).containsExactly("s_1")
+        assertThat(execDelta.richUpdatedByPage["p1"]).isEqualTo(emptyRich)
+        assertThat(strokes["p1"]).isEmpty()
+        assertThat(rich["p1"]).isEqualTo(emptyRich)
+
+        val undoDelta = manager.undo(strokes, rich)
+        assertThat(undoDelta?.upserted?.map { it.id }).containsExactly("s_1")
+        assertThat(undoDelta?.richUpdatedByPage?.get("p1")).isEqualTo(initialRich)
+        assertThat(strokes["p1"]?.map { it.id }).containsExactly("s_1")
+        assertThat(rich["p1"]).isEqualTo(initialRich)
+
+        val redoDelta = manager.redo(strokes, rich)
+        assertThat(redoDelta?.deletedIds).containsExactly("s_1")
+        assertThat(redoDelta?.richUpdatedByPage?.get("p1")).isEqualTo(emptyRich)
+        assertThat(strokes["p1"]).isEmpty()
+        assertThat(rich["p1"]).isEqualTo(emptyRich)
+    }
+
+    @Test
+    fun recordAlreadyApplied_coalescesRapidTextBoxEditsWithinWindow() {
+        val manager = UndoRedoManager()
+        val strokes = mutableMapOf<String, MutableList<RawStrokeData>>()
+        val rich = mutableMapOf<String, com.fossnotes.core.model.PageRichElements>()
+
+        val v0 = com.fossnotes.core.model.PageRichElements(
+            textBoxes = listOf(com.fossnotes.core.model.TextBoxItem(id = "tb_1", pageId = "p1", layerId = "l1", text = "", x = 10f, y = 20f)),
+        )
+        val v1 = v0.copy(textBoxes = listOf(v0.textBoxes.single().copy(text = "H")))
+        val v2 = v0.copy(textBoxes = listOf(v0.textBoxes.single().copy(text = "He")))
+        val v3 = v0.copy(textBoxes = listOf(v0.textBoxes.single().copy(text = "Hello")))
+        val v4 = v0.copy(textBoxes = listOf(v0.textBoxes.single().copy(text = "Hello!")))
+
+        rich["p1"] = v4
+        manager.recordAlreadyApplied(
+            CanvasCommand.ReplaceRichElements(mapOf("p1" to v0), mapOf("p1" to v1), coalesceKey = "tb_tb_1", recordedAtMs = 1_000L),
+        )
+        manager.recordAlreadyApplied(
+            CanvasCommand.ReplaceRichElements(mapOf("p1" to v1), mapOf("p1" to v2), coalesceKey = "tb_tb_1", recordedAtMs = 1_400L),
+        )
+        manager.recordAlreadyApplied(
+            CanvasCommand.ReplaceRichElements(mapOf("p1" to v2), mapOf("p1" to v3), coalesceKey = "tb_tb_1", recordedAtMs = 2_000L),
+        )
+        // Beyond the 1500 ms window from previous edit (2000 -> 4000) => separate undo step
+        manager.recordAlreadyApplied(
+            CanvasCommand.ReplaceRichElements(mapOf("p1" to v3), mapOf("p1" to v4), coalesceKey = "tb_tb_1", recordedAtMs = 4_000L),
+        )
+
+        manager.undo(strokes, rich)
+        assertThat(rich["p1"]?.textBoxes?.single()?.text).isEqualTo("Hello")
+
+        manager.undo(strokes, rich)
+        assertThat(rich["p1"]?.textBoxes?.single()?.text).isEqualTo("")
+        assertThat(manager.canUndo).isFalse()
+
+        manager.redo(strokes, rich)
+        assertThat(rich["p1"]?.textBoxes?.single()?.text).isEqualTo("Hello")
+        manager.redo(strokes, rich)
+        assertThat(rich["p1"]?.textBoxes?.single()?.text).isEqualTo("Hello!")
+    }
 }

@@ -58,6 +58,26 @@ sealed class CanvasCommand {
     data class AddShape(val shape: ShapeItem) : CanvasCommand() {
         override val affectedPageIds: Set<String> = setOf(shape.pageId)
     }
+
+    data class ReplaceRichElements(
+        val beforeByPage: Map<String, PageRichElements>,
+        val afterByPage: Map<String, PageRichElements>,
+        val coalesceKey: String? = null,
+        val recordedAtMs: Long = System.currentTimeMillis(),
+    ) : CanvasCommand() {
+        override val affectedPageIds: Set<String> = LinkedHashSet<String>().apply {
+            addAll(beforeByPage.keys)
+            addAll(afterByPage.keys)
+        }
+    }
+
+    data class CompositeCommand(
+        val commands: List<CanvasCommand>,
+    ) : CanvasCommand() {
+        override val affectedPageIds: Set<String> = LinkedHashSet<String>().apply {
+            for (cmd in commands) addAll(cmd.affectedPageIds)
+        }
+    }
 }
 
 data class MutationDelta(
@@ -66,11 +86,13 @@ data class MutationDelta(
     val deletedIds: List<String>,
     val upsertedShapes: List<ShapeItem> = emptyList(),
     val deletedShapeIds: List<String> = emptyList(),
+    val richUpdatedByPage: Map<String, PageRichElements> = emptyMap(),
 )
 
 /**
  * Pure Kotlin transactional command stack supporting lossless undo/redo across
- * ink additions, deletions, non-destructive mask erasing, transforms, recolors, z-order, and vector shapes.
+ * ink additions, deletions, non-destructive mask erasing, transforms, recolors, z-order,
+ * vector shapes, and all page rich elements (images, stickers, text boxes, tables, quotes, dual links).
  */
 class UndoRedoManager(
     private val maxDepth: Int = 100,
@@ -92,12 +114,51 @@ class UndoRedoManager(
         richByPage: MutableMap<String, PageRichElements>? = null,
     ): MutationDelta {
         val delta = applyForward(command, strokesByPage, richByPage)
+        pushCommand(command)
+        return delta
+    }
+
+    /**
+     * Records a command that has already been applied to backing stores (for example,
+     * ViewModel-initiated rich element insertions, deletions, or inline text edits).
+     * Consecutive [CanvasCommand.ReplaceRichElements] with the same non-null [coalesceKey]
+     * within [COALESCE_WINDOW_MS] merge into a single undo entry.
+     */
+    fun recordAlreadyApplied(command: CanvasCommand) {
+        if (command is CanvasCommand.ReplaceRichElements && command.coalesceKey != null) {
+            val top = undoStack.lastOrNull()
+            if (
+                top is CanvasCommand.ReplaceRichElements &&
+                top.coalesceKey == command.coalesceKey &&
+                (command.recordedAtMs - top.recordedAtMs) in 0L..COALESCE_WINDOW_MS
+            ) {
+                val mergedBefore = LinkedHashMap<String, PageRichElements>(top.beforeByPage)
+                for ((pid, snap) in command.beforeByPage) {
+                    if (pid !in mergedBefore) mergedBefore[pid] = snap
+                }
+                val mergedAfter = LinkedHashMap<String, PageRichElements>(top.afterByPage)
+                mergedAfter.putAll(command.afterByPage)
+                undoStack.removeLast()
+                undoStack.addLast(
+                    top.copy(
+                        beforeByPage = mergedBefore,
+                        afterByPage = mergedAfter,
+                        recordedAtMs = command.recordedAtMs,
+                    ),
+                )
+                redoStack.clear()
+                return
+            }
+        }
+        pushCommand(command)
+    }
+
+    private fun pushCommand(command: CanvasCommand) {
         undoStack.addLast(command)
         while (undoStack.size > maxDepth) {
             undoStack.removeFirst()
         }
         redoStack.clear()
-        return delta
     }
 
     fun undo(
@@ -182,6 +243,23 @@ class UndoRedoManager(
                 upsertedShapes = listOf(command.shape),
             )
         }
+        is CanvasCommand.ReplaceRichElements -> {
+            val updatedRich = LinkedHashMap<String, PageRichElements>(command.afterByPage.size)
+            for ((pid, snap) in command.afterByPage) {
+                richStore?.set(pid, snap)
+                updatedRich[pid] = snap
+            }
+            MutationDelta(
+                affectedPageIds = command.affectedPageIds,
+                upserted = emptyList(),
+                deletedIds = emptyList(),
+                richUpdatedByPage = updatedRich,
+            )
+        }
+        is CanvasCommand.CompositeCommand -> {
+            val deltas = command.commands.map { applyForward(it, store, richStore) }
+            mergeDeltas(deltas)
+        }
     }
 
     private fun applyBackward(
@@ -251,6 +329,65 @@ class UndoRedoManager(
                 deletedShapeIds = listOf(command.shape.id),
             )
         }
+        is CanvasCommand.ReplaceRichElements -> {
+            val updatedRich = LinkedHashMap<String, PageRichElements>(command.beforeByPage.size)
+            for ((pid, snap) in command.beforeByPage) {
+                richStore?.set(pid, snap)
+                updatedRich[pid] = snap
+            }
+            MutationDelta(
+                affectedPageIds = command.affectedPageIds,
+                upserted = emptyList(),
+                deletedIds = emptyList(),
+                richUpdatedByPage = updatedRich,
+            )
+        }
+        is CanvasCommand.CompositeCommand -> {
+            val deltas = ArrayList<MutationDelta>(command.commands.size)
+            for (i in command.commands.lastIndex downTo 0) {
+                deltas.add(applyBackward(command.commands[i], store, richStore))
+            }
+            mergeDeltas(deltas)
+        }
+    }
+
+    private fun mergeDeltas(deltas: List<MutationDelta>): MutationDelta {
+        if (deltas.isEmpty()) return MutationDelta(emptySet(), emptyList(), emptyList())
+        if (deltas.size == 1) return deltas.first()
+        val affectedPages = LinkedHashSet<String>()
+        val upsertedById = LinkedHashMap<String, RawStrokeData>()
+        val deletedIds = LinkedHashSet<String>()
+        val upsertedShapesById = LinkedHashMap<String, ShapeItem>()
+        val deletedShapeIds = LinkedHashSet<String>()
+        val richByPage = LinkedHashMap<String, PageRichElements>()
+        for (d in deltas) {
+            affectedPages.addAll(d.affectedPageIds)
+            for (s in d.upserted) {
+                deletedIds.remove(s.id)
+                upsertedById[s.id] = s
+            }
+            for (id in d.deletedIds) {
+                upsertedById.remove(id)
+                deletedIds.add(id)
+            }
+            for (sh in d.upsertedShapes) {
+                deletedShapeIds.remove(sh.id)
+                upsertedShapesById[sh.id] = sh
+            }
+            for (shId in d.deletedShapeIds) {
+                upsertedShapesById.remove(shId)
+                deletedShapeIds.add(shId)
+            }
+            richByPage.putAll(d.richUpdatedByPage)
+        }
+        return MutationDelta(
+            affectedPageIds = affectedPages,
+            upserted = upsertedById.values.toList(),
+            deletedIds = deletedIds.toList(),
+            upsertedShapes = upsertedShapesById.values.toList(),
+            deletedShapeIds = deletedShapeIds.toList(),
+            richUpdatedByPage = richByPage,
+        )
     }
 
     private fun mutatePage(
@@ -270,5 +407,9 @@ class UndoRedoManager(
             }
         }
         return updated
+    }
+
+    companion object {
+        const val COALESCE_WINDOW_MS: Long = 1500L
     }
 }

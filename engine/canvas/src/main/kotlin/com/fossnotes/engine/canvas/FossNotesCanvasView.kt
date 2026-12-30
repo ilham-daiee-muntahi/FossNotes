@@ -131,6 +131,7 @@ class FossNotesCanvasView(
             textBoxIds: Set<String>,
             imageIds: Set<String>,
         ) {}
+        fun onPageRichElementsReplaced(pageId: String, rich: PageRichElements) {}
         fun onRichElementCreatedFromPaste(
             pageId: String,
             textBox: TextBoxItem? = null,
@@ -248,6 +249,7 @@ class FossNotesCanvasView(
     private var richDragStartAngle: Float = 0f
     private var activeRotationBadgeDeg: Int? = null
     private var richDragMoved: Boolean = false
+    private var richDragBeforeSnapshot: PageRichElements? = null
 
     // Physical Ruler & Protractor state
     private var ruler = RulerState(visible = false)
@@ -997,6 +999,51 @@ class FossNotesCanvasView(
         }
     }
 
+    /** Records a rich-element mutation performed outside the canvas (e.g., ViewModel inserts/edits/deletes). */
+    fun recordExternalRichMutation(
+        pageId: String,
+        before: PageRichElements,
+        after: PageRichElements,
+        coalesceKey: String? = null,
+    ) {
+        if (before == after) return
+        undoRedo.recordAlreadyApplied(
+            CanvasCommand.ReplaceRichElements(
+                beforeByPage = mapOf(pageId to before),
+                afterByPage = mapOf(pageId to after),
+                coalesceKey = coalesceKey,
+            ),
+        )
+        callbacks?.onHistoryStateChanged(undoRedo.canUndo, undoRedo.canRedo)
+    }
+
+    /** Atomically clears all strokes and rich elements on a page as a single undoable command. */
+    fun clearPageAllContent(pageId: String) {
+        val existingStrokes = strokesByPage[pageId]?.toList().orEmpty()
+        val existingRich = richByPage[pageId] ?: PageRichElements()
+        val hasRich = existingRich != PageRichElements()
+        val cmds = ArrayList<CanvasCommand>(2)
+        if (existingStrokes.isNotEmpty()) {
+            cmds.add(CanvasCommand.DeleteStrokes(existingStrokes))
+        }
+        if (hasRich) {
+            cmds.add(
+                CanvasCommand.ReplaceRichElements(
+                    beforeByPage = mapOf(pageId to existingRich),
+                    afterByPage = mapOf(pageId to PageRichElements()),
+                ),
+            )
+        }
+        if (cmds.isEmpty()) {
+            pageCache.invalidatePage(pageId)
+            dryView.invalidate()
+            return
+        }
+        val command = if (cmds.size == 1) cmds.first() else CanvasCommand.CompositeCommand(cmds)
+        val delta = undoRedo.execute(command, strokesByPage, richByPage)
+        handleMutationDelta(delta)
+    }
+
     fun jumpToPage(pageIndex: Int) {
         if (pageIndex !in pages.indices) {
             pendingJumpPageIndex = pageIndex
@@ -1048,11 +1095,11 @@ class FossNotesCanvasView(
         val pageId = selectedPageId ?: return
         if (totalSelectedCount() == 0) return
 
+        val cmds = ArrayList<CanvasCommand>(2)
         if (selectedIds.isNotEmpty()) {
             val targets = strokesByPage[pageId]?.filter { it.id in selectedIds }.orEmpty()
             if (targets.isNotEmpty()) {
-                val delta = undoRedo.execute(CanvasCommand.DeleteStrokes(targets), strokesByPage)
-                handleMutationDelta(delta)
+                cmds.add(CanvasCommand.DeleteStrokes(targets))
             }
         }
         val rich = richByPage[pageId]
@@ -1060,14 +1107,24 @@ class FossNotesCanvasView(
         val tbIds = selectedTextBoxIds.toSet()
         val imgIds = selectedImageIds.toSet()
         if (rich != null && (sIds.isNotEmpty() || tbIds.isNotEmpty() || imgIds.isNotEmpty())) {
-            richByPage[pageId] = rich.copy(
+            val afterRich = rich.copy(
                 shapes = rich.shapes.filter { it.id !in sIds },
                 textBoxes = rich.textBoxes.filter { it.id !in tbIds },
                 images = rich.images.filter { it.id !in imgIds },
             )
-            pageCache.invalidatePage(pageId)
-            dryView.invalidate()
-            callbacks?.onRichElementsBatchDeleted(pageId, sIds, tbIds, imgIds)
+            if (afterRich != rich) {
+                cmds.add(
+                    CanvasCommand.ReplaceRichElements(
+                        beforeByPage = mapOf(pageId to rich),
+                        afterByPage = mapOf(pageId to afterRich),
+                    ),
+                )
+            }
+        }
+        if (cmds.isNotEmpty()) {
+            val command = if (cmds.size == 1) cmds.first() else CanvasCommand.CompositeCommand(cmds)
+            val delta = undoRedo.execute(command, strokesByPage, richByPage)
+            handleMutationDelta(delta)
         }
         clearSelection()
     }
@@ -1142,6 +1199,7 @@ class FossNotesCanvasView(
             assigned["${ref.kind}:${ref.id}"] = z
         }
 
+        val cmds = ArrayList<CanvasCommand>(2)
         if (selStrokes.isNotEmpty()) {
             val before = LinkedHashMap<String, Long>(selStrokes.size)
             val after = LinkedHashMap<String, Long>(selStrokes.size)
@@ -1149,30 +1207,36 @@ class FossNotesCanvasView(
                 before[s.id] = s.zOrder
                 after[s.id] = assigned["0:${s.id}"] ?: s.effectiveZOrder()
             }
-            val delta = undoRedo.execute(CanvasCommand.ReorderStrokesZOrder(pageId, before, after), strokesByPage)
-            handleMutationDelta(delta)
+            cmds.add(CanvasCommand.ReorderStrokesZOrder(pageId, before, after))
         }
 
         if (rich != null && (selShapes.isNotEmpty() || selTextBoxes.isNotEmpty() || selImages.isNotEmpty())) {
-            val updatedShapes = ArrayList<ShapeItem>()
             val newShapes = rich.shapes.map { sh ->
                 val nz = assigned["1:${sh.id}"]
-                if (nz != null) sh.copy(zOrder = nz).also { updatedShapes.add(it) } else sh
+                if (nz != null) sh.copy(zOrder = nz) else sh
             }
-            val updatedTextBoxes = ArrayList<TextBoxItem>()
             val newTextBoxes = rich.textBoxes.map { tb ->
                 val nz = assigned["2:${tb.id}"]
-                if (nz != null) tb.copy(zOrder = nz).also { updatedTextBoxes.add(it) } else tb
+                if (nz != null) tb.copy(zOrder = nz) else tb
             }
-            val updatedImages = ArrayList<ImageItem>()
             val newImages = rich.images.map { img ->
                 val nz = assigned["3:${img.id}"]
-                if (nz != null) img.copy(zOrder = nz).also { updatedImages.add(it) } else img
+                if (nz != null) img.copy(zOrder = nz) else img
             }
-            richByPage[pageId] = rich.copy(shapes = newShapes, textBoxes = newTextBoxes, images = newImages)
-            pageCache.invalidatePage(pageId)
-            dryView.invalidate()
-            callbacks?.onRichElementsBatchUpdated(pageId, updatedShapes, updatedTextBoxes, updatedImages)
+            val afterRich = rich.copy(shapes = newShapes, textBoxes = newTextBoxes, images = newImages)
+            if (afterRich != rich) {
+                cmds.add(
+                    CanvasCommand.ReplaceRichElements(
+                        beforeByPage = mapOf(pageId to rich),
+                        afterByPage = mapOf(pageId to afterRich),
+                    ),
+                )
+            }
+        }
+        if (cmds.isNotEmpty()) {
+            val command = if (cmds.size == 1) cmds.first() else CanvasCommand.CompositeCommand(cmds)
+            val delta = undoRedo.execute(command, strokesByPage, richByPage)
+            handleMutationDelta(delta)
         }
     }
 
@@ -1181,39 +1245,38 @@ class FossNotesCanvasView(
         val (minZ, maxZ) = computePageZOrderBounds(pageId)
         var targetZ = if (toFront) max(System.currentTimeMillis(), maxZ + 1L) else (minZ - 1L)
         if (targetZ == 0L) targetZ = if (toFront) 1L else -1L
-        when (kind) {
+        val afterRich = when (kind) {
             SelectedRichKind.IMAGE -> {
                 val img = rich.images.firstOrNull { it.id == elementId } ?: return
                 val updated = img.copy(zOrder = targetZ)
-                richByPage[pageId] = rich.copy(images = rich.images.map { if (it.id == elementId) updated else it })
-                pageCache.invalidatePage(pageId)
-                dryView.invalidate()
-                callbacks?.onImageUpdated(updated)
+                rich.copy(images = rich.images.map { if (it.id == elementId) updated else it })
             }
             SelectedRichKind.SHAPE -> {
                 val sh = rich.shapes.firstOrNull { it.id == elementId } ?: return
                 val updated = sh.copy(zOrder = targetZ)
-                richByPage[pageId] = rich.copy(shapes = rich.shapes.map { if (it.id == elementId) updated else it })
-                pageCache.invalidatePage(pageId)
-                dryView.invalidate()
-                callbacks?.onShapeUpdated(updated)
+                rich.copy(shapes = rich.shapes.map { if (it.id == elementId) updated else it })
             }
             SelectedRichKind.TEXT_BOX -> {
                 val tb = rich.textBoxes.firstOrNull { it.id == elementId } ?: return
                 val updated = tb.copy(zOrder = targetZ)
-                richByPage[pageId] = rich.copy(textBoxes = rich.textBoxes.map { if (it.id == elementId) updated else it })
-                pageCache.invalidatePage(pageId)
-                dryView.invalidate()
-                callbacks?.onTextBoxUpdated(updated)
+                rich.copy(textBoxes = rich.textBoxes.map { if (it.id == elementId) updated else it })
             }
             SelectedRichKind.TABLE -> {
                 val tbl = rich.tables.firstOrNull { it.id == elementId } ?: return
                 val updated = tbl.copy(zOrder = targetZ)
-                richByPage[pageId] = rich.copy(tables = rich.tables.map { if (it.id == elementId) updated else it })
-                pageCache.invalidatePage(pageId)
-                dryView.invalidate()
-                callbacks?.onTableUpdated(updated)
+                rich.copy(tables = rich.tables.map { if (it.id == elementId) updated else it })
             }
+        }
+        if (afterRich != rich) {
+            val delta = undoRedo.execute(
+                CanvasCommand.ReplaceRichElements(
+                    beforeByPage = mapOf(pageId to rich),
+                    afterByPage = mapOf(pageId to afterRich),
+                ),
+                strokesByPage,
+                richByPage,
+            )
+            handleMutationDelta(delta)
         }
     }
 
@@ -1242,6 +1305,7 @@ class FossNotesCanvasView(
         if (totalSelectedCount() == 0) return
         val page = pages.firstOrNull { it.id == pageId }
         val onDark = page != null && inversionPolicyForPage(page).isDarkBackground
+        val cmds = ArrayList<CanvasCommand>(2)
 
         if (selectedIds.isNotEmpty()) {
             val before = LinkedHashMap<String, Int>()
@@ -1261,17 +1325,12 @@ class FossNotesCanvasView(
                 }
             }
             if (before.isNotEmpty()) {
-                val delta = undoRedo.execute(
-                    CanvasCommand.RecolorStrokes(pageId, before, after, beforeBehavior, afterBehavior),
-                    strokesByPage,
-                )
-                handleMutationDelta(delta)
+                cmds.add(CanvasCommand.RecolorStrokes(pageId, before, after, beforeBehavior, afterBehavior))
             }
         }
 
         val rich = richByPage[pageId]
         if (rich != null && (selectedShapeIds.isNotEmpty() || selectedTextBoxIds.isNotEmpty())) {
-            val updatedShapes = ArrayList<ShapeItem>()
             val newShapesList = rich.shapes.map { sh ->
                 if (sh.id in selectedShapeIds) {
                     val fillAlpha = (sh.fillColorArgb ushr 24) and 0xFF
@@ -1280,25 +1339,32 @@ class FossNotesCanvasView(
                         strokeColorArgb = colorArgb,
                         fillColorArgb = nextFill,
                         drawnOnDark = onDark,
-                    ).also { updatedShapes.add(it) }
+                    )
                 } else {
                     sh
                 }
             }
-            val updatedTextBoxes = ArrayList<TextBoxItem>()
             val newTextBoxList = rich.textBoxes.map { tb ->
                 if (tb.id in selectedTextBoxIds) {
-                    tb.copy(textColorArgb = colorArgb, drawnOnDark = onDark).also { updatedTextBoxes.add(it) }
+                    tb.copy(textColorArgb = colorArgb, drawnOnDark = onDark)
                 } else {
                     tb
                 }
             }
-            if (updatedShapes.isNotEmpty() || updatedTextBoxes.isNotEmpty()) {
-                richByPage[pageId] = rich.copy(shapes = newShapesList, textBoxes = newTextBoxList)
-                pageCache.invalidatePage(pageId)
-                dryView.invalidate()
-                callbacks?.onRichElementsBatchUpdated(pageId, updatedShapes, updatedTextBoxes, emptyList())
+            val afterRich = rich.copy(shapes = newShapesList, textBoxes = newTextBoxList)
+            if (afterRich != rich) {
+                cmds.add(
+                    CanvasCommand.ReplaceRichElements(
+                        beforeByPage = mapOf(pageId to rich),
+                        afterByPage = mapOf(pageId to afterRich),
+                    ),
+                )
             }
+        }
+        if (cmds.isNotEmpty()) {
+            val command = if (cmds.size == 1) cmds.first() else CanvasCommand.CompositeCommand(cmds)
+            val delta = undoRedo.execute(command, strokesByPage, richByPage)
+            handleMutationDelta(delta)
         }
     }
 
@@ -1308,6 +1374,7 @@ class FossNotesCanvasView(
         val offset = 32f
         val now = System.currentTimeMillis()
         var nextZ = nextZOrder(pageId)
+        val cmds = ArrayList<CanvasCommand>(2)
 
         val newStrokeIds = LinkedHashSet<String>()
         if (selectedIds.isNotEmpty()) {
@@ -1326,8 +1393,7 @@ class FossNotesCanvasView(
                     )
                 }
             if (clonedStrokes.isNotEmpty()) {
-                val delta = undoRedo.execute(CanvasCommand.AddStrokes(clonedStrokes), strokesByPage)
-                handleMutationDelta(delta)
+                cmds.add(CanvasCommand.AddStrokes(clonedStrokes))
             }
         }
 
@@ -1360,15 +1426,23 @@ class FossNotesCanvasView(
                 img.copy(id = nid, x = img.x + offset, y = img.y + offset, createdAt = now, zOrder = nextZ++)
             }
             if (addedShapes.isNotEmpty() || addedTextBoxes.isNotEmpty() || addedImages.isNotEmpty()) {
-                richByPage[pageId] = rich.copy(
+                val afterRich = rich.copy(
                     shapes = rich.shapes + addedShapes,
                     textBoxes = rich.textBoxes + addedTextBoxes,
                     images = rich.images + addedImages,
                 )
-                pageCache.invalidatePage(pageId)
-                dryView.invalidate()
-                callbacks?.onRichElementsBatchCreated(pageId, addedShapes, addedTextBoxes, addedImages)
+                cmds.add(
+                    CanvasCommand.ReplaceRichElements(
+                        beforeByPage = mapOf(pageId to rich),
+                        afterByPage = mapOf(pageId to afterRich),
+                    ),
+                )
             }
+        }
+        if (cmds.isNotEmpty()) {
+            val command = if (cmds.size == 1) cmds.first() else CanvasCommand.CompositeCommand(cmds)
+            val delta = undoRedo.execute(command, strokesByPage, richByPage)
+            handleMutationDelta(delta)
         }
 
         selectedIds = newStrokeIds
@@ -1461,10 +1535,16 @@ class FossNotesCanvasView(
                     createdAt = now,
                     zOrder = nextZ,
                 )
-                richByPage[pageId] = rich.copy(textBoxes = rich.textBoxes + tb)
-                pageCache.invalidatePage(pageId)
-                dryView.invalidate()
-                callbacks?.onRichElementCreatedFromPaste(pageId, textBox = tb)
+                val afterRich = rich.copy(textBoxes = rich.textBoxes + tb)
+                val delta = undoRedo.execute(
+                    CanvasCommand.ReplaceRichElements(
+                        beforeByPage = mapOf(pageId to rich),
+                        afterByPage = mapOf(pageId to afterRich),
+                    ),
+                    strokesByPage,
+                    richByPage,
+                )
+                handleMutationDelta(delta)
                 selectRichElement(SelectedRichKind.TEXT_BOX, pageId, tb.id)
                 true
             }
@@ -1479,10 +1559,16 @@ class FossNotesCanvasView(
                     createdAt = now,
                     zOrder = nextZ,
                 )
-                richByPage[pageId] = rich.copy(tables = rich.tables + tbl)
-                pageCache.invalidatePage(pageId)
-                dryView.invalidate()
-                callbacks?.onRichElementCreatedFromPaste(pageId, table = tbl)
+                val afterRich = rich.copy(tables = rich.tables + tbl)
+                val delta = undoRedo.execute(
+                    CanvasCommand.ReplaceRichElements(
+                        beforeByPage = mapOf(pageId to rich),
+                        afterByPage = mapOf(pageId to afterRich),
+                    ),
+                    strokesByPage,
+                    richByPage,
+                )
+                handleMutationDelta(delta)
                 selectRichElement(SelectedRichKind.TABLE, pageId, tbl.id)
                 true
             }
@@ -1497,16 +1583,23 @@ class FossNotesCanvasView(
                     createdAt = now,
                     zOrder = nextZ,
                 )
-                richByPage[pageId] = rich.copy(images = rich.images + img)
-                pageCache.invalidatePage(pageId)
-                dryView.invalidate()
-                callbacks?.onRichElementCreatedFromPaste(pageId, image = img)
+                val afterRich = rich.copy(images = rich.images + img)
+                val delta = undoRedo.execute(
+                    CanvasCommand.ReplaceRichElements(
+                        beforeByPage = mapOf(pageId to rich),
+                        afterByPage = mapOf(pageId to afterRich),
+                    ),
+                    strokesByPage,
+                    richByPage,
+                )
+                handleMutationDelta(delta)
                 selectRichElement(SelectedRichKind.IMAGE, pageId, img.id)
                 true
             }
             is CanvasClipboardPayload.LassoGroupPayload -> {
                 val dx = pageX - payload.originBounds.centerX
                 val dy = pageY - payload.originBounds.centerY
+                val cmds = ArrayList<CanvasCommand>(2)
                 val pastedStrokeIds = LinkedHashSet<String>()
                 if (payload.strokes.isNotEmpty()) {
                     val cloned = payload.strokes.sortedBy { it.effectiveZOrder() }.map { s ->
@@ -1521,8 +1614,7 @@ class FossNotesCanvasView(
                             transform = s.transform.translated(dx, dy),
                         )
                     }
-                    val delta = undoRedo.execute(CanvasCommand.AddStrokes(cloned), strokesByPage)
-                    handleMutationDelta(delta)
+                    cmds.add(CanvasCommand.AddStrokes(cloned))
                 }
                 val addedShapes = payload.shapes.sortedBy { it.effectiveZOrder() }.map { sh ->
                     sh.copy(
@@ -1560,14 +1652,22 @@ class FossNotesCanvasView(
                     )
                 }
                 if (addedShapes.isNotEmpty() || addedTextBoxes.isNotEmpty() || addedImages.isNotEmpty()) {
-                    richByPage[pageId] = rich.copy(
+                    val afterRich = rich.copy(
                         shapes = rich.shapes + addedShapes,
                         textBoxes = rich.textBoxes + addedTextBoxes,
                         images = rich.images + addedImages,
                     )
-                    pageCache.invalidatePage(pageId)
-                    dryView.invalidate()
-                    callbacks?.onRichElementsBatchCreated(pageId, addedShapes, addedTextBoxes, addedImages)
+                    cmds.add(
+                        CanvasCommand.ReplaceRichElements(
+                            beforeByPage = mapOf(pageId to rich),
+                            afterByPage = mapOf(pageId to afterRich),
+                        ),
+                    )
+                }
+                if (cmds.isNotEmpty()) {
+                    val command = if (cmds.size == 1) cmds.first() else CanvasCommand.CompositeCommand(cmds)
+                    val delta = undoRedo.execute(command, strokesByPage, richByPage)
+                    handleMutationDelta(delta)
                 }
                 selectedPageId = pageId
                 selectedIds = pastedStrokeIds
@@ -1890,6 +1990,7 @@ class FossNotesCanvasView(
                 richDragOrigRotation = rotDeg
                 richDragStartAngle = Math.toDegrees(atan2((y - box.centerY()).toDouble(), (x - box.centerX()).toDouble())).toFloat()
                 richDragMoved = false
+                richDragBeforeSnapshot = rich
                 return true
             }
 
@@ -2049,14 +2150,25 @@ class FossNotesCanvasView(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (richDragMode == 0) return false
                 val wasMoved = richDragMoved
+                val beforeSnap = richDragBeforeSnapshot
                 richDragMode = 0
                 richDragStartScreen = null
                 richDragOrigRect = null
                 activeRotationBadgeDeg = null
                 richDragMoved = false
+                richDragBeforeSnapshot = null
 
                 val curRich = richByPage[pid] ?: return true
                 if (wasMoved && !isLocked) {
+                    if (beforeSnap != null && beforeSnap != curRich) {
+                        undoRedo.recordAlreadyApplied(
+                            CanvasCommand.ReplaceRichElements(
+                                beforeByPage = mapOf(pid to beforeSnap),
+                                afterByPage = mapOf(pid to curRich),
+                            ),
+                        )
+                        callbacks?.onHistoryStateChanged(undoRedo.canUndo, undoRedo.canRedo)
+                    }
                     when (kind) {
                         SelectedRichKind.TEXT_BOX -> curRich.textBoxes.firstOrNull { it.id == id }?.let { callbacks?.onTextBoxUpdated(it) }
                         SelectedRichKind.TABLE -> curRich.tables.firstOrNull { it.id == id }?.let { callbacks?.onTableUpdated(it) }
@@ -3208,33 +3320,58 @@ class FossNotesCanvasView(
                     eraserSelectionEndPage = null
                 }
 
-                // Commit any masked strokes per page
+                // Commit any masked strokes, deleted strokes, and erased shapes/quotes atomically
+                val eraserCmds = ArrayList<CanvasCommand>()
                 for ((pid, afterMap) in pendingMaskAfterByPage) {
                     if (afterMap.isNotEmpty()) {
                         val beforeMap = pendingMaskBeforeByPage[pid] ?: LinkedHashMap()
-                        val delta = undoRedo.execute(
+                        eraserCmds.add(
                             CanvasCommand.UpdateStrokeMasks(
                                 pageId = pid,
                                 before = LinkedHashMap(beforeMap),
                                 after = LinkedHashMap(afterMap),
                             ),
-                            strokesByPage,
                         )
-                        handleMutationDelta(delta)
                     }
                 }
                 if (pendingDeletedStrokes.isNotEmpty()) {
-                    val delta = undoRedo.execute(
-                        CanvasCommand.DeleteStrokes(pendingDeletedStrokes.toList()),
-                        strokesByPage,
-                    )
+                    eraserCmds.add(CanvasCommand.DeleteStrokes(pendingDeletedStrokes.toList()))
+                }
+                if (pendingDeletedShapesBackup.isNotEmpty() || pendingDeletedQuotesBackup.isNotEmpty()) {
+                    val shapesByPage = pendingDeletedShapesBackup.groupBy { it.pageId }
+                    val quotesByPage = pendingDeletedQuotesBackup.groupBy { it.pageId }
+                    val touchedPages = LinkedHashSet<String>().apply {
+                        addAll(shapesByPage.keys)
+                        addAll(quotesByPage.keys)
+                    }
+                    val beforeByPage = LinkedHashMap<String, PageRichElements>()
+                    val afterByPage = LinkedHashMap<String, PageRichElements>()
+                    for (pid in touchedPages) {
+                        val afterRich = richByPage[pid] ?: PageRichElements()
+                        val restoredShapes = shapesByPage[pid].orEmpty().filter { sh -> afterRich.shapes.none { it.id == sh.id } }
+                        val restoredQuotes = quotesByPage[pid].orEmpty().filter { q -> afterRich.quotes.none { it.id == q.id } }
+                        val beforeRich = afterRich.copy(
+                            shapes = afterRich.shapes + restoredShapes,
+                            quotes = afterRich.quotes + restoredQuotes,
+                        )
+                        if (beforeRich != afterRich) {
+                            beforeByPage[pid] = beforeRich
+                            afterByPage[pid] = afterRich
+                        }
+                    }
+                    if (beforeByPage.isNotEmpty()) {
+                        eraserCmds.add(
+                            CanvasCommand.ReplaceRichElements(
+                                beforeByPage = beforeByPage,
+                                afterByPage = afterByPage,
+                            ),
+                        )
+                    }
+                }
+                if (eraserCmds.isNotEmpty()) {
+                    val command = if (eraserCmds.size == 1) eraserCmds.first() else CanvasCommand.CompositeCommand(eraserCmds)
+                    val delta = undoRedo.execute(command, strokesByPage, richByPage)
                     handleMutationDelta(delta)
-                }
-                for (shapeId in pendingDeletedShapeIds) {
-                    callbacks?.onDeleteShape(shapeId)
-                }
-                for (quoteId in pendingDeletedQuoteIds) {
-                    callbacks?.onDeleteQuote(quoteId)
                 }
                 pendingMaskBeforeByPage.clear()
                 pendingMaskAfterByPage.clear()
@@ -3352,25 +3489,36 @@ class FossNotesCanvasView(
                             }
                         }
 
+                        val lassoCmds = ArrayList<CanvasCommand>(2)
                         if (dragBeforeTransforms.isNotEmpty()) {
-                            val delta = undoRedo.execute(
+                            lassoCmds.add(
                                 CanvasCommand.TransformStrokes(
                                     pageId = pid,
                                     before = LinkedHashMap(dragBeforeTransforms),
                                     after = LinkedHashMap(dragCurrentTransforms),
                                 ),
-                                strokesByPage,
                             )
-                            handleMutationDelta(delta)
                         }
                         val rich = richByPage[pid]
                         if (rich != null && (dragBeforeShapes.isNotEmpty() || dragBeforeTextBoxes.isNotEmpty() || dragBeforeImages.isNotEmpty())) {
-                            callbacks?.onRichElementsBatchUpdated(
-                                pageId = pid,
-                                shapes = rich.shapes.filter { it.id in dragBeforeShapes.keys },
-                                textBoxes = rich.textBoxes.filter { it.id in dragBeforeTextBoxes.keys },
-                                images = rich.images.filter { it.id in dragBeforeImages.keys },
+                            val beforeRich = rich.copy(
+                                shapes = rich.shapes.map { dragBeforeShapes[it.id] ?: it },
+                                textBoxes = rich.textBoxes.map { dragBeforeTextBoxes[it.id] ?: it },
+                                images = rich.images.map { dragBeforeImages[it.id] ?: it },
                             )
+                            if (beforeRich != rich) {
+                                lassoCmds.add(
+                                    CanvasCommand.ReplaceRichElements(
+                                        beforeByPage = mapOf(pid to beforeRich),
+                                        afterByPage = mapOf(pid to rich),
+                                    ),
+                                )
+                            }
+                        }
+                        if (lassoCmds.isNotEmpty()) {
+                            val command = if (lassoCmds.size == 1) lassoCmds.first() else CanvasCommand.CompositeCommand(lassoCmds)
+                            val delta = undoRedo.execute(command, strokesByPage, richByPage)
+                            handleMutationDelta(delta)
                         }
                     }
                     lassoDragActive = false
@@ -3530,7 +3678,8 @@ class FossNotesCanvasView(
                         zOrder = nextZOrder(pid),
                         drawnOnDark = onDark,
                     )
-                    callbacks?.onShapeCreated(shape)
+                    val delta = undoRedo.execute(CanvasCommand.AddShape(shape), strokesByPage, richByPage)
+                    handleMutationDelta(delta)
                 }
                 clearDragBox()
             }
@@ -4184,16 +4333,26 @@ class FossNotesCanvasView(
             DebugTraceLogger.log("Canvas", "tryHandleScribbleErase", "gestureDetected=true hitTargets=0")
             return false
         }
+        val scribbleCmds = ArrayList<CanvasCommand>(2)
         if (targets.isNotEmpty()) {
-            val delta = undoRedo.execute(CanvasCommand.DeleteStrokes(targets), strokesByPage)
-            handleMutationDelta(delta)
+            scribbleCmds.add(CanvasCommand.DeleteStrokes(targets))
         }
         if (hitShapes.isNotEmpty() && rich != null) {
             val delIds = hitShapes.mapTo(HashSet()) { it.id }
-            richByPage[scribble.pageId] = rich.copy(shapes = rich.shapes.filterNot { it.id in delIds })
-            for (sid in delIds) callbacks?.onDeleteShape(sid)
-            pageCache.invalidatePage(scribble.pageId)
-            dryView.invalidate()
+            val afterRich = rich.copy(shapes = rich.shapes.filterNot { it.id in delIds })
+            if (afterRich != rich) {
+                scribbleCmds.add(
+                    CanvasCommand.ReplaceRichElements(
+                        beforeByPage = mapOf(scribble.pageId to rich),
+                        afterByPage = mapOf(scribble.pageId to afterRich),
+                    ),
+                )
+            }
+        }
+        if (scribbleCmds.isNotEmpty()) {
+            val command = if (scribbleCmds.size == 1) scribbleCmds.first() else CanvasCommand.CompositeCommand(scribbleCmds)
+            val delta = undoRedo.execute(command, strokesByPage, richByPage)
+            handleMutationDelta(delta)
         }
         DebugTraceLogger.log(
             "Canvas",
@@ -4407,17 +4566,66 @@ class FossNotesCanvasView(
         if (delta.deletedShapeIds.isNotEmpty() && selectedRichKind == SelectedRichKind.SHAPE && selectedRichId in delta.deletedShapeIds) {
             selectRichElement(null, null, null)
         }
+        if (delta.richUpdatedByPage.isNotEmpty()) {
+            val selPid = selectedPageId
+            val selPageRich = if (selPid != null) delta.richUpdatedByPage[selPid] else null
+            if (selPageRich != null) {
+                val shapeIdSet = selPageRich.shapes.mapTo(HashSet()) { it.id }
+                val tbIdSet = selPageRich.textBoxes.mapTo(HashSet()) { it.id }
+                val imgIdSet = selPageRich.images.mapTo(HashSet()) { it.id }
+                val nextShapes = selectedShapeIds.filterTo(LinkedHashSet()) { it in shapeIdSet }
+                val nextTbs = selectedTextBoxIds.filterTo(LinkedHashSet()) { it in tbIdSet }
+                val nextImgs = selectedImageIds.filterTo(LinkedHashSet()) { it in imgIdSet }
+                if (nextShapes.size != selectedShapeIds.size ||
+                    nextTbs.size != selectedTextBoxIds.size ||
+                    nextImgs.size != selectedImageIds.size
+                ) {
+                    selectedShapeIds = nextShapes
+                    selectedTextBoxIds = nextTbs
+                    selectedImageIds = nextImgs
+                    if (totalSelectedCount() == 0) {
+                        clearSelection()
+                    } else {
+                        callbacks?.onSelectionChanged(totalSelectedCount())
+                    }
+                }
+            }
+            val srPid = selectedRichPageId
+            val srKind = selectedRichKind
+            val srId = selectedRichId
+            val srPageRich = if (srPid != null) delta.richUpdatedByPage[srPid] else null
+            if (srPageRich != null && srKind != null && srId != null) {
+                val stillExists = when (srKind) {
+                    SelectedRichKind.TEXT_BOX -> srPageRich.textBoxes.any { it.id == srId }
+                    SelectedRichKind.TABLE -> srPageRich.tables.any { it.id == srId }
+                    SelectedRichKind.IMAGE -> srPageRich.images.any { it.id == srId }
+                    SelectedRichKind.SHAPE -> srPageRich.shapes.any { it.id == srId }
+                }
+                if (!stillExists) {
+                    selectRichElement(null, null, null)
+                }
+            }
+        }
         for (pid in delta.affectedPageIds) pageCache.invalidatePage(pid)
         dryView.invalidate()
         overlayView.invalidate()
         if (delta.upserted.isNotEmpty() || delta.deletedIds.isNotEmpty()) {
             callbacks?.onStrokesChanged(delta)
         }
+        for ((pid, rich) in delta.richUpdatedByPage) {
+            callbacks?.onPageRichElementsReplaced(pid, rich)
+        }
+        val replacedPages = delta.richUpdatedByPage.keys
         for (sh in delta.upsertedShapes) {
-            callbacks?.onShapeCreated(sh)
+            if (sh.pageId !in replacedPages) {
+                callbacks?.onShapeCreated(sh)
+            }
         }
         for (shId in delta.deletedShapeIds) {
-            callbacks?.onDeleteShape(shId)
+            // Room deleteShape is idempotent; skip only when richUpdatedByPage already synced the page.
+            if (delta.richUpdatedByPage.isEmpty()) {
+                callbacks?.onDeleteShape(shId)
+            }
         }
         callbacks?.onHistoryStateChanged(undoRedo.canUndo, undoRedo.canRedo)
     }

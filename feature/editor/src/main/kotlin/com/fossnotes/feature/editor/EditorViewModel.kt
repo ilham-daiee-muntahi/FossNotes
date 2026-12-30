@@ -1469,53 +1469,143 @@ class EditorViewModel @Inject constructor(
         return if (maxZ == 0L) 1L else maxZ
     }
 
+    /** Optional hook attached by the active canvas view to record ViewModel-driven rich mutations in undo history. */
+    var onRichElementsMutatedListener: ((pageId: String, before: PageRichElements, after: PageRichElements, coalesceKey: String?) -> Unit)? = null
+
+    /**
+     * Replaces a page's rich elements from an undo/redo delta (without pushing a new undo entry)
+     * and reconciles all 6 rich collections with Room on [Dispatchers.IO].
+     */
+    fun replacePageRichElementsAndSyncDb(pageId: String, newRich: PageRichElements) {
+        var oldRich = PageRichElements()
+        _uiState.update { state ->
+            oldRich = state.richElementsByPage[pageId] ?: PageRichElements()
+            if (oldRich == newRich) state
+            else state.copy(richElementsByPage = state.richElementsByPage + (pageId to newRich))
+        }
+        val prev = oldRich
+        if (prev == newRich) return
+        viewModelScope.launch(Dispatchers.IO) {
+            syncRichCollection(
+                oldItems = prev.shapes,
+                newItems = newRich.shapes,
+                idOf = { it.id },
+                onDelete = { repository.deleteShape(it) },
+                onUpsert = { repository.upsertShape(it) },
+            )
+            syncRichCollection(
+                oldItems = prev.textBoxes,
+                newItems = newRich.textBoxes,
+                idOf = { it.id },
+                onDelete = { repository.deleteTextBox(it) },
+                onUpsert = { repository.upsertTextBox(it) },
+            )
+            syncRichCollection(
+                oldItems = prev.images,
+                newItems = newRich.images,
+                idOf = { it.id },
+                onDelete = { repository.deleteImage(it) },
+                onUpsert = { repository.upsertImage(it) },
+            )
+            syncRichCollection(
+                oldItems = prev.tables,
+                newItems = newRich.tables,
+                idOf = { it.id },
+                onDelete = { repository.deleteTable(it) },
+                onUpsert = { repository.upsertTable(it) },
+            )
+            syncRichCollection(
+                oldItems = prev.quotes,
+                newItems = newRich.quotes,
+                idOf = { it.id },
+                onDelete = { repository.deleteQuote(it) },
+                onUpsert = { repository.upsertQuote(it) },
+            )
+            syncRichCollection(
+                oldItems = prev.dualLinks,
+                newItems = newRich.dualLinks,
+                idOf = { it.id },
+                onDelete = { repository.deleteDualLink(it) },
+                onUpsert = { repository.upsertDualLink(it) },
+            )
+        }
+    }
+
+    private suspend fun <T> syncRichCollection(
+        oldItems: List<T>,
+        newItems: List<T>,
+        idOf: (T) -> String,
+        onDelete: suspend (String) -> Unit,
+        onUpsert: suspend (T) -> Unit,
+    ) {
+        if (oldItems == newItems) return
+        val oldById = oldItems.associateBy(idOf)
+        val newById = newItems.associateBy(idOf)
+        for (id in oldById.keys) {
+            if (id !in newById) onDelete(id)
+        }
+        for ((id, item) in newById) {
+            if (oldById[id] != item) onUpsert(item)
+        }
+    }
+
     // Rich Elements CRUD
-    fun saveTextBox(item: TextBoxItem) {
+    fun saveTextBox(
+        item: TextBoxItem,
+        recordUndo: Boolean = true,
+        coalesceKey: String? = null,
+    ) {
         val isNew = _uiState.value.richElementsByPage[item.pageId]?.textBoxes?.none { it.id == item.id } ?: true
         val finalItem = if (isNew && item.zOrder == 0L) item.copy(zOrder = nextRichZOrder(item.pageId)) else item
-        updatePageRich(finalItem.pageId) { rich ->
+        val effectiveCoalesce = coalesceKey ?: if (!isNew) "tb_${finalItem.id}" else null
+        updatePageRich(finalItem.pageId, recordUndo = recordUndo, coalesceKey = effectiveCoalesce) { rich ->
             rich.copy(textBoxes = rich.textBoxes.filterNot { it.id == finalItem.id } + finalItem)
         }
         viewModelScope.launch(Dispatchers.IO) { repository.upsertTextBox(finalItem) }
     }
 
-    fun deleteTextBox(pageId: String, id: String) {
-        updatePageRich(pageId) { rich -> rich.copy(textBoxes = rich.textBoxes.filterNot { it.id == id }) }
+    fun deleteTextBox(pageId: String, id: String, recordUndo: Boolean = true) {
+        updatePageRich(pageId, recordUndo = recordUndo) { rich -> rich.copy(textBoxes = rich.textBoxes.filterNot { it.id == id }) }
         viewModelScope.launch(Dispatchers.IO) { repository.deleteTextBox(id) }
     }
 
-    fun saveShape(shape: ShapeItem) {
+    fun saveShape(shape: ShapeItem, recordUndo: Boolean = true) {
         val isNew = _uiState.value.richElementsByPage[shape.pageId]?.shapes?.none { it.id == shape.id } ?: true
         val finalShape = if (isNew && shape.zOrder == 0L) shape.copy(zOrder = nextRichZOrder(shape.pageId)) else shape
-        updatePageRich(finalShape.pageId) { rich ->
+        updatePageRich(finalShape.pageId, recordUndo = recordUndo) { rich ->
             rich.copy(shapes = rich.shapes.filterNot { it.id == finalShape.id } + finalShape)
         }
         viewModelScope.launch(Dispatchers.IO) { repository.upsertShape(finalShape) }
     }
 
-    fun deleteShape(shapeId: String) {
+    fun deleteShape(shapeId: String, recordUndo: Boolean = true) {
         val pageId = _uiState.value.richElementsByPage.entries
             .firstOrNull { (_, rich) -> rich.shapes.any { it.id == shapeId } }?.key
         if (pageId != null) {
-            updatePageRich(pageId) { rich -> rich.copy(shapes = rich.shapes.filterNot { it.id == shapeId }) }
+            updatePageRich(pageId, recordUndo = recordUndo) { rich -> rich.copy(shapes = rich.shapes.filterNot { it.id == shapeId }) }
         }
         viewModelScope.launch(Dispatchers.IO) { repository.deleteShape(shapeId) }
     }
 
-    fun deleteQuote(quoteId: String) {
+    fun deleteQuote(quoteId: String, recordUndo: Boolean = true) {
         val pageId = _uiState.value.richElementsByPage.entries
             .firstOrNull { (_, rich) -> rich.quotes.any { it.id == quoteId } }?.key
         if (pageId != null) {
-            updatePageRich(pageId) { rich -> rich.copy(quotes = rich.quotes.filterNot { it.id == quoteId }) }
+            updatePageRich(pageId, recordUndo = recordUndo) { rich -> rich.copy(quotes = rich.quotes.filterNot { it.id == quoteId }) }
         }
         viewModelScope.launch(Dispatchers.IO) { repository.deleteQuote(quoteId) }
     }
 
-    fun clearPageRichElements(pageId: String) {
+    fun clearPageRichElements(pageId: String, recordUndo: Boolean = true) {
+        var beforeSnap = PageRichElements()
         _uiState.update { state ->
+            beforeSnap = state.richElementsByPage[pageId] ?: PageRichElements()
             val updated = state.richElementsByPage.toMutableMap()
             updated[pageId] = PageRichElements()
             state.copy(richElementsByPage = updated, statusMessage = "Cleared current page")
+        }
+        if (recordUndo && beforeSnap != PageRichElements()) {
+            onRichElementsMutatedListener?.invoke(pageId, beforeSnap, PageRichElements(), null)
         }
         viewModelScope.launch(Dispatchers.IO) { repository.clearPageRichElementsOnly(pageId) }
     }
@@ -1525,12 +1615,13 @@ class EditorViewModel @Inject constructor(
         shapes: List<ShapeItem>,
         textBoxes: List<TextBoxItem>,
         images: List<ImageItem>,
+        recordUndo: Boolean = false,
     ) {
         if (shapes.isEmpty() && textBoxes.isEmpty() && images.isEmpty()) return
         val shapeMap = shapes.associateBy { it.id }
         val tbMap = textBoxes.associateBy { it.id }
         val imgMap = images.associateBy { it.id }
-        updatePageRich(pageId) { rich ->
+        updatePageRich(pageId, recordUndo = recordUndo) { rich ->
             rich.copy(
                 shapes = rich.shapes.filterNot { it.id in shapeMap } + shapes,
                 textBoxes = rich.textBoxes.filterNot { it.id in tbMap } + textBoxes,
@@ -1549,9 +1640,10 @@ class EditorViewModel @Inject constructor(
         shapeIds: Set<String>,
         textBoxIds: Set<String>,
         imageIds: Set<String>,
+        recordUndo: Boolean = false,
     ) {
         if (shapeIds.isEmpty() && textBoxIds.isEmpty() && imageIds.isEmpty()) return
-        updatePageRich(pageId) { rich ->
+        updatePageRich(pageId, recordUndo = recordUndo) { rich ->
             rich.copy(
                 shapes = rich.shapes.filterNot { it.id in shapeIds },
                 textBoxes = rich.textBoxes.filterNot { it.id in textBoxIds },
@@ -1565,17 +1657,17 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    fun saveImage(item: ImageItem) {
+    fun saveImage(item: ImageItem, recordUndo: Boolean = true) {
         val isNew = _uiState.value.richElementsByPage[item.pageId]?.images?.none { it.id == item.id } ?: true
         val finalItem = if (isNew && item.zOrder == 0L) item.copy(zOrder = nextRichZOrder(item.pageId)) else item
-        updatePageRich(finalItem.pageId) { rich ->
+        updatePageRich(finalItem.pageId, recordUndo = recordUndo) { rich ->
             rich.copy(images = rich.images.filterNot { it.id == finalItem.id } + finalItem)
         }
         viewModelScope.launch(Dispatchers.IO) { repository.upsertImage(finalItem) }
     }
 
-    fun deleteImage(pageId: String, id: String) {
-        updatePageRich(pageId) { rich -> rich.copy(images = rich.images.filterNot { it.id == id }) }
+    fun deleteImage(pageId: String, id: String, recordUndo: Boolean = true) {
+        updatePageRich(pageId, recordUndo = recordUndo) { rich -> rich.copy(images = rich.images.filterNot { it.id == id }) }
         viewModelScope.launch(Dispatchers.IO) { repository.deleteImage(id) }
     }
 
@@ -1884,22 +1976,27 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    fun saveTable(table: TableItem) {
+    fun saveTable(
+        table: TableItem,
+        recordUndo: Boolean = true,
+        coalesceKey: String? = null,
+    ) {
         val isNew = _uiState.value.richElementsByPage[table.pageId]?.tables?.none { it.id == table.id } ?: true
         val finalTable = if (isNew && table.zOrder == 0L) table.copy(zOrder = nextRichZOrder(table.pageId)) else table
-        updatePageRich(finalTable.pageId) { rich ->
+        val effectiveCoalesce = coalesceKey ?: if (!isNew) "tbl_${finalTable.id}" else null
+        updatePageRich(finalTable.pageId, recordUndo = recordUndo, coalesceKey = effectiveCoalesce) { rich ->
             rich.copy(tables = rich.tables.filterNot { it.id == finalTable.id } + finalTable)
         }
         viewModelScope.launch(Dispatchers.IO) { repository.upsertTable(finalTable) }
     }
 
-    fun deleteTable(pageId: String, id: String) {
-        updatePageRich(pageId) { rich -> rich.copy(tables = rich.tables.filterNot { it.id == id }) }
+    fun deleteTable(pageId: String, id: String, recordUndo: Boolean = true) {
+        updatePageRich(pageId, recordUndo = recordUndo) { rich -> rich.copy(tables = rich.tables.filterNot { it.id == id }) }
         viewModelScope.launch(Dispatchers.IO) { repository.deleteTable(id) }
     }
 
-    fun saveQuote(quote: QuoteMarkupItem) {
-        updatePageRich(quote.pageId) { rich ->
+    fun saveQuote(quote: QuoteMarkupItem, recordUndo: Boolean = true) {
+        updatePageRich(quote.pageId, recordUndo = recordUndo) { rich ->
             rich.copy(quotes = rich.quotes.filterNot { it.id == quote.id } + quote)
         }
         viewModelScope.launch(Dispatchers.IO) { repository.upsertQuote(quote) }
@@ -1921,8 +2018,9 @@ class EditorViewModel @Inject constructor(
             isSticker = true,
             stickerEmoji = emoji,
             createdAt = System.currentTimeMillis(),
+            zOrder = nextRichZOrder(page.id),
         )
-        updatePageRich(page.id) { rich -> rich.copy(images = rich.images + item) }
+        updatePageRich(page.id, recordUndo = true) { rich -> rich.copy(images = rich.images + item) }
         viewModelScope.launch(Dispatchers.IO) { repository.upsertImage(item) }
         return item
     }
@@ -1983,8 +2081,9 @@ class EditorViewModel @Inject constructor(
                 naturalWidth = nw,
                 naturalHeight = nh,
                 createdAt = System.currentTimeMillis(),
+                zOrder = nextRichZOrder(pageId),
             )
-            updatePageRich(pageId) { rich -> rich.copy(images = rich.images + item) }
+            updatePageRich(pageId, recordUndo = true) { rich -> rich.copy(images = rich.images + item) }
             withContext(Dispatchers.IO) { repository.upsertImage(item) }
             onInserted(item)
         }
@@ -2041,18 +2140,35 @@ class EditorViewModel @Inject constructor(
                 naturalWidth = nw,
                 naturalHeight = nh,
                 createdAt = System.currentTimeMillis(),
+                zOrder = nextRichZOrder(pageId),
             )
-            updatePageRich(pageId) { rich -> rich.copy(images = rich.images + item) }
+            updatePageRich(pageId, recordUndo = true) { rich -> rich.copy(images = rich.images + item) }
             withContext(Dispatchers.IO) { repository.upsertImage(item) }
             _uiState.update { it.copy(statusMessage = "$label inserted onto page") }
             onInserted(item)
         }
     }
 
-    private fun updatePageRich(pageId: String, transform: (PageRichElements) -> PageRichElements) {
+    private fun updatePageRich(
+        pageId: String,
+        recordUndo: Boolean = false,
+        coalesceKey: String? = null,
+        transform: (PageRichElements) -> PageRichElements,
+    ) {
+        var beforeSnap: PageRichElements? = null
+        var afterSnap: PageRichElements? = null
         _uiState.update { state ->
             val current = state.richElementsByPage[pageId] ?: PageRichElements()
-            state.copy(richElementsByPage = state.richElementsByPage + (pageId to transform(current)))
+            val next = transform(current)
+            beforeSnap = current
+            afterSnap = next
+            if (next == current) state
+            else state.copy(richElementsByPage = state.richElementsByPage + (pageId to next))
+        }
+        val before = beforeSnap
+        val after = afterSnap
+        if (recordUndo && before != null && after != null && before != after) {
+            onRichElementsMutatedListener?.invoke(pageId, before, after, coalesceKey)
         }
     }
 
@@ -2258,6 +2374,25 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) { repository.deleteShape(shapeId) }
     }
 
+    fun replaceSecondaryPageRichElementsAndSyncDb(pageId: String, newRich: PageRichElements) {
+        var oldRich = PageRichElements()
+        _uiState.update { st ->
+            oldRich = st.splitSecondaryRichElements[pageId] ?: PageRichElements()
+            if (oldRich == newRich) st
+            else st.copy(splitSecondaryRichElements = st.splitSecondaryRichElements + (pageId to newRich))
+        }
+        val prev = oldRich
+        if (prev == newRich) return
+        viewModelScope.launch(Dispatchers.IO) {
+            syncRichCollection(prev.shapes, newRich.shapes, { it.id }, { repository.deleteShape(it) }, { repository.upsertShape(it) })
+            syncRichCollection(prev.textBoxes, newRich.textBoxes, { it.id }, { repository.deleteTextBox(it) }, { repository.upsertTextBox(it) })
+            syncRichCollection(prev.images, newRich.images, { it.id }, { repository.deleteImage(it) }, { repository.upsertImage(it) })
+            syncRichCollection(prev.tables, newRich.tables, { it.id }, { repository.deleteTable(it) }, { repository.upsertTable(it) })
+            syncRichCollection(prev.quotes, newRich.quotes, { it.id }, { repository.deleteQuote(it) }, { repository.upsertQuote(it) })
+            syncRichCollection(prev.dualLinks, newRich.dualLinks, { it.id }, { repository.deleteDualLink(it) }, { repository.upsertDualLink(it) })
+        }
+    }
+
     fun onRegionSnipped(pageId: String, rect: Rect2D, cropped: Bitmap?, isCircleToAsk: Boolean) {
         val noteId = _uiState.value.noteMeta?.id ?: return
         if (isCircleToAsk) {
@@ -2312,7 +2447,7 @@ class EditorViewModel @Inject constructor(
         )
         viewModelScope.launch(Dispatchers.IO) { repository.upsertDualLink(link) }
         if (targetNoteId == _uiState.value.noteMeta?.id) {
-            updatePageRich(targetPageId) { rich -> rich.copy(dualLinks = rich.dualLinks + link) }
+            updatePageRich(targetPageId, recordUndo = true) { rich -> rich.copy(dualLinks = rich.dualLinks + link) }
         }
         if (targetNoteId == _uiState.value.splitSecondaryNote?.id) {
             _uiState.update { st ->

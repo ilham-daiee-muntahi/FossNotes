@@ -689,6 +689,8 @@ internal fun SplitScreenSecondaryCanvasPane(
                                     override fun onShapeUpdated(shape: ShapeItem) = viewModel.saveSecondaryShape(shape)
                                     override fun onStudyTapeToggled(shape: ShapeItem) = viewModel.saveSecondaryShape(shape)
                                     override fun onDeleteShape(shapeId: String) = viewModel.deleteSecondaryShape(shapeId)
+                                    override fun onPageRichElementsReplaced(pageId: String, rich: com.fossnotes.core.model.PageRichElements) =
+                                        viewModel.replaceSecondaryPageRichElementsAndSyncDb(pageId, rich)
                                     override fun onDualLinkTapped(item: DualLinkItem) = externalOnDualLinkTapped(item)
                                     override fun onTryFollowPdfLink(pageId: String, pageX: Float, pageY: Float): Boolean {
                                         val target = viewModel.tryFollowSecondaryInternalPdfLink(pageId, pageX, pageY) ?: return false
