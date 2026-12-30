@@ -138,4 +138,92 @@ class BrushDynamicsTest {
             tiltedShading.coreFillFraction < uprightHeavy.coreFillFraction,
         )
     }
+
+    @Test
+    fun `lazy brush deadzone holds anchor inside radius and pulls smoothly once exceeded`() {
+        val stab = RealTimeStrokeStabilizer(stability = 1f, unitsPerDp = 1f)
+        val (x0, y0, _) = stab.filter(100f, 100f, 0.5f, timestampMs = 0L)
+        assertEquals(100f, x0, 1e-4f)
+        assertEquals(100f, y0, 1e-4f)
+        assertTrue(stab.isLazyActive)
+
+        // Move 12dp (< 20dp lazy radius) -> anchor stays pinned at (100, 100)
+        val (x1, y1, _) = stab.filter(112f, 100f, 0.5f, timestampMs = 16L)
+        assertEquals(100f, x1, 1e-4f)
+        assertEquals(100f, y1, 1e-4f)
+
+        // Move to 140 (> 20dp radius) -> pulled string advances toward pointer
+        val (x2, y2, _) = stab.filter(140f, 100f, 0.5f, timestampMs = 32L)
+        assertTrue("Expected pulled brush to move right (> 100), got $x2", x2 > 100f)
+        assertTrue("Expected pulled brush to stay behind tip (< 140), got $x2", x2 < 140f)
+        assertEquals(100f, y2, 1e-4f)
+    }
+
+    @Test
+    fun `finishToward catches up short strokes entirely inside deadzone`() {
+        val stab = RealTimeStrokeStabilizer(stability = 1f, unitsPerDp = 1f)
+        stab.filter(50f, 50f, 0.5f, timestampMs = 0L)
+        // Short 14dp stroke (e.g., t crossbar) completely inside 20dp deadzone
+        val (mx, my, _) = stab.filter(64f, 50f, 0.5f, timestampMs = 20L)
+        assertEquals(50f, mx, 1e-4f)
+        assertEquals(50f, my, 1e-4f)
+
+        val tail = stab.finishToward(64f, 50f, 0.5f)
+        assertTrue("Short stroke catch-up must emit points", tail.isNotEmpty())
+        assertEquals(64f, tail.last().first, 1e-3f)
+        assertEquals(50f, tail.last().second, 1e-3f)
+    }
+
+    @Test
+    fun `one euro filter yields consistent damping across 60Hz and 240Hz polling rates`() {
+        fun runAtRate(intervalMs: Long, stabLevel: Float): Float {
+            val stab = RealTimeStrokeStabilizer(stability = stabLevel, unitsPerDp = 2f)
+            stab.filter(0f, 100f, 0.5f, timestampMs = 0L)
+            var t = intervalMs
+            var lastY = 100f
+            while (t <= 240L) {
+                val x = t * 0.5f // steady 120 px/s -> 60 dp/s
+                val jitter = if (((t / intervalMs) % 2L) == 0L) 6f else -6f
+                val (_, fy, _) = stab.filter(x, 100f + jitter, 0.5f, timestampMs = t)
+                lastY = fy
+                t += intervalMs
+            }
+            return lastY
+        }
+
+        val y60 = runAtRate(intervalMs = 16L, stabLevel = 0.5f)
+        val y240 = runAtRate(intervalMs = 4L, stabLevel = 0.5f)
+        assertTrue("60Hz output ($y60) should damp ±6px jitter close to 100", kotlin.math.abs(y60 - 100f) < 3.0f)
+        assertTrue("240Hz output ($y240) should damp ±6px jitter close to 100", kotlin.math.abs(y240 - 100f) < 3.0f)
+    }
+
+    @Test
+    fun `post-commit arc-length Gaussian smoothing reduces jitter monotonically and preserves corners`() {
+        val raw = (0..40).map { i ->
+            val x = i * 3f
+            val wobble = if (i == 0 || i == 40) 0f else (kotlin.math.sin(i * 0.9) * 6.0).toFloat()
+            com.fossnotes.core.model.StrokeSamplePoint(x, 100f + wobble, i * 4L)
+        }
+        fun energy(pts: List<com.fossnotes.core.model.StrokeSamplePoint>): Float =
+            pts.sumOf { kotlin.math.abs((it.y - 100f).toDouble()) }.toFloat()
+
+        val e0 = energy(BrushDynamics.smoothCommittedPoints(raw, stability = 0f, unitsPerDp = 2f))
+        val e30 = energy(BrushDynamics.smoothCommittedPoints(raw, stability = 0.3f, unitsPerDp = 2f))
+        val e70 = energy(BrushDynamics.smoothCommittedPoints(raw, stability = 0.7f, unitsPerDp = 2f))
+        val e100 = energy(BrushDynamics.smoothCommittedPoints(raw, stability = 1.0f, unitsPerDp = 2f))
+        assertTrue("Expected monotonic wobble reduction: $e0 > $e30 > $e70 > $e100", e0 > e30 && e30 > e70 && e70 > e100)
+        assertTrue("High stability should eliminate >85% of wobble ($e100 vs $e0)", e100 < e0 * 0.15f)
+
+        // Intentional 90-degree L-corner should stay crisp instead of collapsing heavily
+        val lShape = buildList {
+            for (i in 0..20) add(com.fossnotes.core.model.StrokeSamplePoint(0f, i * 4f, i * 4L))
+            for (i in 1..20) add(com.fossnotes.core.model.StrokeSamplePoint(i * 4f, 80f, (20 + i) * 4L))
+        }
+        val smoothedL = BrushDynamics.smoothCommittedPoints(lShape, stability = 0.8f, unitsPerDp = 2f)
+        val corner = smoothedL[20]
+        assertTrue("Corner x (${corner.x}) should stay near 0", corner.x < 4.5f)
+        assertTrue("Corner y (${corner.y}) should stay near 80", corner.y > 75.5f)
+        assertEquals(lShape.first(), smoothedL.first())
+        assertEquals(lShape.last(), smoothedL.last())
+    }
 }

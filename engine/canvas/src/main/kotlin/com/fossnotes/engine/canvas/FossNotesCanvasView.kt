@@ -2733,8 +2733,9 @@ class FossNotesCanvasView(
                         toolType = rawToolType,
                         isFirstSample = true,
                     )
-                    val stabilizer = RealTimeStrokeStabilizer(params.stability)
-                    val (fx, fy, fp) = stabilizer.filter(pagePt.x, pagePt.y, remappedP)
+                    val unitsPerDp = (resources.displayMetrics.density.coerceAtLeast(1f) / viewport.zoom.coerceAtLeast(0.15f))
+                    val stabilizer = RealTimeStrokeStabilizer(params.stability, unitsPerDp = unitsPerDp)
+                    val (fx, fy, fp) = stabilizer.filter(pagePt.x, pagePt.y, remappedP, timestampMs = event.eventTime)
 
                     dynamicStrokePageId = pageId
                     dynamicStrokeTool = tool
@@ -3034,17 +3035,23 @@ class FossNotesCanvasView(
                 val dynPageId = dynamicStrokePageId
                 if (dynPageId != null) {
                     val density = resources.displayMetrics.density.coerceAtLeast(1f)
-                    val stabilizer = dynamicStrokeStabilizer ?: RealTimeStrokeStabilizer(dynamicStrokeParams.stability).also {
+                    val unitsPerDp = density / viewport.zoom.coerceAtLeast(0.15f)
+                    val stabilizer = dynamicStrokeStabilizer ?: RealTimeStrokeStabilizer(
+                        dynamicStrokeParams.stability,
+                        unitsPerDp = unitsPerDp,
+                    ).also {
                         dynamicStrokeStabilizer = it
                     }
                     val now = System.currentTimeMillis()
                     val histCount = event.historySize
+                    val minSampleStep = minOf(0.45, 0.25 * unitsPerDp)
                     for (h in 0..histCount) {
                         val rawSx = if (h < histCount) event.getHistoricalX(idx, h) else sx
                         val rawSy = if (h < histCount) event.getHistoricalY(idx, h) else sy
                         val rawP = if (h < histCount) event.getHistoricalPressure(idx, h) else event.getPressure(idx)
                         val rawTilt = if (h < histCount) event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, idx, h) else event.getAxisValue(MotionEvent.AXIS_TILT, idx)
                         val rawOrient = if (h < histCount) event.getHistoricalOrientation(idx, h) else event.getOrientation(idx)
+                        val rawEventTime = if (h < histCount) event.getHistoricalEventTime(h) else event.eventTime
 
                         // Physical ruler collision: freehand strokes hitting the ruler slide cleanly along its edge
                         val safeScreen = if (ruler.visible) {
@@ -3072,10 +3079,10 @@ class FossNotesCanvasView(
                             toolType = dynamicStrokeToolType,
                             isFirstSample = false,
                         )
-                        val (fx, fy, fp) = stabilizer.filter(pt.x, pt.y, remappedP)
+                        val (fx, fy, fp) = stabilizer.filter(pt.x, pt.y, remappedP, timestampMs = rawEventTime)
                         dynamicLastPressure = fp
                         val lastPt = dynamicStrokePoints.lastOrNull()
-                        if (lastPt == null || hypot((fx - lastPt.x).toDouble(), (fy - lastPt.y).toDouble()) >= 0.45) {
+                        if (lastPt == null || hypot((fx - lastPt.x).toDouble(), (fy - lastPt.y).toDouble()) >= minSampleStep) {
                             val relMs = (now - dynamicStrokeStartMs).coerceAtLeast(0L)
                             dynamicStrokePoints.add(
                                 StrokeSamplePoint(
@@ -3941,8 +3948,9 @@ class FossNotesCanvasView(
         }
 
         val unsmoothedRawPts = dynamicRawPagePoints.toList()
-        val rawPoints = if (params.stability >= 0.15f && dynamicStrokePoints.size >= 4) {
-            BrushDynamics.smoothCommittedPoints(dynamicStrokePoints.toList(), params.stability)
+        val unitsPerDp = density / viewport.zoom.coerceAtLeast(0.15f)
+        val rawPoints = if (params.stability > 0.05f && dynamicStrokePoints.size >= 4) {
+            BrushDynamics.smoothCommittedPoints(dynamicStrokePoints.toList(), params.stability, unitsPerDp = unitsPerDp)
         } else {
             dynamicStrokePoints.toList()
         }
@@ -4288,9 +4296,10 @@ class FossNotesCanvasView(
                 }
             }
 
-            // 4. Stroke Stability smoothing
+            // 4. Stroke Stability smoothing (arc-length Gaussian + corner-preserving bilateral)
             if (strokeStability > 0.05f && raw.points.size >= 4) {
-                raw = raw.copy(points = ShapeRecognizer.smoothPoints(raw.points, strokeStability))
+                val unitsPerDp = resources.displayMetrics.density.coerceAtLeast(1f) / viewport.zoom.coerceAtLeast(0.15f)
+                raw = raw.copy(points = ShapeRecognizer.smoothPoints(raw.points, strokeStability, unitsPerDp = unitsPerDp))
             }
 
             val delta = undoRedo.execute(CanvasCommand.AddStroke(raw), strokesByPage)
@@ -5100,6 +5109,15 @@ class FossNotesCanvasView(
             color = 0xDD1A1C20.toInt()
             style = Paint.Style.FILL
         }
+        private val stabilizerTetherPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x773E7BFA
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val stabilizerTipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x993E7BFA.toInt()
+            style = Paint.Style.STROKE
+        }
         private val pathScratch = Path()
         private val pageMatrixScratch = Matrix()
 
@@ -5317,6 +5335,18 @@ class FossNotesCanvasView(
                         params = dynamicStrokeParams,
                     )
                     canvas.restore()
+                    // Subtle Lazy Brush pulled-string tether connecting stabilized nib to live stylus tip
+                    val stab = dynamicStrokeStabilizer
+                    if (stab != null && stab.isLazyActive) {
+                        val bScreen = tr.mapPoint(stab.currentBrushX, stab.currentBrushY)
+                        val pScreen = tr.mapPoint(stab.currentPointerX, stab.currentPointerY)
+                        if (hypot((pScreen.x - bScreen.x).toDouble(), (pScreen.y - bScreen.y).toDouble()) > 2.0 * density) {
+                            stabilizerTetherPaint.strokeWidth = 1.25f * density
+                            canvas.drawLine(bScreen.x, bScreen.y, pScreen.x, pScreen.y, stabilizerTetherPaint)
+                            stabilizerTipPaint.strokeWidth = 1.25f * density
+                            canvas.drawCircle(pScreen.x, pScreen.y, 4.0f * density, stabilizerTipPaint)
+                        }
+                    }
                 }
             }
 

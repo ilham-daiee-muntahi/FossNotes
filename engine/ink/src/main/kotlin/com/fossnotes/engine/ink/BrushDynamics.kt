@@ -226,37 +226,142 @@ object BrushDynamics {
     }
 
     /**
-     * Post-commit multi-pass weighted smoothing scaled to high-refresh styluses (120–240 Hz).
+     * Post-commit arc-length-weighted Gaussian + chord-angle bilateral smoothing
+     * (modeled on Krita's distance-weighted Gaussian smoothing and `stroke-stabilizer`'s
+     * corner-preserving bilateral kernel).
+     *
+     * Operates in physical arc-length units (`unitsPerDp`), so 60 Hz, 120 Hz, and 240 Hz
+     * styluses receive identical physical smoothing while keeping intentional corners crisp
+     * and exact start/end points anchored with smooth tapering.
      */
     fun smoothCommittedPoints(
         points: List<StrokeSamplePoint>,
         stability: Float,
+        unitsPerDp: Float = 1f,
     ): List<StrokeSamplePoint> {
         val s = stability.coerceIn(0f, 1f)
-        if (s < 0.08f || points.size < 4) return points
-        val passes = when {
-            s >= 0.75f -> 4
-            s >= 0.45f -> 3
-            s >= 0.20f -> 2
-            else -> 1
+        if (s <= 0.05f || points.size < 4) return points
+
+        val n = points.size
+        fun computeArcLengths(pts: List<StrokeSamplePoint>): FloatArray {
+            val len = FloatArray(n)
+            var total = 0f
+            for (i in 1 until n) {
+                total += hypot(
+                    (pts[i].x - pts[i - 1].x).toDouble(),
+                    (pts[i].y - pts[i - 1].y).toDouble(),
+                ).toFloat()
+                len[i] = total
+            }
+            return len
         }
-        val weight = (0.18f + s * 0.34f).coerceIn(0.15f, 0.48f)
+
+        val initialArcLen = computeArcLengths(points)
+        val initialTotalLen = initialArcLen[n - 1]
+        if (initialTotalLen < 1e-3f) return points
+
+        val safeScale = unitsPerDp.coerceAtLeast(0.01f)
+        // Average segment spacing handles sparse synthetic strokes gracefully while staying
+        // purely physical (dp-based) for dense 120-240 Hz stylus strokes.
+        val initialAvgSeg = initialTotalLen / (n - 1).coerceAtLeast(1)
+        val physicalSigma = (0.45f + s * 4.8f) * safeScale
+        val sigma = maxOf(physicalSigma, initialAvgSeg * (0.45f + s * 0.65f))
+        val windowRadius = sigma * 2.5f
+        val invTwoSigmaSq = 1f / (2f * sigma * sigma)
+        val chordDist = sigma * 1.8f
+        val passes = if (s >= 0.65f) 2 else 1
+
         var current = points
-        repeat(passes) {
-            val next = ArrayList<StrokeSamplePoint>(current.size)
+        repeat(passes) { passIdx ->
+            val arcLen = if (passIdx == 0) initialArcLen else computeArcLengths(current)
+            val totalLen = arcLen[n - 1]
+            if (totalLen < 1e-3f) return@repeat
+            val avgSeg = totalLen / (n - 1).coerceAtLeast(1)
+            val next = ArrayList<StrokeSamplePoint>(n)
             next.add(current.first())
-            for (i in 1 until current.size - 1) {
-                val p0 = current[i - 1]
-                val p1 = current[i]
-                val p2 = current[i + 1]
-                val avgX = (p0.x + p2.x) * 0.5f
-                val avgY = (p0.y + p2.y) * 0.5f
-                val avgP = (p0.pressure + p1.pressure + p2.pressure) / 3f
+            for (i in 1 until n - 1) {
+                val p = current[i]
+                val si = arcLen[i]
+
+                // Detect intentional sharp corners over a smoothed chord (not 1-sample jitter)
+                var li = i
+                while (li > 0 && si - arcLen[li] < chordDist) li--
+                var ri = i
+                while (ri < n - 1 && arcLen[ri] - si < chordDist) ri++
+                val v1x = p.x - current[li].x
+                val v1y = p.y - current[li].y
+                val v2x = current[ri].x - p.x
+                val v2y = current[ri].y - p.y
+                val l1 = hypot(v1x.toDouble(), v1y.toDouble()).toFloat()
+                val l2 = hypot(v2x.toDouble(), v2y.toDouble()).toFloat()
+                val cornerAttenuation = if (l1 > sigma * 0.9f && l2 > sigma * 0.9f) {
+                    val cosAngle = ((v1x * v2x + v1y * v2y) / (l1 * l2)).coerceIn(-1f, 1f)
+                    // Sharp bends (< ~75° interior angle, cos < 0.25) stay crisp; smooth curves & tremor blend fully
+                    when {
+                        cosAngle < -0.15f -> 0.12f
+                        cosAngle < 0.35f -> 0.12f + ((cosAngle + 0.15f) / 0.50f) * 0.88f
+                        else -> 1f
+                    }
+                } else {
+                    1f
+                }
+
+                // Taper blend gently to 0 at endpoints so fixed anchors never create kinks,
+                // capped so higher stability never weakens smoothing near stroke ends.
+                val distFromEnd = minOf(si, totalLen - si)
+                val taperSpan = minOf(sigma * 1.0f, maxOf(2.0f * safeScale, avgSeg * 1.2f))
+                val endTaper = (distFromEnd / taperSpan.coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+                val blend = (cornerAttenuation * endTaper).coerceIn(0f, 1f)
+                if (blend <= 0.001f) {
+                    next.add(p)
+                    continue
+                }
+
+                var wSum = 1f
+                var sx = p.x
+                var sy = p.y
+                var sp = p.pressure
+                var pWSum = 1f
+
+                // Backward scan inside arc-length window
+                var j = i - 1
+                while (j >= 0) {
+                    val ds = si - arcLen[j]
+                    if (ds > windowRadius) break
+                    val w = kotlin.math.exp((-ds * ds * invTwoSigmaSq).toDouble()).toFloat()
+                    val q = current[j]
+                    sx += q.x * w
+                    sy += q.y * w
+                    wSum += w
+                    val pw = w * 0.6f
+                    sp += q.pressure * pw
+                    pWSum += pw
+                    j--
+                }
+                // Forward scan inside arc-length window
+                j = i + 1
+                while (j < n) {
+                    val ds = arcLen[j] - si
+                    if (ds > windowRadius) break
+                    val w = kotlin.math.exp((-ds * ds * invTwoSigmaSq).toDouble()).toFloat()
+                    val q = current[j]
+                    sx += q.x * w
+                    sy += q.y * w
+                    wSum += w
+                    val pw = w * 0.6f
+                    sp += q.pressure * pw
+                    pWSum += pw
+                    j++
+                }
+
+                val avgX = sx / wSum
+                val avgY = sy / wSum
+                val avgP = sp / pWSum
                 next.add(
-                    p1.copy(
-                        x = p1.x + (avgX - p1.x) * weight,
-                        y = p1.y + (avgY - p1.y) * weight,
-                        pressure = p1.pressure + (avgP - p1.pressure) * (weight * 0.5f),
+                    p.copy(
+                        x = p.x + (avgX - p.x) * blend,
+                        y = p.y + (avgY - p.y) * blend,
+                        pressure = p.pressure + (avgP - p.pressure) * (blend * 0.5f),
                     ),
                 )
             }
@@ -268,73 +373,218 @@ object BrushDynamics {
 }
 
 /**
- * Stateful real-time stroke stabilizer applied during `ACTION_MOVE` so stylus strokes
- * feel noticeably smoother as you write (eliminating hand jitter on 120-240 Hz pens).
+ * Real-time hybrid stroke stabilizer combining two proven open-source algorithms:
+ *  1) **Lazy Brush pulled-string deadzone** (`dulnan/lazy-brush`, MIT) — eliminates micro-tremors
+ *     above 25% stability with a smooth tether between the stylus tip and brush anchor.
+ *  2) **Isotropic 2D 1€ Filter** (Casiez, Roussel & Vogel, CHI 2012) — timestamp-adaptive
+ *     speed-based low-pass filter so 60 Hz, 120 Hz, and 240 Hz styluses feel consistent:
+ *     rock-steady at slow speeds, responsive on fast sweeps.
+ *
+ * Pass [unitsPerDp] (`density / zoom` on a zoomable canvas, `density` on a fixed test pad)
+ * so stabilization feels identical across display densities and zoom levels.
  */
 class RealTimeStrokeStabilizer(
     private val stability: Float,
+    private val unitsPerDp: Float = 1f,
 ) {
+    private val s: Float = stability.coerceIn(0f, 1f)
+    private val safeUnitsPerDp: Float = unitsPerDp.coerceAtLeast(0.01f)
+
+    // Pulled-string deadzone activates gently above 25% so light stabilization stays ultra-snappy
+    private val lazyRadiusDp: Float = if (s <= 0.25f) {
+        0f
+    } else {
+        ((s - 0.25f) / 0.75f).pow(1.45f) * 20f
+    }
+    private val lazyRadius: Float = lazyRadiusDp * safeUnitsPerDp
+
+    // 1€ Filter parameters: logarithmic minCutoff from 12 Hz (0%) down to 0.65 Hz (100%)
+    private val minCutoffHz: Float = 12f * (0.65f / 12f).pow(s)
+    private val beta: Float = 0.015f * (1f - 0.70f * s)
+    private val dCutoffHz: Float = 1.0f
+
     private var initialized = false
+    private var lastTimestampMs = NO_TIMESTAMP
+
+    // Raw pointer tip and Lazy Brush anchor positions (in caller coordinate space)
+    private var rawX = 0f
+    private var rawY = 0f
+    private var anchorX = 0f
+    private var anchorY = 0f
+
+    // 1€ Filter state
+    private var prevAnchorX = 0f
+    private var prevAnchorY = 0f
     private var smoothX = 0f
     private var smoothY = 0f
+    private var smoothSpeedDpPerSec = 0f
     private var smoothPressure = 0.5f
+
+    // Trailing brush tangent for kink-free quadratic catch-up on pen-up
+    private var lastStepDx = 0f
+    private var lastStepDy = 0f
+    private var hasBrushMoved = false
+
+    val isLazyActive: Boolean get() = lazyRadius > 0f && initialized
+    val lazyRadiusPage: Float get() = lazyRadius
+    val currentPointerX: Float get() = rawX
+    val currentPointerY: Float get() = rawY
+    val currentBrushX: Float get() = smoothX
+    val currentBrushY: Float get() = smoothY
 
     fun reset() {
         initialized = false
+        lastTimestampMs = NO_TIMESTAMP
+        smoothSpeedDpPerSec = 0f
+        lastStepDx = 0f
+        lastStepDy = 0f
+        hasBrushMoved = false
     }
 
     fun filter(
-        rawX: Float,
-        rawY: Float,
-        rawPressure: Float,
+        inputX: Float,
+        inputY: Float,
+        inputPressure: Float,
+        timestampMs: Long = NO_TIMESTAMP,
     ): Triple<Float, Float, Float> {
-        val s = stability.coerceIn(0f, 1f)
+        rawX = inputX
+        rawY = inputY
+
         if (!initialized || s <= 0.01f) {
             initialized = true
-            smoothX = rawX
-            smoothY = rawY
-            smoothPressure = rawPressure
-            return Triple(rawX, rawY, rawPressure)
+            anchorX = inputX
+            anchorY = inputY
+            prevAnchorX = inputX
+            prevAnchorY = inputY
+            smoothX = inputX
+            smoothY = inputY
+            smoothPressure = inputPressure
+            smoothSpeedDpPerSec = 0f
+            lastStepDx = 0f
+            lastStepDy = 0f
+            hasBrushMoved = false
+            lastTimestampMs = timestampMs
+            return Triple(inputX, inputY, inputPressure)
         }
-        val dist = hypot((rawX - smoothX).toDouble(), (rawY - smoothY).toDouble()).toFloat()
-        // Strong stabilization at low speeds (jitter removal), gently catches up on fast long strokes
-        val baseAlpha = 0.82f * (1f - s) + 0.11f * s
-        val speedBoost = ((dist / 42f).coerceIn(0f, 1f)) * (0.28f * s)
-        val alpha = (baseAlpha + speedBoost).coerceIn(0.08f, 0.95f)
 
-        smoothX += (rawX - smoothX) * alpha
-        smoothY += (rawY - smoothY) * alpha
-        val pAlpha = (0.35f + 0.45f * (1f - s)).coerceIn(0.20f, 0.85f)
-        smoothPressure += (rawPressure - smoothPressure) * pAlpha
+        // Compute dt in seconds (clamped for safety; defaults to 120 Hz if caller omits timestamps)
+        val dtSec = if (timestampMs != NO_TIMESTAMP && lastTimestampMs != NO_TIMESTAMP && timestampMs > lastTimestampMs) {
+            ((timestampMs - lastTimestampMs) / 1000f).coerceIn(0.001f, 0.1f)
+        } else {
+            DEFAULT_DT_SEC
+        }
+        lastTimestampMs = timestampMs
+
+        // Stage 1: Lazy Brush pulled-string deadzone
+        if (lazyRadius > 0f) {
+            val dx = inputX - anchorX
+            val dy = inputY - anchorY
+            val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+            if (dist > lazyRadius && dist > 1e-4f) {
+                val pullRatio = (dist - lazyRadius) / dist
+                anchorX += dx * pullRatio
+                anchorY += dy * pullRatio
+            }
+        } else {
+            anchorX = inputX
+            anchorY = inputY
+        }
+
+        // Stage 2: Isotropic 2D 1€ Filter (Casiez et al., CHI 2012)
+        val moveDp = hypot((anchorX - prevAnchorX).toDouble(), (anchorY - prevAnchorY).toDouble()).toFloat() / safeUnitsPerDp
+        prevAnchorX = anchorX
+        prevAnchorY = anchorY
+        val rawSpeedDpPerSec = moveDp / dtSec
+        val dAlpha = smoothingFactor(dCutoffHz, dtSec)
+        smoothSpeedDpPerSec += (rawSpeedDpPerSec - smoothSpeedDpPerSec) * dAlpha
+
+        val cutoffHz = (minCutoffHz + beta * smoothSpeedDpPerSec).coerceAtLeast(0.1f)
+        val alpha = smoothingFactor(cutoffHz, dtSec)
+
+        val prevSmoothX = smoothX
+        val prevSmoothY = smoothY
+        smoothX += (anchorX - smoothX) * alpha
+        smoothY += (anchorY - smoothY) * alpha
+
+        val stepDx = smoothX - prevSmoothX
+        val stepDy = smoothY - prevSmoothY
+        val stepLen = hypot(stepDx.toDouble(), stepDy.toDouble()).toFloat()
+        if (stepLen > 0.15f * safeUnitsPerDp) {
+            // Smooth tangent blend avoids noisy catch-up direction on lift
+            lastStepDx = lastStepDx * 0.4f + (stepDx / stepLen) * 0.6f
+            lastStepDy = lastStepDy * 0.4f + (stepDy / stepLen) * 0.6f
+            hasBrushMoved = true
+        }
+
+        val pCutoffHz = (14f * (1.8f / 14f).pow(s))
+        val pAlpha = smoothingFactor(pCutoffHz, dtSec)
+        smoothPressure += (inputPressure - smoothPressure) * pAlpha
         return Triple(smoothX, smoothY, smoothPressure)
     }
 
     /**
-     * Generates 1-3 gentle catch-up points toward the final lift location so stabilized strokes
-     * end cleanly at the stylus tip without clipping short or snapping harshly.
+     * Smoothly drains the trailing stabilizer gap to the exact lift position `(finalX, finalY)`
+     * using a tangent-continuous quadratic Bezier curve so stabilized strokes never stop short,
+     * never drop quick short ticks (e.g. `t` crossbars), and never snap with a sharp kink.
      */
     fun finishToward(finalX: Float, finalY: Float, finalPressure: Float): List<Triple<Float, Float, Float>> {
-        if (!initialized || stability <= 0.01f) return emptyList()
-        val dist = hypot((finalX - smoothX).toDouble(), (finalY - smoothY).toDouble()).toFloat()
-        if (dist < 1.5f) return emptyList()
-        val steps = if (dist > 14f) 3 else 2
-        val out = ArrayList<Triple<Float, Float, Float>>(steps)
+        if (!initialized || s <= 0.01f) return emptyList()
+        val dx = finalX - smoothX
+        val dy = finalY - smoothY
+        val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+        if (dist < maxOf(0.8f, 0.7f * safeUnitsPerDp)) return emptyList()
+
         val startX = smoothX
         val startY = smoothY
         val startP = smoothPressure
+        val stepUnit = maxOf(2.5f * safeUnitsPerDp, 3f)
+        val steps = (dist / stepUnit).toInt().coerceIn(3, 10)
+
+        // Control point follows recent stroke tangent only when aligned with the gap direction
+        val dirLen = hypot(lastStepDx.toDouble(), lastStepDy.toDouble()).toFloat()
+        val useCurve = hasBrushMoved && dirLen > 0.1f && dist > 3f * safeUnitsPerDp
+        val ctrlX: Float
+        val ctrlY: Float
+        if (useCurve) {
+            val ux = lastStepDx / dirLen
+            val uy = lastStepDy / dirLen
+            val gx = dx / dist
+            val gy = dy / dist
+            val dot = (ux * gx + uy * gy).coerceIn(0f, 1f)
+            val handleLen = dist * 0.45f * dot
+            ctrlX = startX + ux * handleLen
+            ctrlY = startY + uy * handleLen
+        } else {
+            ctrlX = (startX + finalX) * 0.5f
+            ctrlY = (startY + finalY) * 0.5f
+        }
+
+        val out = ArrayList<Triple<Float, Float, Float>>(steps)
         for (i in 1..steps) {
             val t = i.toFloat() / steps
-            out.add(
-                Triple(
-                    startX + (finalX - startX) * t,
-                    startY + (finalY - startY) * t,
-                    startP + (finalPressure - startP) * t,
-                ),
-            )
+            val omt = 1f - t
+            val bx = omt * omt * startX + 2f * omt * t * ctrlX + t * t * finalX
+            val by = omt * omt * startY + 2f * omt * t * ctrlY + t * t * finalY
+            val bp = startP + (finalPressure - startP) * t
+            out.add(Triple(bx, by, bp))
         }
+        rawX = finalX
+        rawY = finalY
+        anchorX = finalX
+        anchorY = finalY
         smoothX = finalX
         smoothY = finalY
         smoothPressure = finalPressure
         return out
+    }
+
+    private fun smoothingFactor(cutoffHz: Float, dtSec: Float): Float {
+        val tau = 1.0 / (2.0 * PI * cutoffHz.toDouble().coerceAtLeast(0.05))
+        return (1.0 / (1.0 + tau / dtSec.toDouble())).toFloat().coerceIn(0.001f, 1f)
+    }
+
+    companion object {
+        const val NO_TIMESTAMP: Long = -1L
+        private const val DEFAULT_DT_SEC: Float = 1f / 120f
     }
 }

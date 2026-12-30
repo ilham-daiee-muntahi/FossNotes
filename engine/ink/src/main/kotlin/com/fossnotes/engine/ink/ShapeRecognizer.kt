@@ -27,33 +27,18 @@ object ShapeRecognizer {
 
     /**
      * Smooths raw stroke coordinates based on [stability] in `[0f, 1f]` while keeping endpoints anchored.
+     * Delegates to [BrushDynamics.smoothCommittedPoints] so Highlighter and other wet-ink brushes
+     * share the same arc-length Gaussian + corner-preserving bilateral smoothing as pen brushes.
      */
-    fun smoothPoints(points: List<StrokeSamplePoint>, stability: Float): List<StrokeSamplePoint> {
-        if (points.size < 4 || stability <= 0.05f) return points
-        val passes = (stability * 3f).toInt().coerceIn(1, 3)
-        val alpha = (stability * 0.45f).coerceIn(0.05f, 0.45f)
-        var current = points
-        repeat(passes) {
-            val next = ArrayList<StrokeSamplePoint>(current.size)
-            next.add(current.first())
-            for (i in 1 until current.size - 1) {
-                val prev = current[i - 1]
-                val cur = current[i]
-                val nxt = current[i + 1]
-                val avgX = (prev.x + nxt.x) * 0.5f
-                val avgY = (prev.y + nxt.y) * 0.5f
-                next.add(
-                    cur.copy(
-                        x = cur.x * (1f - alpha) + avgX * alpha,
-                        y = cur.y * (1f - alpha) + avgY * alpha,
-                    ),
-                )
-            }
-            next.add(current.last())
-            current = next
-        }
-        return current
-    }
+    fun smoothPoints(
+        points: List<StrokeSamplePoint>,
+        stability: Float,
+        unitsPerDp: Float = 1f,
+    ): List<StrokeSamplePoint> = BrushDynamics.smoothCommittedPoints(
+        points = points,
+        stability = stability,
+        unitsPerDp = unitsPerDp,
+    )
 
     /**
      * Snaps a stroke polyline into a clean straight line between its start and end points
